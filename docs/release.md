@@ -82,7 +82,8 @@ engineer authorization; these targets never push or publish.
 
 Immediately before publication, recheck the signed local commit and tag,
 the pinned remote default branch, and that the release tag is absent on that
-remote. Push the verified commit and lightweight tag using explicit refs.
+remote. Use `git push --no-follow-tags` with explicit refs for the verified
+commit and lightweight tag.
 Select the release repository explicitly for every GitHub release command.
 Upload the checksum-selected archives and the checksum manifest itself. Verify
 the published asset names, uploaded state, byte sizes, and SHA-256 digests
