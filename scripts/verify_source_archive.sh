@@ -6,6 +6,7 @@ version=$("$root/scripts/version.sh")
 dist=${LIBMDF_DIST_DIR:-$root/dist}
 name="libmdf-$version"
 work="$root/build/package-verify/source"
+"$root/scripts/require_build_path.sh" --verification-input "$dist"
 "$root/scripts/require_build_path.sh" "$work"
 rm -rf -- "$work"
 mkdir -p "$work"

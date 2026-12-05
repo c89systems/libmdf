@@ -10,6 +10,7 @@ case "$scope" in
   complete) manifest="$dist/libmdf-$version-CHECKSUMS";;
 esac
 test -f "$manifest"
+"$root/scripts/require_build_path.sh" --verification-input "$dist" "$(dirname -- "$manifest")"
 work="$root/build/package-verify/$scope"
 "$root/scripts/require_build_path.sh" "$work"
 rm -rf -- "$work"

@@ -183,9 +183,17 @@ static int html_asset_worker(void)
     if (renderer != NULL) renderer->destroy(renderer);
     fails += check(allocation.live == 0, "explicit font configuration releases memory");
 
-    opts.html_font_uri = NULL;
     opts.html_font_regular_uri = NULL;
     opts.html_font_italic_uri = NULL;
+    allocation.rejected = 0;
+    renderer = NULL;
+    st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
+    fails += check(st == MDF_OK && !allocation.rejected,
+                   "short font base URI fits a bounded allocator");
+    if (renderer != NULL) renderer->destroy(renderer);
+    fails += check(allocation.live == 0, "derived font configuration releases memory");
+
+    opts.html_font_uri = NULL;
     opts.html_c89 = 1;
     opts.html_dump_font = 1;
     opts.html_font_dump_path = directory;

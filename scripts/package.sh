@@ -4,6 +4,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 source "$root/scripts/release_targets.sh"
 version=$("$root/scripts/version.sh")
 dist=${LIBMDF_DIST_DIR:-$root/dist}
+dist=${dist%/}
 workspace=${LIBMDF_PACKAGE_WORK_DIR:-$root/build/package}
 "$root/scripts/require_build_path.sh" "$workspace"
 "$root/scripts/require_build_path.sh" --artifact "$dist"

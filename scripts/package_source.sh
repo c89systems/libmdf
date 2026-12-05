@@ -4,6 +4,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 version=$("$root/scripts/version.sh")
 name="libmdf-$version"
 dist=${LIBMDF_DIST_DIR:-$root/dist}
+dist=${dist%/}
 build="$root/build/package-source"
 stage="$build/$name"
 "$root/scripts/require_build_path.sh" "$build"

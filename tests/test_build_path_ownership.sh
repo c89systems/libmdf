@@ -54,7 +54,8 @@ for path in "$source/build/../sentinel" "$source/build/" "$source/build/borrowed
   fi
   test ! -f "$source/sentinel/binary-CHECKSUMS"; test ! -f "$work/borrowed/stage/binary-CHECKSUMS"
 done
-for dist in "$work/borrowed" "$source/build/borrowed/stage" "$source/build/../sentinel" "$work/borrowed:$source/build/stage"; do
+for dist in "$work/borrowed" "$source/build/borrowed/stage" "$source/build/../sentinel" \
+            "$source/build//artifacts" "$work/borrowed:$source/build/stage"; do
   if LIBMDF_DIST_DIR="$dist" "$source/scripts/package.sh" > "$work/dist.log" 2>&1; then
     printf 'Borrowed artifact path accepted: %s\n' "$dist" >&2; exit 1
   fi
@@ -68,7 +69,8 @@ grep -Fq 'Owned path cannot use a symlink' "$work/borrowed-artifact.log"
 test ! -f "$source/producer.log"
 rm "$binary"
 printf 'fixture\n' > "$binary"
-LIBMDF_PACKAGE_WORK_DIR="$source/build/normal inventory" "$source/scripts/package.sh" > "$work/valid-package.log"
+LIBMDF_DIST_DIR="$source/dist/" LIBMDF_PACKAGE_WORK_DIR="$source/build/normal inventory" \
+  "$source/scripts/package.sh" > "$work/valid-package.log"
 (cd "$source/dist" && sha256sum -c "$source/build/normal inventory/binary-CHECKSUMS")
 mkdir -p "$source/build/directory inventory/binary-CHECKSUMS"
 if LIBMDF_PACKAGE_WORK_DIR="$source/build/directory inventory" "$source/scripts/package_checksums.sh" binary > "$work/manifest-directory.log" 2>&1; then

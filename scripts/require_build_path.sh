@@ -3,8 +3,22 @@
 set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 kind=build
-if [[ ${1:-} == --artifact ]]; then kind=artifact; shift; fi
-[[ $# -ge 1 ]] || { printf 'usage: require_build_path.sh [--artifact] <owned-path>...\n' >&2; exit 2; }
+case "${1:-}" in
+  --artifact) kind=artifact; shift;;
+  --verification-input) kind=verification-input; shift;;
+esac
+[[ $# -ge 1 ]] || { printf 'usage: require_build_path.sh [--artifact | --verification-input] <path>...\n' >&2; exit 2; }
+if [[ $kind == verification-input ]]; then
+  for directory; do
+    physical=$(CDPATH= cd -- "$directory" && pwd -P) || exit 1
+    case "$physical" in
+      "$root/build/package-verify"|"$root/build/package-verify/"*)
+        printf 'Verification inputs must be outside build/package-verify: %s\n' "$directory" >&2
+        exit 1;;
+    esac
+  done
+  exit 0
+fi
 for path; do
   case "$kind:$path" in
     build:"$root"/build/*|artifact:"$root"/build/*|artifact:"$root"/dist|artifact:"$root"/dist/*) ;;

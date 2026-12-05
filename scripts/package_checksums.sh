@@ -3,6 +3,7 @@ set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 version=$("$root/scripts/version.sh")
 dist=${LIBMDF_DIST_DIR:-$root/dist}
+dist=${dist%/}
 "$root/scripts/require_build_path.sh" --artifact "$dist"
 scope=${1:-complete}
 inventory=$("$root/scripts/release_artifacts.sh" "$scope")

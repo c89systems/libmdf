@@ -102,3 +102,14 @@ cp "$work/valid-cli.tar.gz" "$dist/$cli.tar.gz"
 "$source/scripts/package_checksums.sh" binary > "$work/restored-checksums.log"
 if LIBMDF_TARGETS=unsupported "$source/scripts/package.sh" > "$work/invalid.log" 2>&1; then exit 1; fi
 test -f "$dist/unrelated-artifact.txt"
+
+overlap="$source/build/package-verify/binary/selected"
+mkdir -p "$overlap"
+cp "$dist/$cli.tar.gz" "$dist/$sdk.tar.gz" "$overlap/"
+if LIBMDF_DIST_DIR="$overlap" "$source/scripts/verify_packages.sh" binary > "$work/overlap.log" 2>&1; then
+  printf 'Binary verifier accepted artifact inputs inside verification scratch\n' >&2
+  exit 1
+fi
+cmp "$dist/$cli.tar.gz" "$overlap/$cli.tar.gz"
+cmp "$dist/$sdk.tar.gz" "$overlap/$sdk.tar.gz"
+grep -Fq 'Verification inputs must be outside' "$work/overlap.log"
