@@ -9,7 +9,11 @@ function(libmdf_find_cached_archive preferred digest output)
   endif()
 
   get_filename_component(directory "${preferred}" DIRECTORY)
-  file(GLOB candidates LIST_DIRECTORIES false "${directory}/*")
+  # Match basenames only. Cache directories can contain literal glob characters.
+  string(REPLACE "[" "[[]" directory_pattern "${directory}")
+  string(REPLACE "*" "[*]" directory_pattern "${directory_pattern}")
+  string(REPLACE "?" "[?]" directory_pattern "${directory_pattern}")
+  file(GLOB candidates LIST_DIRECTORIES false "${directory_pattern}/*")
   foreach(candidate IN LISTS candidates)
     get_filename_component(filename "${candidate}" NAME)
     if(IS_SYMLINK "${candidate}" OR filename MATCHES "^\\.|\\.tmp($|\\.)|\\.part-")
