@@ -1,7 +1,8 @@
 #!/usr/bin/env sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+INVOCATION_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -L)
+ROOT=$(CDPATH= cd -- "$INVOCATION_ROOT" && pwd -P)
 VERSION=$(sh "$ROOT/scripts/version.sh")
 DIST=${LIBMDF_DIST_DIR:-$ROOT/dist}
 MANIFEST=${LIBMDF_MANIFEST:-$DIST/libmdf-$VERSION-CHECKSUMS}
@@ -17,6 +18,11 @@ test -f "$MANIFEST"
 rm -rf "$TMP"
 mkdir -p "$TMP"
 : > "$HITS"
+local_paths="$TMP/local-path-patterns.txt"
+printf '%s\n' "$ROOT" "$INVOCATION_ROOT" > "$local_paths"
+if [ -n "${HOME:-}" ]; then
+  printf '%s\n' "$HOME" >> "$local_paths"
+fi
 
 if [ "$SCOPE" = complete ]; then
 active_manifests="$TMP/active-manifests.txt"
@@ -31,8 +37,7 @@ fi
 artifact_list="$TMP/artifacts.txt"
 awk '{print $2}' "$MANIFEST" | sed 's#^\*##' > "$artifact_list"
 
-if grep -a -F -e "$ROOT" -e "file://$ROOT" "$MANIFEST" >/dev/null 2>&1 ||
-   { [ -n "${HOME:-}" ] && grep -a -F -e "$HOME" -e "file://$HOME" "$MANIFEST" >/dev/null 2>&1; }; then
+if grep -a -F -f "$local_paths" "$MANIFEST" >/dev/null; then
   printf '%s\n' "$MANIFEST contains local paths" >&2
   exit 1
 fi
@@ -152,18 +157,7 @@ expand_nested_archives() {
 }
 
 scan_local_paths() {
-  root=$1
-  patterns="$TMP/local-path-patterns.txt"
-  : > "$patterns"
-  printf '%s\n' "$ROOT" >> "$patterns"
-  if [ -n "${HOME:-}" ]; then
-    printf '%s\n' "$HOME" >> "$patterns"
-  fi
-  printf '%s\n' "file://$ROOT" >> "$patterns"
-  if [ -n "${HOME:-}" ]; then
-    printf '%s\n' "file://$HOME" >> "$patterns"
-  fi
-  if grep -R -a -l -f "$patterns" "$root" >> "$HITS"; then
+  if grep -R -a -F -l -f "$local_paths" "$1" >> "$HITS"; then
     return 1
   fi
   return 0
@@ -180,7 +174,7 @@ scan_bootlin_toolchain_paths() {
     printf '%s\n' 'could not derive pinned Bootlin collection paths' >&2
     exit 1
   fi
-  if grep -R -a -l -f "$patterns" "$root" > "$matches"; then
+  if grep -R -a -F -l -f "$patterns" "$root" > "$matches"; then
     while IFS= read -r match; do
       printf '%s\n' "$match contains pinned Bootlin toolchain path" >> "$HITS"
     done < "$matches"

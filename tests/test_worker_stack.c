@@ -49,11 +49,9 @@ static void *check_worker(void *arg)
 {
     const size_t requested = *(const size_t *)arg;
     pthread_attr_t attrs;
-    pthread_t nested;
     void *base;
     size_t size;
     size_t guard;
-    size_t nested_size = WORKER_STACK;
 
     check(pthread_getattr_np(pthread_self(), &attrs) == 0, "read actual worker attributes");
     check(pthread_attr_getstack(&attrs, &base, &size) == 0, "read actual worker stack");
@@ -61,10 +59,16 @@ static void *check_worker(void *arg)
     check(pthread_attr_getguardsize(&attrs, &guard) == 0 && guard > 0, "worker has a guard");
     check(pthread_attr_destroy(&attrs) == 0, "destroy observed attributes");
     check_guard(base);
-    if (requested == EXPLICIT_STACK) {
-        check(pthread_create(&nested, NULL, check_worker, &nested_size) == 0, "start nested default worker");
-        check(pthread_join(nested, NULL) == 0, "join nested default worker");
-    }
+    return NULL;
+}
+
+static void *check_nested_worker(void *arg)
+{
+    pthread_t nested;
+
+    check_worker(arg);
+    check(pthread_create(&nested, NULL, check_worker, arg) == 0, "start nested default worker");
+    check(pthread_join(nested, NULL) == 0, "join nested default worker");
     return NULL;
 }
 
@@ -86,8 +90,8 @@ int main(int argc, char **argv)
     check(pthread_create(&explicit_worker, &attrs, check_worker, &explicit_size) == 0, "start explicit worker");
     check(pthread_join(explicit_worker, NULL) == 0, "join explicit worker");
     check(pthread_attr_destroy(&attrs) == 0, "destroy explicit attributes");
-    /* Running after the larger worker catches accidental glibc stack-cache reuse. */
-    check(pthread_create(&default_worker, NULL, check_worker, &default_size) == 0, "start default worker");
+    /* No default-sized stack has been freed yet, so caching would reuse the larger stack. */
+    check(pthread_create(&default_worker, NULL, check_nested_worker, &default_size) == 0, "start default worker");
     check(pthread_join(default_worker, NULL) == 0, "join default worker");
     return EXIT_SUCCESS;
 }

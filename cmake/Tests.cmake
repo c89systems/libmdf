@@ -382,11 +382,11 @@ if(LIBMDF_BUILD_TESTS)
 
   add_test(NAME header_self_sufficient
     COMMAND ${CMAKE_C_COMPILER} -std=c89 -I${LIBMDF_GENERATED_INCLUDE_DIR} -I${CMAKE_CURRENT_SOURCE_DIR}/include -c ${CMAKE_CURRENT_SOURCE_DIR}/tests/header_self_sufficient.c -o ${CMAKE_CURRENT_BINARY_DIR}/header_self_sufficient.o)
-  set_tests_properties(header_self_sufficient PROPERTIES LABELS "unit;api" TIMEOUT 10)
+  set_tests_properties(header_self_sufficient PROPERTIES LABELS "host;unit;api" TIMEOUT 10)
 
   add_test(NAME source_header_self_sufficient
     COMMAND ${CMAKE_C_COMPILER} -std=c89 -I${CMAKE_CURRENT_SOURCE_DIR}/include -c ${CMAKE_CURRENT_SOURCE_DIR}/tests/header_self_sufficient.c -o ${CMAKE_CURRENT_BINARY_DIR}/source_header_self_sufficient.o)
-  set_tests_properties(source_header_self_sufficient PROPERTIES LABELS "unit;api" TIMEOUT 10)
+  set_tests_properties(source_header_self_sufficient PROPERTIES LABELS "host;unit;api" TIMEOUT 10)
 
   add_test(NAME public_header_documentation_sync
     COMMAND ${CMAKE_COMMAND}
@@ -433,24 +433,24 @@ if(LIBMDF_BUILD_TESTS)
       ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/fixtures")
   endforeach()
   add_test(NAME version_source_archive COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version_source.sh)
-  set_tests_properties(version_source_archive PROPERTIES LABELS "unit;packaging" TIMEOUT 10)
+  set_tests_properties(version_source_archive PROPERTIES LABELS "host;unit;packaging" TIMEOUT 10)
 
   add_test(NAME release_lifecycle COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_lifecycle.sh)
-  set_tests_properties(release_lifecycle PROPERTIES LABELS "unit;lifecycle" TIMEOUT 10
+  set_tests_properties(release_lifecycle PROPERTIES LABELS "host;unit;lifecycle" TIMEOUT 10
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
   add_test(NAME release_privacy_negative COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_privacy_negative.sh)
   set_tests_properties(release_privacy_negative PROPERTIES
-    LABELS "unit;packaging"
+    LABELS "host;unit;packaging"
     TIMEOUT 10
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
   add_test(NAME emission_surface_invariants COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_emission_surface.sh)
-  set_tests_properties(emission_surface_invariants PROPERTIES LABELS "unit;streaming" TIMEOUT 10)
+  set_tests_properties(emission_surface_invariants PROPERTIES LABELS "host;unit;streaming" TIMEOUT 10)
 
   add_test(NAME package_install_cache COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_install_cache.sh)
   set_tests_properties(package_install_cache PROPERTIES
-    LABELS "packaging"
+    LABELS "host;packaging"
     TIMEOUT 120
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   add_test(NAME release_inventory COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_inventory.sh")
@@ -467,38 +467,38 @@ if(LIBMDF_BUILD_TESTS)
 
   add_test(NAME discover_target_tools COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_discover_target_tools.sh)
   set_tests_properties(discover_target_tools PROPERTIES
-    LABELS "unit;packaging"
+    LABELS "host;unit;packaging"
     TIMEOUT 10
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
   add_test(NAME verify_release_privacy_macho COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_verify_release_privacy_macho.sh)
   set_tests_properties(verify_release_privacy_macho PROPERTIES
-    LABELS "unit;packaging"
+    LABELS "host;unit;packaging"
     TIMEOUT 10
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 
   add_test(NAME darwin_toolchain_discovery COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_darwin_discovery.sh)
   set_tests_properties(darwin_toolchain_discovery PROPERTIES
-    LABELS "unit;lifecycle;packaging"
+    LABELS "host;unit;lifecycle;packaging"
     TIMEOUT 15
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
   add_test(NAME configure_presets COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_configure_presets.sh)
   set_tests_properties(configure_presets PROPERTIES
-    LABELS "unit;packaging"
+    LABELS "host;unit;packaging"
     TIMEOUT 120
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
   add_test(NAME cmake_option_matrix COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cmake_options.sh)
   add_test(NAME cmdf_install_boundary COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cmdf_install.sh)
-  set_tests_properties(cmdf_install_boundary PROPERTIES LABELS "unit;packaging" TIMEOUT 90)
+  set_tests_properties(cmdf_install_boundary PROPERTIES LABELS "host;unit;packaging" TIMEOUT 90)
   add_test(NAME static_build_entrypoint COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_static_build.sh)
-  set_tests_properties(static_build_entrypoint PROPERTIES LABELS "unit;lifecycle" TIMEOUT 15)
+  set_tests_properties(static_build_entrypoint PROPERTIES LABELS "host;unit;lifecycle" TIMEOUT 15)
   add_test(NAME make_install_entrypoint COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_make_install.sh)
-  set_tests_properties(make_install_entrypoint PROPERTIES LABELS "unit;lifecycle;packaging" TIMEOUT 15)
+  set_tests_properties(make_install_entrypoint PROPERTIES LABELS "host;unit;lifecycle;packaging" TIMEOUT 15)
   set_tests_properties(cmake_option_matrix PROPERTIES
-    LABELS "unit;packaging"
+    LABELS "host;unit;packaging"
     TIMEOUT 60
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 

@@ -6,6 +6,7 @@ work="$root/build/test-check-reuse"
 rm -rf -- "$work"
 mkdir -p "$work/source/scripts" "$work/source/testdata" "$work/source/assets/c89" "$work/source/cmake"
 touch "$work/source/cmake/Tests.cmake"
+touch "$work/source/cmake/WorkerStack.cmake"
 printf pass > "$work/source/testdata/input"
 touch "$work/source/Makefile"
 for input in .clangd README.md LICENSE libmdf-scm-1.rockspec.in assets/c89/style.css; do printf 'valid\n' > "$work/source/$input"; done
@@ -33,6 +34,7 @@ set_target_properties(test_public_api test_contracts test_c89 PROPERTIES IMPORTE
 set_target_properties(test_word_storage PROPERTIES IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/scripts/memory-probe.sh")
 add_test(NAME memory_probe COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/memory-probe.sh" "${CMAKE_CURRENT_BINARY_DIR}")
 set_tests_properties(memory_probe PROPERTIES LABELS memory)
+include(cmake/WorkerStack.cmake)
 option(ENABLE_PROBE "Register the fixture check" ON)
 if(ENABLE_PROBE)
   add_test(NAME probe COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/probe.sh" "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
@@ -43,6 +45,7 @@ cat > "$work/source/scripts/memory-probe.sh" <<'PROBE'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'run\n' >> "$1/memory-runs"
+test "${TEST_MEMORY_WORKER_MODE:-default}" = default
 PROBE
 chmod +x "$work/source/scripts/memory-probe.sh"
 cmake -S "$work/source" -B "$work/build" -G Ninja -DCHECKS_MODULE="$root/cmake/Checks.cmake" > "$work/configure.log"
@@ -73,6 +76,11 @@ cmake --build "$work/build" --target check-memory > "$work/memory-warm.log"
 printf '\n# changed word-storage executable\n' >> "$work/source/scripts/memory-probe.sh"
 cmake --build "$work/build" --target check-memory > "$work/memory-changed.log"
 [[ $(wc -l < "$work/build/memory-runs") == 2 ]]
+printf 'set_tests_properties(memory_probe PROPERTIES ENVIRONMENT "TEST_MEMORY_WORKER_MODE=changed")\n' > "$work/source/cmake/WorkerStack.cmake"
+if cmake --build "$work/build" --target check-memory > "$work/memory-mode.log" 2>&1; then
+  printf 'Changed worker settings left a stale memory check\n' >&2; exit 1;
+fi
+test ! -f "$work/build/checks/memory.pass"
 # Root packaging inputs participate in the native fixture suite as well.
 printf changed > "$work/source/testdata/input"
 cmake -S "$work/source" -B "$work/build" -DENABLE_PROBE=ON > "$work/root-configure.log"

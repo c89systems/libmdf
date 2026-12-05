@@ -32,6 +32,25 @@ LIBMDF_DIST_DIR="$DIST" "$ROOT/scripts/verify_release_privacy.sh"
 ln -s "$ROOT" "$BASE/checkout alias"
 (cd "$BASE/checkout alias" && LIBMDF_DIST_DIR="$DIST" scripts/verify_release_privacy.sh)
 
+mkdir -p "$BASE/source/scripts" "$BASE/home"
+printf '%s\n' "$VERSION" > "$BASE/source/VERSION"
+: > "$BASE/source/RELEASE_MANIFEST"
+for script in verify_release_privacy version require_build_path cpkt-toolchains cpkt-archive-cache require-host-bash; do
+  cp "$ROOT/scripts/$script.sh" "$BASE/source/scripts/"
+done
+alias="$BASE/fixture [alias]"
+ln -s "$BASE/source" "$alias"
+printf '%s\n' "$alias" > "$PKG/share/doc/libmdf/README.md"
+tar -C "$BASE/pkg" -czf "$DIST/$ARTIFACT" "libmdf-$VERSION-x86_64-linux-gnu"
+(cd "$DIST" && sha256sum "$ARTIFACT" > "$MANIFEST")
+if (cd "$alias" && CPKT_TOOLCHAIN_CACHE="${CPKT_TOOLCHAIN_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cpkt/toolchains}" \
+    HOME="$BASE/home" LIBMDF_DIST_DIR="$DIST" scripts/verify_release_privacy.sh) > "$BASE/alias.log" 2>&1; then
+  printf '%s\n' 'privacy gate accepted an embedded checkout alias' >&2
+  exit 1
+fi
+grep -q 'README.md' "$BASE/alias.log"
+
+reset_dist
 printf '%s\n' "0000000000000000000000000000000000000000000000000000000000000000  file://$HOME/leak.tar.gz" >> "$DIST/$MANIFEST"
 expect_fail manifest-local 'contains local paths'
 

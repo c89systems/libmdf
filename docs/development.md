@@ -37,7 +37,9 @@ Linux compiler collections resolve under `~/.cache/cpkt/toolchains/roots/` by
 default; dependency archives use `~/.cache/cpkt/deps/`. Clang/LLVM and the
 developer-prepared osxcross/Apple SDK remain workstation prerequisites.
 Lua 5.5.1 uses its pinned SHA-256 archive directly from the dependency cache.
-A verified hit needs read access only and makes no acquisition request.
+A verified hit needs read access only and makes no acquisition request, even
+when the archive was cached under a different filename. Local dependency cache
+paths must be free of symlinks.
 The declared global cache and installed workstation prerequisites survive
 `make clean`. Repo-local cache overrides are disposable. Cleanup removes the entire
 local `build/`, `dist/` and `.cache/`, including hidden entries and local tools.

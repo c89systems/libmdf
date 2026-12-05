@@ -2,6 +2,9 @@
 # Exercise the actual package entrypoint with an isolated native Release producer.
 set -euo pipefail
 unset LIBMDF_RELEASE_VERSION LIBMDF_TARGETS LIBMDF_DIST_DIR LIBMDF_PACKAGE_WORK_DIR
+if [[ ${LIBMDF_TEST_WORKER_STACK:-} == 1 ]]; then
+  printf 'Host packaging tools inherited the worker-stack test setup\n' >&2; exit 1
+fi
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 work="$root/build/test-package-native"
 source="$work/source"

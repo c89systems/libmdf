@@ -6,6 +6,7 @@ kind=build
 case "${1:-}" in
   --artifact) kind=artifact; shift;;
   --artifact-directory) kind=artifact-directory; shift;;
+  --local-cache) kind=local-cache; shift;;
   --verification-input) kind=verification-input; shift;;
 esac
 outside=
@@ -13,7 +14,7 @@ if [[ $kind == artifact && ${1:-} == --outside && $# -ge 2 ]]; then
   outside=$2
   shift 2
 fi
-[[ $# -ge 1 ]] || { printf 'usage: require_build_path.sh [--artifact [--outside <staging>] | --artifact-directory | --verification-input] <path>...\n' >&2; exit 2; }
+[[ $# -ge 1 ]] || { printf 'usage: require_build_path.sh [--artifact [--outside <staging>] | --artifact-directory | --local-cache | --verification-input] <path>...\n' >&2; exit 2; }
 if [[ $kind == verification-input ]]; then
   for directory; do
     physical=$(CDPATH= cd -- "$directory" && pwd -P) || exit 1
@@ -28,6 +29,7 @@ fi
 for path; do
   case "$kind:$path" in
     build:"$root"/build/*|artifact*:"$root"/build/*|artifact*:"$root"/dist|artifact*:"$root"/dist/*) ;;
+    local-cache:"$root"/build/*|local-cache:"$root"/.cache/*) ;;
     *) printf 'Expected an owned %s path under %s: %s\n' "$kind" "$root" "$path" >&2; exit 2;;
   esac
   case "/${path#"$root"/}/" in

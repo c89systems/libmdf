@@ -47,6 +47,7 @@ if(LIBMDF_BUILD_TESTS AND LIBMDF_BUILD_HOST_TESTS)
     set(binaries ${check_binaries})
     if(suite STREQUAL "memory")
       set(inputs "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Tests.cmake" "${CMAKE_CURRENT_LIST_FILE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/WorkerStack.cmake"
         "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
         "${check_configuration}")
       set(binaries "$<TARGET_FILE:test_public_api>" "$<TARGET_FILE:test_contracts>" "$<TARGET_FILE:test_c89>")
