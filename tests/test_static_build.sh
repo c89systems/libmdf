@@ -8,7 +8,7 @@ trap 'rm -rf -- "$work"' EXIT
 repo="$work/source with spaces"
 mkdir -p "$repo/scripts"
 cp "$root/Makefile" "$repo/"
-cp "$root/scripts/"{build_cmdf_static,discover_target_tools}.sh "$repo/scripts/"
+cp "$root/scripts/"{build_cmdf_static,discover_target_tools,require_build_path}.sh "$repo/scripts/"
 export TEST_BUILD_ROOT="$repo" TEST_BUILD_LOG="$work/steps"
 cat > "$repo/scripts/cpkt-toolchains.sh" <<'SCRIPT'
 #!/usr/bin/env bash

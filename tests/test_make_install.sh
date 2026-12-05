@@ -9,7 +9,7 @@ trap 'rm -rf -- "$work"' EXIT
 repo="$work/source with spaces"
 mkdir -p "$repo/scripts" "$repo/build/cmdf-static"
 cp "$root/Makefile" "$repo/"
-cp "$root/scripts/install_cmdf.sh" "$repo/scripts/"
+cp "$root/scripts/"{install_cmdf.sh,require_build_path.sh} "$repo/scripts/"
 source_binary="$repo/build/cmdf-static/cmdf"
 printf '#!/bin/sh\nprintf "installed fixture\\n"\n' > "$source_binary"
 chmod 0700 "$source_binary"

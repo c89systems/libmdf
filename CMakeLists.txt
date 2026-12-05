@@ -225,6 +225,7 @@ if(LIBMDF_BUILD_FUZZERS)
   include(cmake/Fuzz.cmake)
 endif()
 
+include(cmake/WorkerStack.cmake)
 include(cmake/Checks.cmake)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -272,10 +273,15 @@ if(LIBMDF_INSTALL)
   configure_package_config_file(cmake/libmdfConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/libmdfConfig.cmake
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/libmdf)
+  if(PROJECT_VERSION_MAJOR EQUAL 0)
+    set(LIBMDF_PACKAGE_COMPATIBILITY SameMinorVersion)
+  else()
+    set(LIBMDF_PACKAGE_COMPATIBILITY SameMajorVersion)
+  endif()
   write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/libmdfConfigVersion.cmake
     VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMajorVersion)
+    COMPATIBILITY ${LIBMDF_PACKAGE_COMPATIBILITY})
   configure_file(cmake/libmdf.pc.in ${CMAKE_CURRENT_BINARY_DIR}/libmdf.pc @ONLY)
   configure_file(cmake/package-metadata.txt.in ${CMAKE_CURRENT_BINARY_DIR}/package-metadata.txt @ONLY)
   install(FILES

@@ -6,7 +6,12 @@ version=$("$root/scripts/version.sh")
 dist=${LIBMDF_DIST_DIR:-$root/dist}
 workspace=${LIBMDF_PACKAGE_WORK_DIR:-$root/build/package}
 "$root/scripts/require_build_path.sh" "$workspace"
-[[ ! -L $dist ]] || { printf 'Package output must use owned directories\n' >&2; exit 1; }
+"$root/scripts/require_build_path.sh" --artifact "$dist"
+for target in "${release_targets[@]}"; do
+  for product in libmdf cmdf; do
+    "$root/scripts/require_build_path.sh" --artifact "$dist/$product-$version-$target.tar.gz"
+  done
+done
 for target in "${release_targets[@]}"; do
   preset="$target-release"
   "$root/scripts/build.sh" "$preset" --target package-sdk package-cli

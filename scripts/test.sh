@@ -5,6 +5,7 @@ preset=${1:-debug}
 shift "$(( $# > 0 ? 1 : 0 ))"
 [[ $preset == debug ]] || { printf 'The native test entrypoint uses debug; select other configured trees through CTest\n' >&2; exit 2; }
 if [[ $# == 0 ]]; then
+  "$root/scripts/require_build_path.sh" "$root/build/$preset/checks/native.pass"
   rm -f "$root/build/$preset/checks/native.pass"
   "$root/scripts/build.sh" "$preset" --target check-native
 else

@@ -11,6 +11,7 @@ case "$scope" in
 esac
 test -f "$manifest"
 work="$root/build/package-verify/$scope"
+"$root/scripts/require_build_path.sh" "$work"
 rm -rf -- "$work"
 mkdir -p "$work"
 printf '%s\n' "$expected" | sort > "$work/expected"

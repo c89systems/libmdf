@@ -11,6 +11,7 @@ sdk_archive="$dist/libmdf-$version-x86_64-linux-gnu.tar.gz"
 lua_root="$root/build/debug/lua-runtime"
 test -x "$lua_root/bin/lua" || { printf 'Prepare the native Lua interpreter with make build-debug\n' >&2; exit 1; }
 for file in "$archive" "$rockspec" "$srcrock" "$sdk_archive"; do test -f "$file"; done
+"$root/scripts/require_build_path.sh" "$work"
 rm -rf -- "$work"
 mkdir -p "$work/archive" "$work/srcrock" "$work/sdk" "$work/tree"
 mkdir -p "$work/scratch"

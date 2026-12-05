@@ -4,7 +4,8 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 build=$1 component=$2 archive=$3 target_os=$4
 name=$(basename "$archive" .tar.gz)
 parent="$build/package"
-[[ ! -L $build && ! -L $parent ]] || { printf 'Component staging must be owned: %s\n' "$parent" >&2; exit 1; }
+"$root/scripts/require_build_path.sh" "$parent/$name"
+"$root/scripts/require_build_path.sh" --artifact "$archive"
 rm -rf -- "$parent/$name"
 mkdir -p "$parent" "$(dirname -- "$archive")"
 strip_args=()

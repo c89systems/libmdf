@@ -150,6 +150,62 @@ static int count_write(void *context, const char *data, size_t len)
     return 0;
 }
 
+static int html_asset_worker(void)
+{
+    static const char *const assets[] = {
+        "JetBrainsMono-Regular.woff2", "JetBrainsMono-Italic.woff2", "c89-mark.svg", "c89-systems.svg"
+    };
+    static const char markdown[] = "# Worker\n";
+    char directory[] = "worker-font-assets.XXXXXX";
+    char path[128];
+    word_allocator allocation;
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *renderer;
+    mdf_status st;
+    size_t i;
+    int fails;
+
+    if (mkdtemp(directory) == NULL) return 1;
+    memset(&allocation, 0, sizeof(allocation));
+    mdf_options_init(&opts);
+    opts.html_c89 = 1;
+    opts.html_dump_font = 1;
+    opts.html_font_dump_path = directory;
+    opts.allocator.userdata = &allocation;
+    opts.allocator.alloc = word_alloc;
+    opts.allocator.free = word_free;
+    allocation.maximum = 16u * 1024u;
+    renderer = NULL;
+    st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
+    fails = check(st == MDF_ERROR_NOMEM && renderer == NULL && allocation.rejected,
+                  "HTML path scratch uses the configured allocator");
+    if (renderer != NULL) renderer->destroy(renderer);
+    fails += check(allocation.live == 0, "failed HTML configuration releases allocated memory");
+    for (i = 0; i < sizeof(assets) / sizeof(assets[0]); i++) {
+        snprintf(path, sizeof(path), "%s/%s", directory, assets[i]);
+        fails += check(access(path, F_OK) != 0, "scratch allocation failure leaves asset destinations untouched");
+    }
+
+    renderer = NULL;
+    allocation.maximum = (size_t)-1;
+    sink.userdata = NULL;
+    sink.write = count_write;
+    st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
+    if (st == MDF_OK) st = mdf_set_html_title(renderer, "Worker");
+    if (st == MDF_OK) st = mdf_feed(renderer, markdown, sizeof(markdown) - 1, &sink);
+    if (st == MDF_OK) st = mdf_finish_document(renderer, &sink);
+    fails += check(st == MDF_OK, "HTML font and branding setup renders on a default worker stack");
+    if (renderer != NULL) renderer->destroy(renderer);
+    fails += check(allocation.live == 0, "HTML configuration releases scratch and renderer memory");
+    for (i = 0; i < sizeof(assets) / sizeof(assets[0]); i++) {
+        snprintf(path, sizeof(path), "%s/%s", directory, assets[i]);
+        fails += check(unlink(path) == 0, "HTML configuration dumped the expected asset");
+    }
+    fails += check(rmdir(directory) == 0, "worker asset fixture is clean");
+    return fails;
+}
+
 static int configure(void)
 {
     mdf *renderer;
@@ -857,6 +913,7 @@ static void *worker(void *unused)
 
     (void)unused;
     fails = configure();
+    fails += html_asset_worker();
     fails += nested_replay_styles(0);
     fails += nested_replay_styles(1);
     fails += osc8_suffix_read_failure();

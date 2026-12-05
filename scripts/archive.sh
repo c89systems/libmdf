@@ -7,6 +7,12 @@ parent=$1 name=$2 output=$3
 tar_tool=${LIBMDF_TAR:-tar}
 "$tar_tool" --version | grep -q 'GNU tar' || { printf 'GNU tar is required (set LIBMDF_TAR to gtar on macOS)\n' >&2; exit 1; }
 umask 022
+[[ ! -d $output ]] || { printf 'Archive output is a directory: %s\n' "$output" >&2; exit 1; }
+temporary=$(mktemp "$output.tmp.XXXXXXXX")
+trap 'rm -f -- "$temporary"' EXIT
+trap 'exit 1' HUP INT TERM
 "$tar_tool" --sort=name --format=posix --pax-option=delete=atime,delete=ctime \
   --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u+rwX,go+rX,go-w \
-  -C "$parent" -cf - "$name" | gzip -n > "$output"
+  -C "$parent" -cf - "$name" | gzip -n > "$temporary"
+chmod 644 "$temporary"
+mv -f -- "$temporary" "$output"

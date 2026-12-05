@@ -11,7 +11,7 @@ mkdir -p "$source/cmake"
 cp "$root/cmake/CheckDocumentation.cmake" "$source/cmake/"
 cp "$root/README.md" "$source/"
 cp -R "$root/docs" "$source/"
-cp "$root/scripts/"{package-verify.sh,discover_target_tools.sh,version.sh} "$source/scripts/"
+cp "$root/scripts/"{package-verify.sh,discover_target_tools.sh,version.sh,require_build_path.sh} "$source/scripts/"
 cp "$root/tests/test_shared_exports.sh" "$source/tests/"
 printf 'set(LIBMDF_ABI_VERSION 5)\n' > "$source/CMakeLists.txt"
 name=libmdf-0.0.0-arm64-apple-darwin

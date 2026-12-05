@@ -22,14 +22,16 @@ test -x "$work/cli-install/bin/cmdf.lua"
 # checkout while a verification operation owns it. Release excludes test inputs.
 cp "$root/CMakeLists.txt" "$root/CMakePresets.json" "$root/LICENSE" "$root/README.md" "$work/source/"
 cp -R "$root/assets" "$root/docs" "$root/include" "$root/src" "$root/cmake" "$root/scripts" "$work/source/"
-mkdir -p "$work/dist"
-cmake --preset x86_64-linux-gnu-release -S "$work/source" -B "$work/release" \
-  -DLIBMDF_BUILD_TESTS=OFF -DLIBMDF_DIST_DIR="$work/dist" > "$work/header.log" 2>&1
-cmake --build "$work/release" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}" --target package-sdk >> "$work/header.log" 2>&1
-archive="$work/dist/libmdf-0.0.0-x86_64-linux-gnu.tar.gz"
+dist="$work/source/dist"
+release="$work/source/build/x86_64-linux-gnu-release"
+mkdir -p "$dist"
+cmake --preset x86_64-linux-gnu-release -S "$work/source" \
+  -DLIBMDF_BUILD_TESTS=OFF -DLIBMDF_DIST_DIR="$dist" > "$work/header.log" 2>&1
+cmake --build "$release" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}" --target package-sdk >> "$work/header.log" 2>&1
+archive="$dist/libmdf-0.0.0-x86_64-linux-gnu.tar.gz"
 cp "$archive" "$work/before.tar.gz"
 printf '\n#define LIBMDF_UMBRELLA_REBUILD_PROBE 1\n' >> "$work/source/include/libmdf.h"
-cmake --build "$work/release" --target package-sdk >> "$work/header.log" 2>&1
+cmake --build "$release" --target package-sdk >> "$work/header.log" 2>&1
 if cmp -s "$work/before.tar.gz" "$archive"; then printf 'Public umbrella-header edit did not refresh its SDK archive\n' >&2; exit 1; fi
 tar -xOzf "$archive" libmdf-0.0.0-x86_64-linux-gnu/include/libmdf.h > "$work/shipped-header.h"
 grep -Fxq '#define LIBMDF_UMBRELLA_REBUILD_PROBE 1' "$work/shipped-header.h"

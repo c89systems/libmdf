@@ -89,7 +89,7 @@ package's development-runtime helper to every local executable; it selects the
 same direct Bootlin runtime policy as libmdf's own examples and tests.
 
 ```cmake
-find_package(libmdf CONFIG REQUIRED)
+find_package(libmdf 0.23 CONFIG REQUIRED)
 
 add_executable(app app.c)
 target_link_libraries(app PRIVATE libmdf::mdf_static)
@@ -98,6 +98,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   libmdf_configure_development_runtime(app)
 endif()
 ```
+
+Request the oldest libmdf release your application supports. The installed
+CMake package accepts compatible patch releases within the requested 0.x
+minor line. The shared-library ABI version is independent of this source
+compatibility check.
 
 For example, a native Linux consumer configures with its own lifecycle-owned
 Bootlin toolchain and the extracted SDK prefix:

@@ -5,6 +5,10 @@ set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 version=$1 dist=$2 build=$3
 name="libmdf-lua-$version"
+"$root/scripts/require_build_path.sh" "$build"
+for artifact in "$name.tar.gz" "libmdf-$version-1.rockspec" "libmdf-$version-1.src.rock"; do
+  "$root/scripts/require_build_path.sh" --artifact "$dist/$artifact"
+done
 mkdir -p "$dist" "$build"
 "$root/scripts/stage_lua_rock_sources.sh" "$version" "$build/stage"
 "$root/scripts/archive.sh" "$build/stage" "$name" "$dist/$name.tar.gz"

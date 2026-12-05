@@ -11,23 +11,41 @@ cp -R "$root/"{src,include,cmake,scripts,assets,docs} "$source/"
 cp -R "$root/"{tests,benchmarks} "$source/"
 version=$("$source/scripts/version.sh")
 build="$source/build/x86_64-linux-gnu-release"
-export LIBMDF_TARGETS=x86_64-linux-gnu LIBMDF_DIST_DIR="$work/dist" LIBMDF_PACKAGE_WORK_DIR="$source/build/staging"
-mkdir -p "$work/dist"
-printf 'keep sibling\n' > "$work/dist/unrelated-artifact.txt"
-printf 'keep stale candidate\n' > "$work/dist/libmdf-9.9.9-armhf-linux-gnu.tar.gz"
+export LIBMDF_TARGETS=x86_64-linux-gnu LIBMDF_DIST_DIR="$source/build/artifacts" LIBMDF_PACKAGE_WORK_DIR="$source/build/staging"
+dist=$LIBMDF_DIST_DIR
+mkdir -p "$dist"
+printf 'keep sibling\n' > "$dist/unrelated-artifact.txt"
+printf 'keep stale candidate\n' > "$dist/libmdf-9.9.9-armhf-linux-gnu.tar.gz"
 "$source/scripts/package.sh" > "$work/package.log" 2>&1
 grep -Fxq "CMAKE_HOME_DIRECTORY:INTERNAL=$source" "$build/CMakeCache.txt"
 for binary in libmdf.a "libmdf.so.$version" cmdf; do cp -p "$build/$binary" "$work/warm-$binary"; done
 sdk="libmdf-$version-x86_64-linux-gnu"
-cp "$work/dist/$sdk.tar.gz" "$work/first.tar.gz"
+cp "$dist/$sdk.tar.gz" "$work/first.tar.gz"
 find "$build/package" -exec touch -t 203001010101 {} +
 (umask 077; "$root/scripts/archive.sh" "$build/package" "$sdk" "$work/changed-timestamps.tar.gz")
 cmp "$work/first.tar.gz" "$work/changed-timestamps.tar.gz"
+cat > "$work/failing-tar.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+if [[ $1 == --version ]]; then printf 'fixture GNU tar\n'; exit 0; fi
+printf 'incomplete archive'
+exit 1
+SCRIPT
+chmod +x "$work/failing-tar.sh"
+for output in "$work/changed-timestamps.tar.gz" "$work/missing.tar.gz"; do
+  if LIBMDF_TAR="$work/failing-tar.sh" "$root/scripts/archive.sh" "$build/package" "$sdk" "$output"; then
+    printf 'Archive producer accepted failed tar for %s\n' "$output" >&2; exit 1
+  fi
+done
+cmp "$work/first.tar.gz" "$work/changed-timestamps.tar.gz"
+test ! -e "$work/missing.tar.gz"
+if compgen -G "$work/*.tar.gz.tmp.*" >/dev/null; then
+  printf 'Failed archive producer left incomplete output\n' >&2; exit 1
+fi
 (umask 077; "$source/scripts/package.sh" >> "$work/package.log" 2>&1)
 for binary in libmdf.a "libmdf.so.$version" cmdf; do
   test ! "$build/$binary" -nt "$work/warm-$binary" || { printf 'Warm packaging rebuilt %s\n' "$binary" >&2; exit 1; }
 done
-cmp "$work/first.tar.gz" "$work/dist/$sdk.tar.gz"
+cmp "$work/first.tar.gz" "$dist/$sdk.tar.gz"
 # Documentation-only changes must refresh archives without rebuilding code.
 printf '\nDocumentation packaging fixture.\n' >> "$source/docs/pager.md"
 "$source/scripts/package.sh" >> "$work/package.log" 2>&1
@@ -35,21 +53,21 @@ for binary in libmdf.a "libmdf.so.$version" cmdf; do
   test ! "$build/$binary" -nt "$work/warm-$binary" || { printf 'Documentation packaging rebuilt %s\n' "$binary" >&2; exit 1; }
 done
 mkdir -p "$work/docs-test"
-tar -C "$work/docs-test" -xzf "$work/dist/$sdk.tar.gz"
+tar -C "$work/docs-test" -xzf "$dist/$sdk.tar.gz"
 cmp "$source/docs/pager.md" "$work/docs-test/$sdk/share/doc/libmdf/docs/pager.md"
-grep -Fxq 'keep sibling' "$work/dist/unrelated-artifact.txt"
-grep -Fxq 'keep stale candidate' "$work/dist/libmdf-9.9.9-armhf-linux-gnu.tar.gz"
-test ! -e "$work/dist/libmdf-$version-CHECKSUMS"
+grep -Fxq 'keep sibling' "$dist/unrelated-artifact.txt"
+grep -Fxq 'keep stale candidate' "$dist/libmdf-9.9.9-armhf-linux-gnu.tar.gz"
+test ! -e "$dist/libmdf-$version-CHECKSUMS"
 "$source/scripts/package-verify.sh" binary > "$work/verify.log" 2>&1
 cli="cmdf-$version-x86_64-linux-gnu"
-cp "$work/dist/$cli.tar.gz" "$work/valid-cli.tar.gz"
+cp "$dist/$cli.tar.gz" "$work/valid-cli.tar.gz"
 for notice in LICENSE OFL.txt docs/pager.md; do
   notice_label=${notice//\//_}
   rm -rf "$work/notice-test"
   mkdir -p "$work/notice-test"
   tar -C "$work/notice-test" -xzf "$work/valid-cli.tar.gz"
   rm "$work/notice-test/$cli/share/doc/cmdf/$notice"
-  "$root/scripts/archive.sh" "$work/notice-test" "$cli" "$work/dist/$cli.tar.gz"
+  "$root/scripts/archive.sh" "$work/notice-test" "$cli" "$dist/$cli.tar.gz"
   "$source/scripts/package_checksums.sh" binary > "$work/notice-$notice_label-checksums.log"
   if "$source/scripts/package-verify.sh" binary > "$work/notice-$notice_label.log" 2>&1; then
     printf 'CLI verification accepted missing %s\n' "$notice" >&2; exit 1;
@@ -61,7 +79,7 @@ for notice in LICENSE OFL.txt docs/pager.md; do
   fi
   test ! -d "$source/build/package-verify/binary/libmdf-$version-x86_64-linux-gnu.tar.gz/consumers"
 done
-cp "$work/valid-cli.tar.gz" "$work/dist/$cli.tar.gz"
+cp "$work/valid-cli.tar.gz" "$dist/$cli.tar.gz"
 "$source/scripts/package_checksums.sh" binary > "$work/restored-checksums.log"
 if LIBMDF_TARGETS=unsupported "$source/scripts/package.sh" > "$work/invalid.log" 2>&1; then exit 1; fi
-test -f "$work/dist/unrelated-artifact.txt"
+test -f "$dist/unrelated-artifact.txt"

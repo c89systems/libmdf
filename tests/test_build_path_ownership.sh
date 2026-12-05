@@ -9,7 +9,8 @@ source="$work/source"
 mkdir -p "$source/scripts" "$source/lua" "$source/build" "$source/sentinel" "$source/dist" "$work/borrowed/stage"
 mkdir -p "$source/docs"
 printf 'fixture\n' > "$source/docs/guide.md"
-cp "$root/scripts/"{require_build_path.sh,stage_lua_rock_sources.sh,package.sh,package_checksums.sh,release_targets.sh,release_artifacts.sh,version.sh} "$source/scripts/"
+cp "$root/scripts/"{require_build_path.sh,stage_lua_rock_sources.sh,package.sh,package_checksums.sh,release_targets.sh,release_artifacts.sh,version.sh,test.sh,verify_packages.sh,invalidate_checks.sh} "$source/scripts/"
+cp "$root/scripts/build.sh" "$source/scripts/configure-build.sh"
 for file in LICENSE README.md libmdf-scm-1.rockspec.in lua/libmdf.lua lua/libmdf_core.c; do printf 'fixture\n' > "$source/$file"; done
 printf 'preserve\n' > "$source/sentinel/marker"
 printf 'preserve\n' > "$work/borrowed/stage/marker"
@@ -29,6 +30,18 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 printf 'producer\n' >> "$root/producer.log"
 SCRIPT
 chmod +x "$source/scripts/build.sh"
+mkdir -p "$work/borrowed/checks"
+printf 'preserve\n' > "$work/borrowed/checks/native.pass"
+ln -s "$work/borrowed" "$source/build/debug"
+ln -s "$work/borrowed" "$source/build/package-checks"
+for entry in configure-build.sh test.sh verify_packages.sh invalidate_checks.sh; do
+  if "$source/scripts/$entry" > "$work/$entry.log" 2>&1; then
+    printf 'Borrowed build path accepted by %s\n' "$entry" >&2; exit 1
+  fi
+  grep -Fq 'Owned path cannot use a symlink' "$work/$entry.log"
+done
+grep -Fxq preserve "$work/borrowed/checks/native.pass"
+test ! -f "$source/producer.log"
 export LIBMDF_TARGETS=x86_64-linux-gnu
 for product in libmdf cmdf; do printf 'fixture\n' > "$source/dist/$product-0.0.0-x86_64-linux-gnu.tar.gz"; done
 for path in "$source/build/../sentinel" "$source/build/" "$source/build/borrowed/stage"; do
@@ -41,5 +54,24 @@ for path in "$source/build/../sentinel" "$source/build/" "$source/build/borrowed
   fi
   test ! -f "$source/sentinel/binary-CHECKSUMS"; test ! -f "$work/borrowed/stage/binary-CHECKSUMS"
 done
+for dist in "$work/borrowed" "$source/build/borrowed/stage" "$source/build/../sentinel" "$work/borrowed:$source/build/stage"; do
+  if LIBMDF_DIST_DIR="$dist" "$source/scripts/package.sh" > "$work/dist.log" 2>&1; then
+    printf 'Borrowed artifact path accepted: %s\n' "$dist" >&2; exit 1
+  fi
+  test ! -f "$source/producer.log"
+done
+binary="$source/dist/libmdf-0.0.0-x86_64-linux-gnu.tar.gz"
+rm "$binary"
+ln -s "$work/borrowed/stage/marker" "$binary"
+if "$source/scripts/package.sh" > "$work/borrowed-artifact.log" 2>&1; then exit 1; fi
+grep -Fq 'Owned path cannot use a symlink' "$work/borrowed-artifact.log"
+test ! -f "$source/producer.log"
+rm "$binary"
+printf 'fixture\n' > "$binary"
 LIBMDF_PACKAGE_WORK_DIR="$source/build/normal inventory" "$source/scripts/package.sh" > "$work/valid-package.log"
 (cd "$source/dist" && sha256sum -c "$source/build/normal inventory/binary-CHECKSUMS")
+mkdir -p "$source/build/directory inventory/binary-CHECKSUMS"
+if LIBMDF_PACKAGE_WORK_DIR="$source/build/directory inventory" "$source/scripts/package_checksums.sh" binary > "$work/manifest-directory.log" 2>&1; then
+  printf 'Checksum producer accepted a directory as its output\n' >&2; exit 1
+fi
+grep -Fq 'Checksum output is a directory' "$work/manifest-directory.log"

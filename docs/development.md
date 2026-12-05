@@ -36,11 +36,16 @@ this checkout's owned `build/` or `.cache/` paths, or the declared global cpkt c
 Linux compiler collections resolve under `~/.cache/cpkt/toolchains/roots/` by
 default; dependency archives use `~/.cache/cpkt/deps/`. Clang/LLVM and the
 developer-prepared osxcross/Apple SDK remain workstation prerequisites.
+Lua 5.5.1 uses its pinned SHA-256 archive directly from the dependency cache.
+A verified hit needs read access only and makes no acquisition request.
 The declared global cache and installed workstation prerequisites survive
 `make clean`. Repo-local cache overrides are disposable. Cleanup removes the entire
 local `build/`, `dist/` and `.cache/`, including hidden entries and local tools.
 Each checkout owns its generated state; another checkout's sources, tools, build state
 or caches cannot serve as shared prerequisites, even through overrides or symlinks.
+The terminal or job runner cancels the entire operation. Commands use normal
+incremental build state. For a required fresh run, use `make clean` once in this
+checkout, then run the normal commands with the configured shared cache.
 
 ## Checks
 
@@ -51,12 +56,13 @@ Run commands from the source root. `make help` is the authoritative command list
 | --- | --- |
 | `make build` | Static native musl CLI |
 | `make test` | Native API/CLI, streaming contracts, pager PTYs, Lua, goldens and lifecycle checks |
+| `make test-musl` | Word-storage and rendering tests on a default musl worker thread using the canonical native musl Release build |
 | `make valgrind` | Memory ownership, failures, word storage, pager and Lua checks |
 | `make fuzz-smoke` | Bounded AFL++ smoke and expected-crash/startup-failure gates |
 | `make fuzz` / `make fuzz-long` | Fresh longer fuzz jobs |
 | `make parity-quick` | Bounded Go parity smoke |
 | `make parity` | Full ANSI, HTML and fragmented-stream parity matrices |
-| `make test-hardening` | Native, memory, fuzz smoke and complete parity |
+| `make test-hardening` | Native, musl worker, memory, fuzz smoke and complete parity |
 | `make lua-test` | Installed-SDK Lua facade |
 | `make example-smoke-local` | Basic embedding example |
 
@@ -66,6 +72,12 @@ Pager checks include tiny cache seams, full-size content allowances, repeated
 search cycles, resized selections, and documents that outgrow the cache after
 narrowing. Sink/trace tests assert actual writes, not only final rendered text;
 see the [streaming contract](streaming.md).
+
+Native glibc Debug tests run with 128 KiB default worker stacks and glibc's
+thread-stack cache disabled. Test programs and the CLI and Lua interpreter
+they launch apply the setting when started by CTest. The worker-stack check
+exercises nested workers, an explicit larger stack, and a guard-page fault.
+The main thread and installed programs keep their normal stack settings.
 
 AFL++ uses the pinned Bootlin loader/runtime directly. A saved crash fails the
 gate even if AFL++ reaches its time limit normally. Runs and reproducers remain
