@@ -10,7 +10,7 @@ endif()
 set(outputs "${LIBMDF_DIST_DIR}/libmdf-lua-${version}.tar.gz"
   "${LIBMDF_DIST_DIR}/libmdf-${version}-1.rockspec"
   "${LIBMDF_DIST_DIR}/libmdf-${version}-1.src.rock")
-execute_process(COMMAND "${source}/scripts/require_build_path.sh" --artifact ${outputs}
+execute_process(COMMAND "${source}/scripts/require_build_path.sh" --artifact --outside "${CMAKE_CURRENT_BINARY_DIR}" ${outputs}
   COMMAND_ERROR_IS_FATAL ANY)
 file(GLOB documentation CONFIGURE_DEPENDS "${source}/docs/*.md")
 add_custom_command(OUTPUT ${outputs}
@@ -26,5 +26,5 @@ add_custom_command(OUTPUT ${outputs}
     "${source}/scripts/version.sh" "${CMAKE_CURRENT_LIST_FILE}"
   VERBATIM USES_TERMINAL)
 add_custom_target(package
-  COMMAND "${source}/scripts/require_build_path.sh" --artifact ${outputs}
+  COMMAND "${source}/scripts/require_build_path.sh" --artifact --outside "${CMAKE_CURRENT_BINARY_DIR}" ${outputs}
   DEPENDS ${outputs} VERBATIM)

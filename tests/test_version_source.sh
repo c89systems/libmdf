@@ -27,6 +27,15 @@ git -C "$repo" tag v2.3.4
 [[ $("$repo/scripts/version.sh") == 2.3.4 ]]
 if "$repo/scripts/lifecycle_version_contract.sh" > "$work/unsigned.log" 2>&1; then exit 1; fi
 grep -q 'verified signature' "$work/unsigned.log"
+overlap="$repo/build/package-source/selected"
+mkdir -p "$overlap"
+printf 'preserve source-stage fixture\n' > "$overlap/marker"
+if LIBMDF_DIST_DIR="$overlap" "$repo/scripts/package_source.sh" > "$work/overlap.log" 2>&1; then
+  printf 'Source packaging accepted an archive inside its staging tree\n' >&2
+  exit 1
+fi
+grep -Fxq 'preserve source-stage fixture' "$overlap/marker"
+grep -Fq 'Artifact output overlaps packaging staging' "$work/overlap.log"
 "$repo/scripts/package_source.sh" > "$work/package.log"
 tar -C "$work/extract" -xzf "$repo/dist/libmdf-2.3.4.tar.gz"
 # An enclosing repository must never own the extracted tree's source version.

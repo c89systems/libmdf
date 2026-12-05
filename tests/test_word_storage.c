@@ -197,6 +197,7 @@ static int html_asset_worker(void)
     opts.html_c89 = 1;
     opts.html_dump_font = 1;
     opts.html_font_dump_path = directory;
+    allocation.maximum = 8u * 1024u - 1;
     allocation.rejected = 0;
     renderer = NULL;
     st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
@@ -210,14 +211,16 @@ static int html_asset_worker(void)
     }
 
     renderer = NULL;
-    allocation.maximum = (size_t)-1;
+    allocation.maximum = 16u * 1024u;
+    allocation.rejected = 0;
     sink.userdata = NULL;
     sink.write = count_write;
     st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
     if (st == MDF_OK) st = mdf_set_html_title(renderer, "Worker");
     if (st == MDF_OK) st = mdf_feed(renderer, markdown, sizeof(markdown) - 1, &sink);
     if (st == MDF_OK) st = mdf_finish_document(renderer, &sink);
-    fails += check(st == MDF_OK, "HTML font and branding setup renders on a default worker stack");
+    fails += check(st == MDF_OK && !allocation.rejected,
+                   "HTML font and branding setup fits the allocator on a default worker stack");
     if (renderer != NULL) renderer->destroy(renderer);
     fails += check(allocation.live == 0, "HTML configuration releases scratch and renderer memory");
     for (i = 0; i < sizeof(assets) / sizeof(assets[0]); i++) {

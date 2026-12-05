@@ -641,45 +641,58 @@ static int mdf_html_asset_sibling(char *dst, size_t cap, const char *reference,
     return 0;
 }
 
+static int mdf_html_c89_paths_alias(const char *regular, const char *italic,
+                                    const char *mark_path, const char *logo_path)
+{
+    return mdf_paths_alias(regular, italic) || mdf_paths_alias(mark_path, logo_path) ||
+           mdf_paths_alias(mark_path, regular) || mdf_paths_alias(mark_path, italic) ||
+           mdf_paths_alias(logo_path, regular) || mdf_paths_alias(logo_path, italic);
+}
+
+static mdf_status mdf_html_c89_asset_paths(const char *regular, const char *italic,
+                                          char *mark_path, size_t mark_path_cap,
+                                          char *logo_path, size_t logo_path_cap)
+{
+    if (mdf_html_asset_sibling(mark_path, mark_path_cap, regular, "c89-mark.svg", 0) != 0 ||
+        mdf_html_asset_sibling(logo_path, logo_path_cap, regular, "c89-systems.svg", 0) != 0 ||
+        mdf_html_c89_paths_alias(regular, italic, mark_path, logo_path)) return MDF_ERROR_INVALID;
+    return MDF_OK;
+}
+
 mdf_status mdf_html_c89_resolve_dump_paths(const mdf_options *opts,
                                          char *mark_path, size_t mark_path_cap,
                                          char *logo_path, size_t logo_path_cap)
 {
-    char regular[4096];
-    char italic[4096];
+    char regular[MDF_HTML_FONT_PATH_CAP];
+    char italic[MDF_HTML_FONT_PATH_CAP];
     mdf_status st;
 
     if (opts == NULL || !opts->html_c89 || mark_path == NULL || logo_path == NULL ||
         mark_path_cap == 0 || logo_path_cap == 0) return MDF_ERROR_INVALID;
     st = mdf_html_font_resolve_dump_paths(opts, regular, sizeof(regular), italic, sizeof(italic));
     if (st != MDF_OK) return st;
-    if (mdf_html_asset_sibling(mark_path, mark_path_cap, regular, "c89-mark.svg", 0) != 0 ||
-        mdf_html_asset_sibling(logo_path, logo_path_cap, regular, "c89-systems.svg", 0) != 0 ||
-        mdf_paths_alias(regular, italic) || mdf_paths_alias(mark_path, logo_path) ||
-        mdf_paths_alias(mark_path, regular) || mdf_paths_alias(mark_path, italic) ||
-        mdf_paths_alias(logo_path, regular) || mdf_paths_alias(logo_path, italic)) return MDF_ERROR_INVALID;
-    return MDF_OK;
+    return mdf_html_c89_asset_paths(regular, italic, mark_path, mark_path_cap, logo_path, logo_path_cap);
 }
 
-static mdf_status mdf_configure_html_c89(mdf_impl *impl)
+typedef struct mdf_html_c89_dump_paths {
+    char mark[MDF_HTML_FONT_PATH_CAP];
+    char logo[MDF_HTML_FONT_PATH_CAP];
+} mdf_html_c89_dump_paths;
+
+static mdf_status mdf_configure_html_c89(mdf_impl *impl, const mdf_html_c89_dump_paths *paths)
 {
-    char uri[4096];
-    char mark_path[4096];
-    char logo_path[4096];
+    char uri[MDF_HTML_FONT_PATH_CAP];
     const unsigned char *data;
     size_t len;
     mdf_status st;
 
     if (!impl->opts.html_c89) return MDF_OK;
-    if (impl->opts.html_dump_font || impl->opts.html_dump_font_force) {
-        st = mdf_html_c89_resolve_dump_paths(&impl->opts, mark_path, sizeof(mark_path),
-                                           logo_path, sizeof(logo_path));
-        if (st != MDF_OK) return st;
+    if (paths != NULL) {
         data = mdf_html_c89_asset(MDF_C89_MARK, &len);
-        st = mdf_write_html_asset_file(mark_path, data, len, impl->opts.html_dump_font_force);
+        st = mdf_write_html_asset_file(paths->mark, data, len, impl->opts.html_dump_font_force);
         if (st != MDF_OK) return st;
         data = mdf_html_c89_asset(MDF_C89_LOGO, &len);
-        st = mdf_write_html_asset_file(logo_path, data, len, impl->opts.html_dump_font_force);
+        st = mdf_write_html_asset_file(paths->logo, data, len, impl->opts.html_dump_font_force);
         if (st != MDF_OK) return st;
     }
     if (impl->html_font_regular_uri == NULL) return MDF_OK;
@@ -700,78 +713,38 @@ static mdf_status mdf_configure_html_c89(mdf_impl *impl)
     return mdf_html_font_uri_copy(impl, &impl->html_c89_logo_uri, &impl->html_c89_logo_uri_cap, uri);
 }
 
-typedef struct mdf_html_font_paths {
-    char regular_uri[4096];
-    char italic_uri[4096];
-    char dump_dir[4096];
-    char dump_regular[4096];
-    char dump_italic[4096];
-    char mark[4096];
-    char logo[4096];
-} mdf_html_font_paths;
+typedef struct mdf_html_font_dump_paths {
+    char regular[MDF_HTML_FONT_PATH_CAP];
+    char italic[MDF_HTML_FONT_PATH_CAP];
+} mdf_html_font_dump_paths;
 
-static mdf_status mdf_configure_external_html_font(mdf_impl *impl, mdf_html_font_paths *paths, int dump_requested)
+static mdf_status mdf_configure_external_html_font(mdf_impl *impl, mdf_html_font_dump_paths *paths,
+                                                   mdf_html_c89_dump_paths *c89_paths)
 {
     const char *regular_uri;
     const char *italic_uri;
-    const char *dump_regular_path;
-    const char *dump_italic_path;
     mdf_status st;
 
     regular_uri = impl->opts.html_font_regular_uri;
     italic_uri = impl->opts.html_font_italic_uri;
-    if (dump_requested && impl->opts.html_font_dump_path != NULL) {
-        if (mdf_html_font_uri_to_path(paths->dump_dir, sizeof(paths->dump_dir),
-                                      impl->opts.html_font_dump_path) != 0 ||
-            mdf_html_font_path_join(paths->dump_regular, sizeof(paths->dump_regular),
-                                    paths->dump_dir, "JetBrainsMono-Regular.woff2") != 0 ||
-            mdf_html_font_path_join(paths->dump_italic, sizeof(paths->dump_italic),
-                                    paths->dump_dir, "JetBrainsMono-Italic.woff2") != 0) {
-            return MDF_ERROR_INVALID;
-        }
-        if (regular_uri == NULL && impl->opts.html_font_uri == NULL &&
-            impl->opts.html_font_dump_regular_path != NULL) {
-            regular_uri = impl->opts.html_font_dump_regular_path;
-        } else if (regular_uri == NULL && impl->opts.html_font_uri == NULL) {
-            if (mdf_html_font_path_join(paths->regular_uri, sizeof(paths->regular_uri),
+    if (paths != NULL && impl->opts.html_font_uri == NULL) {
+        if (regular_uri == NULL) regular_uri = impl->opts.html_font_dump_regular_path;
+        if (italic_uri == NULL) italic_uri = impl->opts.html_font_dump_italic_path;
+        if (regular_uri == NULL && impl->opts.html_font_dump_path != NULL) {
+            if (mdf_html_font_path_join(paths->regular, sizeof(paths->regular),
                                         impl->opts.html_font_dump_path,
                                         "JetBrainsMono-Regular.woff2") != 0) {
                 return MDF_ERROR_INVALID;
             }
-            regular_uri = paths->regular_uri;
+            regular_uri = paths->regular;
         }
-        if (italic_uri == NULL && impl->opts.html_font_uri == NULL &&
-            impl->opts.html_font_dump_italic_path != NULL) {
-            italic_uri = impl->opts.html_font_dump_italic_path;
-        } else if (italic_uri == NULL && impl->opts.html_font_uri == NULL) {
-            if (mdf_html_font_path_join(paths->italic_uri, sizeof(paths->italic_uri),
+        if (italic_uri == NULL && impl->opts.html_font_dump_path != NULL) {
+            if (mdf_html_font_path_join(paths->italic, sizeof(paths->italic),
                                         impl->opts.html_font_dump_path,
                                         "JetBrainsMono-Italic.woff2") != 0) {
                 return MDF_ERROR_INVALID;
             }
-            italic_uri = paths->italic_uri;
-        }
-    } else if (dump_requested) {
-        dump_regular_path = impl->opts.html_font_dump_regular_path;
-        dump_italic_path = impl->opts.html_font_dump_italic_path;
-        if (regular_uri == NULL && impl->opts.html_font_uri == NULL) {
-            regular_uri = dump_regular_path;
-        }
-        if (italic_uri == NULL && impl->opts.html_font_uri == NULL) {
-            italic_uri = dump_italic_path;
-        }
-    }
-    if (dump_requested) {
-        st = mdf_html_font_resolve_dump_paths(&impl->opts,
-                                              paths->dump_regular, sizeof(paths->dump_regular),
-                                              paths->dump_italic, sizeof(paths->dump_italic));
-        if (st != MDF_OK) {
-            return st;
-        }
-        if (impl->opts.html_c89) {
-            st = mdf_html_c89_resolve_dump_paths(&impl->opts, paths->mark, sizeof(paths->mark),
-                                               paths->logo, sizeof(paths->logo));
-            if (st != MDF_OK) return st;
+            italic_uri = paths->italic;
         }
     }
     mdf_html_jetbrains_mono_font(&impl->opts.html_font);
@@ -789,17 +762,33 @@ static mdf_status mdf_configure_external_html_font(mdf_impl *impl, mdf_html_font
         impl->html_font_regular_uri_cap = 0;
         return st;
     }
-    if (dump_requested) {
-        return mdf_dump_html_jetbrains_mono_font_impl(paths->dump_regular, paths->dump_italic,
-                                                    impl->opts.html_dump_font_force);
+    if (paths == NULL) return MDF_OK;
+    /* The displayed references are now owned. Reuse the two buffers for the
+     * local dump paths, which can differ from the displayed URI strings. */
+    st = mdf_html_font_resolve_dump_paths(&impl->opts, paths->regular, sizeof(paths->regular),
+                                         paths->italic, sizeof(paths->italic));
+    if (st != MDF_OK) return st;
+    if (c89_paths != NULL) {
+        st = mdf_html_c89_asset_paths(paths->regular, paths->italic,
+                                      c89_paths->mark, sizeof(c89_paths->mark),
+                                      c89_paths->logo, sizeof(c89_paths->logo));
+        if (st != MDF_OK) return st;
     }
-    return MDF_OK;
+    st = mdf_dump_html_jetbrains_mono_font_impl(paths->regular, paths->italic,
+                                               impl->opts.html_dump_font_force);
+    /* A case-insensitive filesystem can reveal aliases on first creation. */
+    if (st == MDF_OK && c89_paths != NULL &&
+        mdf_html_c89_paths_alias(paths->regular, paths->italic, c89_paths->mark, c89_paths->logo)) {
+        return MDF_ERROR_INVALID;
+    }
+    return st;
 }
 
 mdf_status mdf_configure_html_font(mdf_impl *impl)
 {
     const mdf_options *opts;
-    mdf_html_font_paths *paths;
+    mdf_html_font_dump_paths *paths;
+    mdf_html_c89_dump_paths *c89_paths;
     mdf_status st;
     int dump_requested;
 
@@ -822,12 +811,21 @@ mdf_status mdf_configure_html_font(mdf_impl *impl)
         return MDF_OK;
     }
     paths = NULL;
+    c89_paths = NULL;
     if (dump_requested) {
-        paths = (mdf_html_font_paths *)mdf_alloc(&impl->allocator, sizeof(*paths));
+        paths = (mdf_html_font_dump_paths *)mdf_alloc(&impl->allocator, sizeof(*paths));
         if (paths == NULL) return MDF_ERROR_NOMEM;
+        if (opts->html_c89) {
+            c89_paths = (mdf_html_c89_dump_paths *)mdf_alloc(&impl->allocator, sizeof(*c89_paths));
+            if (c89_paths == NULL) {
+                mdf_free_mem(&impl->allocator, paths, sizeof(*paths));
+                return MDF_ERROR_NOMEM;
+            }
+        }
     }
-    st = mdf_configure_external_html_font(impl, paths, dump_requested);
+    st = mdf_configure_external_html_font(impl, paths, c89_paths);
     mdf_free_mem(&impl->allocator, paths, sizeof(*paths));
-    if (st != MDF_OK) return st;
-    return mdf_configure_html_c89(impl);
+    if (st == MDF_OK) st = mdf_configure_html_c89(impl, c89_paths);
+    mdf_free_mem(&impl->allocator, c89_paths, sizeof(*c89_paths));
+    return st;
 }

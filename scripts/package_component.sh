@@ -5,7 +5,7 @@ build=$1 component=$2 archive=$3 target_os=$4
 name=$(basename "$archive" .tar.gz)
 parent="$build/package"
 "$root/scripts/require_build_path.sh" "$parent/$name"
-"$root/scripts/require_build_path.sh" --artifact "$archive"
+"$root/scripts/require_build_path.sh" --artifact --outside "$parent" "$archive"
 rm -rf -- "$parent/$name"
 mkdir -p "$parent" "$(dirname -- "$archive")"
 strip_args=()

@@ -55,7 +55,10 @@ GNU tar is required; on macOS select it with `LIBMDF_TAR=gtar`.
 `LIBMDF_TARGETS` selects a binary rehearsal without changing unrelated artifacts.
 Rehearsal output can be redirected with an absolute `LIBMDF_DIST_DIR` under the
 checkout's `build/` or `dist/`. Staging and artifact paths must be owned and
-free of symlinks. Keep artifacts and checksum inventories outside the verifier's
+free of symlinks. Use a separate artifact directory outside the package staging
+trees in `build/*-release/package/`, `build/package-source/` and `build/lua-release/`.
+An existing archive, rockspec or checksum output must be a regular file.
+Keep artifacts and checksum inventories outside the verifier's
 `build/package-verify/` scratch directory.
 Its checksum inventory lives at `build/package/binary-CHECKSUMS`; it cannot stand in
 for the final release manifest. `make package-verify` verifies that scope through

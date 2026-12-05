@@ -4,7 +4,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 version=$("$root/scripts/version.sh")
 dist=${LIBMDF_DIST_DIR:-$root/dist}
 dist=${dist%/}
-"$root/scripts/require_build_path.sh" --artifact "$dist"
+"$root/scripts/require_build_path.sh" --artifact-directory "$dist"
 scope=${1:-complete}
 inventory=$("$root/scripts/release_artifacts.sh" "$scope")
 mapfile -t artifacts <<< "$inventory"
@@ -20,7 +20,6 @@ case "$scope" in
   *) printf 'usage: package_checksums.sh [complete|binary]\n' >&2; exit 2;;
 esac
 "$root/scripts/require_build_path.sh" --artifact "$manifest"
-[[ ! -d $manifest ]] || { printf 'Checksum output is a directory: %s\n' "$manifest" >&2; exit 1; }
 for artifact in "${artifacts[@]}"; do
   [[ -f $dist/$artifact && ! -L $dist/$artifact ]] || {
     printf 'Missing or borrowed required %s artifact: %s\n' "$scope" "$dist/$artifact" >&2; exit 1;

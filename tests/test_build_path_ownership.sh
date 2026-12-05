@@ -44,7 +44,8 @@ grep -Fxq preserve "$work/borrowed/checks/native.pass"
 test ! -f "$source/producer.log"
 export LIBMDF_TARGETS=x86_64-linux-gnu
 for product in libmdf cmdf; do printf 'fixture\n' > "$source/dist/$product-0.0.0-x86_64-linux-gnu.tar.gz"; done
-for path in "$source/build/../sentinel" "$source/build/" "$source/build/borrowed/stage"; do
+for path in "$source/build/../sentinel" "$source/build/" "$source/build/borrowed/stage" \
+            "$source/build/package-verify/binary/selected"; do
   if LIBMDF_PACKAGE_WORK_DIR="$path" "$source/scripts/package.sh" > "$work/package.log" 2>&1; then
     printf 'Unsafe binary inventory path accepted: %s\n' "$path" >&2; exit 1;
   fi
@@ -55,11 +56,14 @@ for path in "$source/build/../sentinel" "$source/build/" "$source/build/borrowed
   test ! -f "$source/sentinel/binary-CHECKSUMS"; test ! -f "$work/borrowed/stage/binary-CHECKSUMS"
 done
 for dist in "$work/borrowed" "$source/build/borrowed/stage" "$source/build/../sentinel" \
-            "$source/build//artifacts" "$work/borrowed:$source/build/stage"; do
+            "$source/build//artifacts" "$work/borrowed:$source/build/stage" \
+            "$source/build/package-source/selected" "$source/build/lua-release/stage/selected" \
+            "$source/build/package-verify/binary/selected" \
+            "$source/build/aarch64-linux-gnu-release/package/selected"; do
   if LIBMDF_DIST_DIR="$dist" "$source/scripts/package.sh" > "$work/dist.log" 2>&1; then
     printf 'Borrowed artifact path accepted: %s\n' "$dist" >&2; exit 1
   fi
-  test ! -f "$source/producer.log"
+  test ! -f "$source/producer.log" || { printf 'Started producer with invalid artifact directory: %s\n' "$dist" >&2; exit 1; }
 done
 binary="$source/dist/libmdf-0.0.0-x86_64-linux-gnu.tar.gz"
 rm "$binary"
@@ -76,4 +80,4 @@ mkdir -p "$source/build/directory inventory/binary-CHECKSUMS"
 if LIBMDF_PACKAGE_WORK_DIR="$source/build/directory inventory" "$source/scripts/package_checksums.sh" binary > "$work/manifest-directory.log" 2>&1; then
   printf 'Checksum producer accepted a directory as its output\n' >&2; exit 1
 fi
-grep -Fq 'Checksum output is a directory' "$work/manifest-directory.log"
+grep -Fq 'Expected a regular artifact file' "$work/manifest-directory.log"

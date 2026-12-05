@@ -8,6 +8,7 @@ dist=${dist%/}
 build="$root/build/package-source"
 stage="$build/$name"
 "$root/scripts/require_build_path.sh" "$build"
+"$root/scripts/require_build_path.sh" --artifact-directory "$dist"
 "$root/scripts/require_build_path.sh" --artifact "$dist/$name.tar.gz"
 owner=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)
 if [[ -n $owner && $(cd "$owner" && pwd -P) == "$root" ]]; then

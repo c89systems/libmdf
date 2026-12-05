@@ -47,6 +47,15 @@ for binary in libmdf.a "libmdf.so.$version" cmdf; do
   test ! "$build/$binary" -nt "$work/warm-$binary" || { printf 'Warm packaging rebuilt %s\n' "$binary" >&2; exit 1; }
 done
 cmp "$work/first.tar.gz" "$dist/$sdk.tar.gz"
+overlap="$build/package/$sdk/selected"
+mkdir -p "$overlap"
+printf 'preserve component-stage fixture\n' > "$overlap/marker"
+if "$source/scripts/package_component.sh" "$build" sdk "$overlap/$sdk.tar.gz" Linux > "$work/component-overlap.log" 2>&1; then
+  printf 'Component packaging accepted an archive inside its staging tree\n' >&2
+  exit 1
+fi
+grep -Fxq 'preserve component-stage fixture' "$overlap/marker"
+grep -Fq 'Artifact output overlaps packaging staging' "$work/component-overlap.log"
 printf 'borrowed archive fixture\n' > "$work/borrowed"
 for component in sdk cli; do
   archive="$dist/${!component}.tar.gz"

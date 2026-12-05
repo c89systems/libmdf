@@ -5,9 +5,15 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 kind=build
 case "${1:-}" in
   --artifact) kind=artifact; shift;;
+  --artifact-directory) kind=artifact-directory; shift;;
   --verification-input) kind=verification-input; shift;;
 esac
-[[ $# -ge 1 ]] || { printf 'usage: require_build_path.sh [--artifact | --verification-input] <path>...\n' >&2; exit 2; }
+outside=
+if [[ $kind == artifact && ${1:-} == --outside && $# -ge 2 ]]; then
+  outside=$2
+  shift 2
+fi
+[[ $# -ge 1 ]] || { printf 'usage: require_build_path.sh [--artifact [--outside <staging>] | --artifact-directory | --verification-input] <path>...\n' >&2; exit 2; }
 if [[ $kind == verification-input ]]; then
   for directory; do
     physical=$(CDPATH= cd -- "$directory" && pwd -P) || exit 1
@@ -21,15 +27,36 @@ if [[ $kind == verification-input ]]; then
 fi
 for path; do
   case "$kind:$path" in
-    build:"$root"/build/*|artifact:"$root"/build/*|artifact:"$root"/dist|artifact:"$root"/dist/*) ;;
+    build:"$root"/build/*|artifact*:"$root"/build/*|artifact*:"$root"/dist|artifact*:"$root"/dist/*) ;;
     *) printf 'Expected an owned %s path under %s: %s\n' "$kind" "$root" "$path" >&2; exit 2;;
   esac
   case "/${path#"$root"/}/" in
     *'/../'*|*'/./'*|*'//'*) printf 'Expected a canonical owned path: %s\n' "$path" >&2; exit 2;;
   esac
+  if [[ $kind == artifact* ]]; then
+    case "$path/" in
+      "$root/build/package-source/"*|"$root/build/lua-release/"*|"$root/build/package-verify/"*)
+        printf 'Artifact output overlaps packaging staging: %s\n' "$path" >&2; exit 1;;
+    esac
+    if [[ $path == "$root/build/"* ]]; then
+      relative=${path#"$root/build/"}
+      case "${relative%%/*}:${relative#*/}/" in
+        *-release:package/*) printf 'Artifact output overlaps packaging staging: %s\n' "$path" >&2; exit 1;;
+      esac
+    fi
+    if [[ -n $outside && ( $path == "$outside" || $path == "$outside/"* ) ]]; then
+      printf 'Artifact output overlaps packaging staging: %s\n' "$path" >&2; exit 1
+    fi
+  fi
   ancestor=$path
   while [[ $ancestor != "$root" ]]; do
     [[ ! -L $ancestor ]] || { printf 'Owned path cannot use a symlink: %s\n' "$ancestor" >&2; exit 1; }
     ancestor=${ancestor%/*}
   done
+  if [[ $kind == artifact && -e $path && ! -f $path ]]; then
+    printf 'Expected a regular artifact file: %s\n' "$path" >&2; exit 1
+  fi
+  if [[ $kind == artifact-directory && -e $path && ! -d $path ]]; then
+    printf 'Expected an artifact directory: %s\n' "$path" >&2; exit 1
+  fi
 done

@@ -7,7 +7,7 @@ shift "$(( $# > 0 ? 1 : 0 ))"
 dist=${LIBMDF_DIST_DIR:-$root/dist}
 dist=${dist%/}
 "$root/scripts/require_build_path.sh" "$root/build/$preset"
-"$root/scripts/require_build_path.sh" --artifact "$dist"
+"$root/scripts/require_build_path.sh" --artifact-directory "$dist"
 cd "$root"
 "$root/scripts/with_target_env.sh" "$preset" cmake --preset "$preset" -DLIBMDF_DIST_DIR="$dist"
 "$root/scripts/with_target_env.sh" "$preset" cmake --build --preset "$preset" "$@"
