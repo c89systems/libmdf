@@ -1,6 +1,6 @@
 function(libmdf_add_word_storage_test)
   find_package(Threads REQUIRED)
-  add_executable(test_word_storage EXCLUDE_FROM_ALL tests/test_word_storage.c)
+  add_executable(test_word_storage tests/test_word_storage.c)
   target_include_directories(test_word_storage PRIVATE "${LIBMDF_GENERATED_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/include")
   target_link_libraries(test_word_storage PRIVATE $<IF:$<BOOL:${LIBMDF_BUILD_STATIC}>,mdf_static,mdf_internal_test> Threads::Threads)
   libmdf_configure_c89_target(test_word_storage)
@@ -114,7 +114,6 @@ if(LIBMDF_BUILD_TESTS)
   set_tests_properties(test_contracts PROPERTIES LABELS "unit;streaming;api" TIMEOUT 10)
 
   libmdf_add_word_storage_test()
-  set_property(TARGET test_word_storage PROPERTY EXCLUDE_FROM_ALL FALSE)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64"
      AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64")
     enable_language(CXX)

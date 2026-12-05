@@ -14,8 +14,14 @@ cmake --preset debug -S "$root" -B "$work/layout" -DLIBMDF_BUILD_HOST_TESTS=OFF 
   -DLIBMDF_INSTALL_BINARY=ON -DLIBMDF_CMDF_STATIC_RUNTIME=ON > "$work/layout.log" 2>&1
 cmake --build "$work/layout" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}" \
   --target libmdf_lua_core lua lua-cli test_destination_policy cmdf >> "$work/layout.log" 2>&1
-ctest --test-dir "$work/layout" -R '^lua_(smoke|destination_policy|cli_destination_policy|runtime)$' \
+ctest --test-dir "$work/layout" -R '^(c89_cli|lua_(smoke|destination_policy|cli_destination_policy|runtime))$' \
   --output-on-failure --stop-on-failure --no-tests=error -j1 >> "$work/layout.log" 2>&1
+nm=$("$root/scripts/discover_target_tools.sh" --cache "$work/layout/CMakeCache.txt" nm)
+"$nm" "$work/layout/cmdf" > "$work/layout-symbols.txt"
+grep -q ' configure_test_worker_stack$' "$work/layout-symbols.txt" || {
+  printf 'Static Debug cmdf lacks the worker-stack initializer\n' >&2
+  exit 1
+}
 cmake --install "$work/layout" --component cli --prefix "$work/cli-install" >> "$work/layout.log" 2>&1
 test -x "$work/cli-install/bin/cmdf.lua"
 # A local source copy lets the test edit a public input without changing the
@@ -25,6 +31,12 @@ cp -R "$root/assets" "$root/docs" "$root/include" "$root/src" "$root/cmake" "$ro
 dist="$work/source/dist"
 release="$work/source/build/x86_64-linux-gnu-release"
 mkdir -p "$dist"
+cmake --preset x86_64-linux-musl-release -S "$work/source" > "$work/musl.log" 2>&1 || {
+  cat "$work/musl.log" >&2
+  exit 1
+}
+ctest --test-dir "$work/source/build/x86_64-linux-musl-release" -N > "$work/musl-tests.log"
+grep -Fxq 'Total Tests: 0' "$work/musl-tests.log"
 cmake --preset x86_64-linux-gnu-release -S "$work/source" \
   -DLIBMDF_BUILD_TESTS=OFF -DLIBMDF_DIST_DIR="$dist" > "$work/header.log" 2>&1
 cmake --build "$release" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}" --target package-sdk >> "$work/header.log" 2>&1

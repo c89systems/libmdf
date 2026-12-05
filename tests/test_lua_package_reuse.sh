@@ -24,6 +24,20 @@ sleep 1
 produce warm
 timestamps > "$work/warm.timestamps"
 cmp "$work/first.timestamps" "$work/warm.timestamps"
+printf 'borrowed artifact fixture\n' > "$work/borrowed"
+for payload in libmdf-lua-0.0.0.tar.gz libmdf-0.0.0-1.rockspec libmdf-0.0.0-1.src.rock; do
+  rm "$source/dist/$payload"
+  ln -s "$work/borrowed" "$source/dist/$payload"
+  if produce borrowed; then
+    printf 'Warm Lua packaging accepted a borrowed %s\n' "$payload" >&2
+    exit 1
+  fi
+  grep -Fq 'Owned path cannot use a symlink' "$work/borrowed.log"
+  test -L "$source/dist/$payload"
+  grep -Fxq 'borrowed artifact fixture' "$work/borrowed"
+  rm "$source/dist/$payload"
+  cp "$work/first/$payload" "$source/dist/$payload"
+done
 # An ordinary source edit must replace the actual archive payload.
 printf '\n-- Lua package invalidation fixture\n' >> "$source/lua/libmdf.lua"
 produce changed

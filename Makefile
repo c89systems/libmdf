@@ -71,7 +71,7 @@ test-release:
 	@ctest --test-dir build/x86_64-linux-gnu-release --output-on-failure --stop-on-failure --no-tests=error -j1 -LE memory
 
 test-musl:
-	@scripts/build.sh x86_64-linux-musl-release --target test_word_storage
+	@LIBMDF_BUILD_MUSL_WORKER_TEST=ON scripts/build.sh x86_64-linux-musl-release --target test_word_storage
 	@ctest --test-dir build/x86_64-linux-musl-release --output-on-failure --stop-on-failure --no-tests=error -j1 -R '^word_storage$$'
 
 check-native:

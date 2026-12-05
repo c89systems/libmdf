@@ -78,6 +78,8 @@ thread-stack cache disabled. Test programs and the CLI and Lua interpreter
 they launch apply the setting when started by CTest. The worker-stack check
 exercises nested workers, an explicit larger stack, and a guard-page fault.
 The main thread and installed programs keep their normal stack settings.
+`make test-musl` opts into the worker test in the canonical musl Release build.
+Ordinary musl Release builds leave the test disabled.
 
 AFL++ uses the pinned Bootlin loader/runtime directly. A saved crash fails the
 gate even if AFL++ reaches its time limit normally. Runs and reproducers remain
