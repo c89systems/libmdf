@@ -64,9 +64,10 @@ foreach(kind binary test)
     VERBATIM COMMENT "Building Go parity ${kind} against the configured shared library")
 endforeach()
 add_custom_target(parity-tools ALL DEPENDS "${LIBMDF_PARITYJUDGE}" "${LIBMDF_PARITY_TEST}")
+# Go parity loads libmdf in-process and uses the host runtime's thread settings.
 add_test(NAME parityjudge_suite_stdin COMMAND "${LIBMDF_PARITY_TEST}")
 set_tests_properties(parityjudge_suite_stdin PROPERTIES
-  LABELS "integration;parity"
+  LABELS "host;integration;parity"
   TIMEOUT 60
   FAIL_REGULAR_EXPRESSION "testing: warning: no tests to run"
   ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/fixtures"
@@ -93,7 +94,7 @@ foreach(profile quick full)
     endif()
     set(test "${label}_${mode}")
     add_test(NAME ${test} COMMAND "${script}" "${arg}")
-    set_tests_properties(${test} PROPERTIES LABELS "${label};parity" TIMEOUT 1800 RUN_SERIAL TRUE
+    set_tests_properties(${test} PROPERTIES LABELS "host;${label};parity" TIMEOUT 1800 RUN_SERIAL TRUE
       ENVIRONMENT "LIBMDF_PARITYJUDGE=${LIBMDF_PARITYJUDGE};LIBMDF_PARITY_PROFILE=${profile};LIBMDF_STREAM_PARITY_PROFILE=${profile}")
     set(stamp "${CMAKE_CURRENT_BINARY_DIR}/checks/${test}.pass")
     add_custom_command(OUTPUT "${stamp}"

@@ -1,6 +1,11 @@
 #!/usr/bin/env sh
 set -eu
 
+if [ "${LIBMDF_TEST_WORKER_STACK:-}" = 1 ]; then
+  printf '%s\n' 'Go parity inherited the native worker-stack test setup' >&2
+  exit 1
+fi
+
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 JUDGE=${LIBMDF_PARITYJUDGE:-$ROOT/build/debug/parityjudge}
 # Keep option comparisons under the same golden-backed behavioral exceptions

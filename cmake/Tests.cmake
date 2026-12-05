@@ -484,7 +484,8 @@ if(LIBMDF_BUILD_TESTS)
     TIMEOUT 15
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
-  add_test(NAME configure_presets COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_configure_presets.sh)
+  add_test(NAME configure_presets COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_configure_presets.sh
+    "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(configure_presets PROPERTIES
     LABELS "host;unit;packaging"
     TIMEOUT 120
@@ -514,7 +515,7 @@ if(LIBMDF_BUILD_TESTS)
     add_test(NAME parityjudge_option_${case_name}
       COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_parityjudge_options.sh ${case_name})
     set_tests_properties(parityjudge_option_${case_name} PROPERTIES
-      LABELS "integration;parity"
+      LABELS "host;integration;parity"
       TIMEOUT 60
       ENVIRONMENT "LIBMDF_PARITYJUDGE=${LIBMDF_PARITYJUDGE}"
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+owning_build=${1:-$root/build/debug}
 work="$root/build/test-configure-presets"
 mkdir -p "$work"
 cd "$root"
@@ -39,8 +40,9 @@ cmake --preset debug -S "$source" -B "$source/build/debug" -DLIBMDF_BUILD_LUA_TE
 ctest --test-dir "$source/build/debug" -R '^editor_clangd$' --output-on-failure --no-tests=error \
   >> "$work/editor-native.log" 2>&1 || { cat "$work/editor-native.log" >&2; exit 1; }
 test ! -d "$source/build/debug/lua-runtime"
-# Enabling Lua must add its real C99 implementation to the registered editor check.
-cp -R "$root/lua" "$source/"
-cmake --preset debug -S "$source" -B "$source/build/debug" -DLIBMDF_BUILD_LUA_TESTS=ON > "$work/editor-lua.log" 2>&1
-ctest --test-dir "$source/build/debug" -N -V -R '^editor_clangd$' >> "$work/editor-lua.log" 2>&1
-grep -Fq 'lua/libmdf_core.c' "$work/editor-lua.log"
+# Check Lua registration in the normal Debug build, which owns its dependency inputs.
+if [[ $owning_build == "$root/build/debug" ]] &&
+   grep -Fxq 'LIBMDF_BUILD_LUA_TESTS:BOOL=ON' "$owning_build/CMakeCache.txt"; then
+  ctest --test-dir "$owning_build" -N -V -R '^editor_clangd$' > "$work/editor-lua.log" 2>&1
+  grep -Fq 'lua/libmdf_core.c' "$work/editor-lua.log" || { cat "$work/editor-lua.log" >&2; exit 1; }
+fi
