@@ -10,10 +10,8 @@ endif()
 set(outputs "${LIBMDF_DIST_DIR}/libmdf-lua-${version}.tar.gz"
   "${LIBMDF_DIST_DIR}/libmdf-${version}-1.rockspec"
   "${LIBMDF_DIST_DIR}/libmdf-${version}-1.src.rock")
-foreach(artifact IN LISTS outputs)
-  execute_process(COMMAND "${source}/scripts/require_build_path.sh" --artifact "${artifact}"
-    COMMAND_ERROR_IS_FATAL ANY)
-endforeach()
+execute_process(COMMAND "${source}/scripts/require_build_path.sh" --artifact ${outputs}
+  COMMAND_ERROR_IS_FATAL ANY)
 file(GLOB documentation CONFIGURE_DEPENDS "${source}/docs/*.md")
 add_custom_command(OUTPUT ${outputs}
   COMMAND bash "${source}/scripts/package_lua_sources.sh"
@@ -27,4 +25,6 @@ add_custom_command(OUTPUT ${outputs}
     "${source}/scripts/render_release_rockspec.sh" "${source}/scripts/archive.sh"
     "${source}/scripts/version.sh" "${CMAKE_CURRENT_LIST_FILE}"
   VERBATIM USES_TERMINAL)
-add_custom_target(package DEPENDS ${outputs})
+add_custom_target(package
+  COMMAND "${source}/scripts/require_build_path.sh" --artifact ${outputs}
+  DEPENDS ${outputs} VERBATIM)

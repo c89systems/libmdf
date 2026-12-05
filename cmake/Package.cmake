@@ -30,6 +30,8 @@ if(LIBMDF_INSTALL AND CMAKE_BUILD_TYPE STREQUAL "Release" AND LIBMDF_TARGET_ID)
         "${CMAKE_CURRENT_BINARY_DIR}" "${component}" "${archive}" "${CMAKE_SYSTEM_NAME}"
       DEPENDS ${dependencies} ${package_inputs}
       VERBATIM USES_TERMINAL)
-    add_custom_target(package-${component} DEPENDS "${archive}")
+    add_custom_target(package-${component}
+      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/scripts/require_build_path.sh" --artifact "${archive}"
+      DEPENDS "${archive}" VERBATIM)
   endforeach()
 endif()

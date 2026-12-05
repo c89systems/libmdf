@@ -169,16 +169,30 @@ static int html_asset_worker(void)
     if (mkdtemp(directory) == NULL) return 1;
     memset(&allocation, 0, sizeof(allocation));
     mdf_options_init(&opts);
-    opts.html_c89 = 1;
-    opts.html_dump_font = 1;
-    opts.html_font_dump_path = directory;
     opts.allocator.userdata = &allocation;
     opts.allocator.alloc = word_alloc;
     opts.allocator.free = word_free;
     allocation.maximum = 16u * 1024u;
+    opts.html_font_uri = "https://example.com/fonts/";
+    opts.html_font_regular_uri = "regular.woff2";
+    opts.html_font_italic_uri = "italic.woff2";
     renderer = NULL;
     st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
-    fails = check(st == MDF_ERROR_NOMEM && renderer == NULL && allocation.rejected,
+    fails = check(st == MDF_OK && !allocation.rejected,
+                  "explicit font faces need no base URI workspace");
+    if (renderer != NULL) renderer->destroy(renderer);
+    fails += check(allocation.live == 0, "explicit font configuration releases memory");
+
+    opts.html_font_uri = NULL;
+    opts.html_font_regular_uri = NULL;
+    opts.html_font_italic_uri = NULL;
+    opts.html_c89 = 1;
+    opts.html_dump_font = 1;
+    opts.html_font_dump_path = directory;
+    allocation.rejected = 0;
+    renderer = NULL;
+    st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
+    fails += check(st == MDF_ERROR_NOMEM && renderer == NULL && allocation.rejected,
                   "HTML path scratch uses the configured allocator");
     if (renderer != NULL) renderer->destroy(renderer);
     fails += check(allocation.live == 0, "failed HTML configuration releases allocated memory");

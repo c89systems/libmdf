@@ -829,7 +829,8 @@ mdf_status mdf_configure_html_font(mdf_impl *impl)
         return MDF_OK;
     }
     paths = NULL;
-    if (opts->html_font_uri != NULL || dump_requested) {
+    if (dump_requested || (opts->html_font_uri != NULL &&
+                           (opts->html_font_regular_uri == NULL || opts->html_font_italic_uri == NULL))) {
         paths = (mdf_html_font_paths *)mdf_alloc(&impl->allocator, sizeof(*paths));
         if (paths == NULL) return MDF_ERROR_NOMEM;
     }

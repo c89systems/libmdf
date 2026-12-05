@@ -29,6 +29,8 @@ expect_fail() {
 
 reset_dist
 LIBMDF_DIST_DIR="$DIST" "$ROOT/scripts/verify_release_privacy.sh"
+ln -s "$ROOT" "$BASE/checkout alias"
+(cd "$BASE/checkout alias" && LIBMDF_DIST_DIR="$DIST" scripts/verify_release_privacy.sh)
 
 printf '%s\n' "0000000000000000000000000000000000000000000000000000000000000000  file://$HOME/leak.tar.gz" >> "$DIST/$MANIFEST"
 expect_fail manifest-local 'contains local paths'

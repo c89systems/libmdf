@@ -28,6 +28,11 @@ printf 'borrowed artifact fixture\n' > "$work/borrowed"
 for payload in libmdf-lua-0.0.0.tar.gz libmdf-0.0.0-1.rockspec libmdf-0.0.0-1.src.rock; do
   rm "$source/dist/$payload"
   ln -s "$work/borrowed" "$source/dist/$payload"
+  if cmake --build "$source/build/lua-release" --target package > "$work/borrowed-cmake.log" 2>&1; then
+    printf 'Warm CMake packaging accepted a borrowed %s\n' "$payload" >&2
+    exit 1
+  fi
+  grep -Fq 'Owned path cannot use a symlink' "$work/borrowed-cmake.log"
   if produce borrowed; then
     printf 'Warm Lua packaging accepted a borrowed %s\n' "$payload" >&2
     exit 1

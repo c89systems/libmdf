@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 VERSION=$(sh "$ROOT/scripts/version.sh")
 DIST=${LIBMDF_DIST_DIR:-$ROOT/dist}
 MANIFEST=${LIBMDF_MANIFEST:-$DIST/libmdf-$VERSION-CHECKSUMS}

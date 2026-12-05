@@ -20,6 +20,7 @@ printf 'keep stale candidate\n' > "$dist/libmdf-9.9.9-armhf-linux-gnu.tar.gz"
 grep -Fxq "CMAKE_HOME_DIRECTORY:INTERNAL=$source" "$build/CMakeCache.txt"
 for binary in libmdf.a "libmdf.so.$version" cmdf; do cp -p "$build/$binary" "$work/warm-$binary"; done
 sdk="libmdf-$version-x86_64-linux-gnu"
+cli="cmdf-$version-x86_64-linux-gnu"
 cp "$dist/$sdk.tar.gz" "$work/first.tar.gz"
 find "$build/package" -exec touch -t 203001010101 {} +
 (umask 077; "$root/scripts/archive.sh" "$build/package" "$sdk" "$work/changed-timestamps.tar.gz")
@@ -46,6 +47,25 @@ for binary in libmdf.a "libmdf.so.$version" cmdf; do
   test ! "$build/$binary" -nt "$work/warm-$binary" || { printf 'Warm packaging rebuilt %s\n' "$binary" >&2; exit 1; }
 done
 cmp "$work/first.tar.gz" "$dist/$sdk.tar.gz"
+printf 'borrowed archive fixture\n' > "$work/borrowed"
+for component in sdk cli; do
+  archive="$dist/${!component}.tar.gz"
+  mv "$archive" "$work/saved-archive.tar.gz"
+  ln -s "$work/borrowed" "$archive"
+  status=0
+  if cmake --build "$build" --target "package-$component" > "$work/borrowed-$component.log" 2>&1; then
+    status=1
+  fi
+  test -L "$archive" || status=1
+  grep -Fxq 'borrowed archive fixture' "$work/borrowed"
+  rm "$archive"
+  mv "$work/saved-archive.tar.gz" "$archive"
+  if ((status)); then
+    printf 'Warm CMake packaging failed to reject a borrowed %s archive intact\n' "$component" >&2
+    exit 1
+  fi
+  grep -Fq 'Owned path cannot use a symlink' "$work/borrowed-$component.log"
+done
 # Documentation-only changes must refresh archives without rebuilding code.
 printf '\nDocumentation packaging fixture.\n' >> "$source/docs/pager.md"
 "$source/scripts/package.sh" >> "$work/package.log" 2>&1
@@ -59,7 +79,6 @@ grep -Fxq 'keep sibling' "$dist/unrelated-artifact.txt"
 grep -Fxq 'keep stale candidate' "$dist/libmdf-9.9.9-armhf-linux-gnu.tar.gz"
 test ! -e "$dist/libmdf-$version-CHECKSUMS"
 "$source/scripts/package-verify.sh" binary > "$work/verify.log" 2>&1
-cli="cmdf-$version-x86_64-linux-gnu"
 cp "$dist/$cli.tar.gz" "$work/valid-cli.tar.gz"
 for notice in LICENSE OFL.txt docs/pager.md; do
   notice_label=${notice//\//_}
