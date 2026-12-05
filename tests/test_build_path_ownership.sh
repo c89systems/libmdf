@@ -42,6 +42,19 @@ for entry in configure-build.sh test.sh verify_packages.sh invalidate_checks.sh;
 done
 grep -Fxq preserve "$work/borrowed/checks/native.pass"
 test ! -f "$source/producer.log"
+rm "$source/build/debug"
+mkdir -p "$source/build/owned-artifacts"
+ln -s "$source/build/owned-artifacts" "$source/build/artifact-alias"
+cat > "$source/scripts/with_target_env.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$1 $2 $3" >> configure.log
+SCRIPT
+chmod +x "$source/scripts/with_target_env.sh"
+LIBMDF_DIST_DIR="$source/build/artifact-alias" "$source/scripts/configure-build.sh" debug > "$work/non-package.log" 2>&1 || {
+  cat "$work/non-package.log" >&2; exit 1;
+}
+grep -Fxq 'debug cmake --preset' "$source/configure.log"
+grep -Fxq 'debug cmake --build' "$source/configure.log"
 export LIBMDF_TARGETS=x86_64-linux-gnu
 for product in libmdf cmdf; do printf 'fixture\n' > "$source/dist/$product-0.0.0-x86_64-linux-gnu.tar.gz"; done
 for path in "$source/build/../sentinel" "$source/build/" "$source/build/borrowed/stage" \

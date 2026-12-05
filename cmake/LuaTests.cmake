@@ -77,4 +77,4 @@ set_tests_properties(lua_c89_cli PROPERTIES LABELS "integration;lua;html" TIMEOU
 set_tests_properties(lua_smoke lua_destination_policy lua_cli_destination_policy lua_runtime PROPERTIES
   LABELS "integration;lua;e2e" TIMEOUT 60
   WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-  ENVIRONMENT "LUA_PATH=${tree}/share/lua/5.5/?.lua\;\;;LUA_CPATH=${tree}/lib/lua/5.5/?.so\;\;;LIBMDF_CMDF=$<TARGET_FILE:cmdf>;LIBMDF_CMDF_LUA=${CMAKE_CURRENT_BINARY_DIR}/cmdf.lua")
+  ENVIRONMENT "LUA_PATH=${tree}/share/lua/5.5/?.lua\;\;;LUA_CPATH=${tree}/lib/lua/5.5/?.so\;\;;LIBMDF_CMDF=${LIBMDF_TEST_CMDF_FILE};LIBMDF_CMDF_LUA=${CMAKE_CURRENT_BINARY_DIR}/cmdf.lua")

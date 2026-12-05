@@ -55,7 +55,7 @@ if(LIBMDF_BUILD_TESTS AND LIBMDF_BUILD_HOST_TESTS)
         list(APPEND binaries "$<TARGET_FILE:test_word_storage>")
       endif()
       if(TARGET test_pager)
-        list(APPEND binaries "$<TARGET_FILE:test_pager>" "$<TARGET_FILE:cmdf>")
+        list(APPEND binaries "$<TARGET_FILE:test_pager>" "${LIBMDF_TEST_CMDF_FILE}")
       endif()
       if(TARGET test_lua_allocations)
         list(APPEND inputs "${CMAKE_CURRENT_SOURCE_DIR}/cmake/LuaTests.cmake"

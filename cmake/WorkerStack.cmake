@@ -1,6 +1,4 @@
-if(LIBMDF_BUILD_TESTS AND CMAKE_BUILD_TYPE STREQUAL "Debug"
-   AND LIBMDF_BOOTLIN_TARGET STREQUAL "x86_64-linux-gnu"
-   AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64")
+if(LIBMDF_NATIVE_GLIBC_DEBUG_TESTS)
   add_executable(test_worker_stack tests/test_worker_stack.c)
   libmdf_configure_c89_target(test_worker_stack)
   libmdf_configure_development_runtime(test_worker_stack)
@@ -11,7 +9,7 @@ if(LIBMDF_BUILD_TESTS AND CMAKE_BUILD_TYPE STREQUAL "Debug"
   libmdf_configure_c89_target(libmdf_test_stack)
   get_property(programs GLOBAL PROPERTY LIBMDF_BOOTLIN_DEVELOPMENT_TARGETS)
   if(TARGET cmdf AND LIBMDF_CMDF_STATIC_RUNTIME)
-    list(APPEND programs cmdf)
+    list(APPEND programs ${LIBMDF_TEST_CMDF})
   endif()
   foreach(program IN LISTS programs)
     target_link_libraries(${program} PRIVATE libmdf_test_stack Threads::Threads)

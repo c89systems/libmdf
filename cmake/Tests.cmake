@@ -101,7 +101,7 @@ if(LIBMDF_BUILD_TESTS)
   set_tests_properties(test_c89 PROPERTIES LABELS "unit;api;html" TIMEOUT 10)
   if(TARGET cmdf)
     add_test(NAME c89_cli COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_c89_cli.sh"
-      "$<TARGET_FILE:cmdf>" "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
+      "${LIBMDF_TEST_CMDF_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
     set_tests_properties(c89_cli PROPERTIES LABELS "integration;html" TIMEOUT 15)
   endif()
 
@@ -187,7 +187,7 @@ if(LIBMDF_BUILD_TESTS)
       COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_narrow_quote_url_streaming.sh
               $<TARGET_FILE:golden_render>
               $<TARGET_FILE:incremental_decision_parity>
-              $<TARGET_FILE:cmdf>)
+              ${LIBMDF_TEST_CMDF_FILE})
     set_tests_properties(narrow_quote_url_streaming PROPERTIES
       LABELS "integration;streaming;api;cli;golden"
       TIMEOUT 20
@@ -197,7 +197,7 @@ if(LIBMDF_BUILD_TESTS)
       COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pending_emphasis_wrap_streaming.sh
               $<TARGET_FILE:golden_render>
               $<TARGET_FILE:incremental_decision_parity>
-              $<TARGET_FILE:cmdf>)
+              ${LIBMDF_TEST_CMDF_FILE})
     set_tests_properties(pending_emphasis_wrap_streaming PROPERTIES
       LABELS "integration;streaming;api;cli;golden"
       TIMEOUT 20
@@ -209,14 +209,14 @@ if(LIBMDF_BUILD_TESTS)
     libmdf_configure_development_runtime(test_destination_policy)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
     add_test(NAME cmdf_zero_ansi
-      COMMAND test_destination_policy $<TARGET_FILE:cmdf> "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
+      COMMAND test_destination_policy ${LIBMDF_TEST_CMDF_FILE} "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
     set_tests_properties(cmdf_zero_ansi PROPERTIES LABELS "integration;cli;streaming" TIMEOUT 30)
 
     add_executable(test_cmdf tests/test_cmdf.c)
     libmdf_configure_c89_target(test_cmdf)
     target_compile_definitions(test_cmdf PRIVATE _POSIX_C_SOURCE=200809L)
     libmdf_configure_development_runtime(test_cmdf)
-    add_test(NAME test_cmdf COMMAND test_cmdf $<TARGET_FILE:cmdf>)
+    add_test(NAME test_cmdf COMMAND test_cmdf ${LIBMDF_TEST_CMDF_FILE})
     set_tests_properties(test_cmdf PROPERTIES LABELS "integration;cli" TIMEOUT 30)
 
     # Keep the pager fault injector in a private test library so default
@@ -240,83 +240,83 @@ if(LIBMDF_BUILD_TESTS)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       target_link_libraries(test_pager PRIVATE util)
     endif()
-    add_test(NAME test_pager COMMAND test_pager $<TARGET_FILE:cmdf>)
+    add_test(NAME test_pager COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE})
     # The terminal pager runs after forkpty. Keep this integration test separate
     # from the normal unit suite so it can retain a focused timeout and label.
     set_tests_properties(test_pager PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 30)
-    add_test(NAME test_pager_large_files COMMAND test_pager $<TARGET_FILE:cmdf> --large-files)
+    add_test(NAME test_pager_large_files COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --large-files)
     set_tests_properties(test_pager_large_files PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 45)
-    add_test(NAME test_pager_cached_resize COMMAND test_pager $<TARGET_FILE:cmdf> --cached-resize)
+    add_test(NAME test_pager_cached_resize COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --cached-resize)
     set_tests_properties(test_pager_cached_resize PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 60)
-    add_test(NAME test_pager_resize_ranks COMMAND test_pager $<TARGET_FILE:cmdf> --resize-ranks)
+    add_test(NAME test_pager_resize_ranks COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --resize-ranks)
     set_tests_properties(test_pager_resize_ranks PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 45)
-    add_test(NAME test_pager_resize_expansion COMMAND test_pager $<TARGET_FILE:cmdf> --resize-expansion)
+    add_test(NAME test_pager_resize_expansion COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --resize-expansion)
     set_tests_properties(test_pager_resize_expansion PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 60)
     add_test(NAME memory_pager_resize_expansion COMMAND "${LIBMDF_VALGRIND}"
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
-      --error-exitcode=1 $<TARGET_FILE:test_pager> $<TARGET_FILE:cmdf> --resize-expansion-memory)
+      --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --resize-expansion-memory)
     set_tests_properties(memory_pager_resize_expansion PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 90)
     foreach(scenario repeated_resize sparse_read_ahead)
       string(REPLACE "_" "-" argument "${scenario}")
-      add_test(NAME test_pager_${scenario} COMMAND test_pager $<TARGET_FILE:cmdf> --${argument})
+      add_test(NAME test_pager_${scenario} COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --${argument})
       set_tests_properties(test_pager_${scenario} PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 60)
       add_test(NAME memory_pager_${scenario} COMMAND "${LIBMDF_VALGRIND}"
         --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
-        --error-exitcode=1 $<TARGET_FILE:test_pager> $<TARGET_FILE:cmdf> --${argument}-memory)
+        --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --${argument}-memory)
       set_tests_properties(memory_pager_${scenario} PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 90)
     endforeach()
     add_test(NAME memory_pager_resize_ranks COMMAND "${LIBMDF_VALGRIND}"
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
-      --error-exitcode=1 $<TARGET_FILE:test_pager> $<TARGET_FILE:cmdf> --resize-ranks-memory)
+      --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --resize-ranks-memory)
     set_tests_properties(memory_pager_resize_ranks PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 90)
-    add_test(NAME test_pager_preload COMMAND test_pager $<TARGET_FILE:cmdf> --preload)
+    add_test(NAME test_pager_preload COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --preload)
     set_tests_properties(test_pager_preload PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 45)
     add_test(NAME memory_pager_cached_resize COMMAND "${LIBMDF_VALGRIND}"
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
-      --error-exitcode=1 $<TARGET_FILE:test_pager> $<TARGET_FILE:cmdf> --cached-resize-memory)
+      --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --cached-resize-memory)
     set_tests_properties(memory_pager_cached_resize PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 120)
     add_test(NAME memory_pager_preload COMMAND "${LIBMDF_VALGRIND}"
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
-      --error-exitcode=1 $<TARGET_FILE:test_pager> $<TARGET_FILE:cmdf> --preload-memory)
+      --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --preload-memory)
     set_tests_properties(memory_pager_preload PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 90)
-    add_test(NAME test_pager_row_bytes COMMAND test_pager $<TARGET_FILE:cmdf> --row-bytes)
+    add_test(NAME test_pager_row_bytes COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --row-bytes)
     set_tests_properties(test_pager_row_bytes PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 30)
     add_test(NAME memory_pager_row_bytes COMMAND "${LIBMDF_VALGRIND}"
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
-      --error-exitcode=1 $<TARGET_FILE:test_pager> $<TARGET_FILE:cmdf> --row-bytes-memory)
+      --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --row-bytes-memory)
     set_tests_properties(memory_pager_row_bytes PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 60)
-    add_test(NAME test_pager_large_matches COMMAND test_pager $<TARGET_FILE:cmdf> --large-matches)
+    add_test(NAME test_pager_large_matches COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --large-matches)
     set_tests_properties(test_pager_large_matches PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 45)
     add_test(NAME memory_pager_large_matches COMMAND "${LIBMDF_VALGRIND}"
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
-      --error-exitcode=1 $<TARGET_FILE:test_pager> $<TARGET_FILE:cmdf> --large-matches-memory)
+      --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --large-matches-memory)
     set_tests_properties(memory_pager_large_matches PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 90)
-    add_test(NAME test_pager_cache_growth COMMAND test_pager $<TARGET_FILE:cmdf> --cache-growth)
+    add_test(NAME test_pager_cache_growth COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --cache-growth)
     set_tests_properties(test_pager_cache_growth PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 30)
     add_test(NAME memory_pager_cache_growth COMMAND "${LIBMDF_VALGRIND}"
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
-      --error-exitcode=1 $<TARGET_FILE:test_pager> $<TARGET_FILE:cmdf> --cache-growth-memory)
+      --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --cache-growth-memory)
     set_tests_properties(memory_pager_cache_growth PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 60)
-    add_test(NAME test_pager_search_origin COMMAND test_pager $<TARGET_FILE:cmdf> --search-origin)
+    add_test(NAME test_pager_search_origin COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --search-origin)
     set_tests_properties(test_pager_search_origin PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 45)
     add_test(NAME memory_pager_search_origin COMMAND "${LIBMDF_VALGRIND}"
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
-      --error-exitcode=1 $<TARGET_FILE:test_pager> $<TARGET_FILE:cmdf> --search-origin-memory)
+      --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --search-origin-memory)
     set_tests_properties(memory_pager_search_origin PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 60)
-    add_test(NAME test_pager_search_wrap COMMAND test_pager $<TARGET_FILE:cmdf> --search-wrap
+    add_test(NAME test_pager_search_wrap COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --search-wrap
       "${CMAKE_CURRENT_SOURCE_DIR}/testdata/10x.md")
     set_tests_properties(test_pager_search_wrap PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 45)
     add_test(NAME memory_pager COMMAND "${LIBMDF_VALGRIND}"
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
-      --error-exitcode=1 $<TARGET_FILE:test_pager> $<TARGET_FILE:cmdf> --features)
+      --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --features)
     set_tests_properties(memory_pager PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 120)
     add_test(NAME memory_pager_large_files COMMAND "${LIBMDF_VALGRIND}"
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
-      --error-exitcode=1 $<TARGET_FILE:test_pager> $<TARGET_FILE:cmdf> --large-files-memory)
+      --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --large-files-memory)
     set_tests_properties(memory_pager_large_files PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 120)
     add_test(NAME memory_pager_search_wrap COMMAND "${LIBMDF_VALGRIND}"
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
-      --error-exitcode=1 $<TARGET_FILE:test_pager> $<TARGET_FILE:cmdf> --search-wrap-memory
+      --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --search-wrap-memory
       "${CMAKE_CURRENT_SOURCE_DIR}/testdata/10x.md")
     set_tests_properties(memory_pager_search_wrap PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 120)
 
@@ -334,7 +334,7 @@ if(LIBMDF_BUILD_TESTS)
 
     add_test(NAME chart_corpus
       COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_chart_corpus.sh
-              $<TARGET_FILE:cmdf>
+              ${LIBMDF_TEST_CMDF_FILE}
               ${CMAKE_CURRENT_SOURCE_DIR}/testdata/chart-corpus)
     set_tests_properties(chart_corpus PROPERTIES
       LABELS "integration;cli;charts"
@@ -343,7 +343,7 @@ if(LIBMDF_BUILD_TESTS)
 
     add_test(NAME cmdf_goldens
       COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cmdf_goldens.sh
-              $<TARGET_FILE:cmdf>)
+              ${LIBMDF_TEST_CMDF_FILE})
     set_tests_properties(cmdf_goldens PROPERTIES
       LABELS "integration;cli;golden"
       TIMEOUT 30
@@ -351,7 +351,7 @@ if(LIBMDF_BUILD_TESTS)
 
     add_test(NAME cmdf_incremental
       COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cmdf_incremental.sh
-              $<TARGET_FILE:cmdf>)
+              ${LIBMDF_TEST_CMDF_FILE})
     set_tests_properties(cmdf_incremental PROPERTIES
       LABELS "integration;cli;streaming;golden"
       TIMEOUT 30
