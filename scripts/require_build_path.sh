@@ -28,7 +28,8 @@ if [[ $kind == verification-input ]]; then
 fi
 for path; do
   case "$kind:$path" in
-    build:"$root"/build/*|artifact*:"$root"/build/*|artifact*:"$root"/dist|artifact*:"$root"/dist/*) ;;
+    build:"$root"/build/*|artifact:"$root"/build/*|artifact-directory:"$root"/build/*) ;;
+    artifact:"$root"/dist|artifact:"$root"/dist/*|artifact-directory:"$root"/dist|artifact-directory:"$root"/dist/*) ;;
     local-cache:"$root"/build/*|local-cache:"$root"/.cache/*) ;;
     *) printf 'Expected an owned %s path under %s: %s\n' "$kind" "$root" "$path" >&2; exit 2;;
   esac

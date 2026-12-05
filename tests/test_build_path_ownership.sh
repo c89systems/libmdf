@@ -57,6 +57,7 @@ for path in "$source/build/../sentinel" "$source/build/" "$source/build/borrowed
 done
 for dist in "$work/borrowed" "$source/build/borrowed/stage" "$source/build/../sentinel" \
             "$source/build//artifacts" "$work/borrowed:$source/build/stage" \
+            "label:$source/build/stage" \
             "$source/build/package-source/selected" "$source/build/lua-release/stage/selected" \
             "$source/build/package-verify/binary/selected" \
             "$source/build/aarch64-linux-gnu-release/package/selected"; do
