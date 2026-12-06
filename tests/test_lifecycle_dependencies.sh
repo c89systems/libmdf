@@ -38,7 +38,9 @@ cp -R "$root/assets" "$root/docs" "$root/include" "$root/src" "$root/cmake" "$ro
 dist="$work/source/dist"
 release="$work/source/build/x86_64-linux-gnu-release"
 mkdir -p "$dist"
-cmake --preset x86_64-linux-musl-release -S "$work/source" > "$work/musl.log" 2>&1 || {
+# This fixture checks ordinary Release configuration with no test sources.
+cmake --preset x86_64-linux-musl-release -S "$work/source" \
+  -DLIBMDF_BUILD_MUSL_WORKER_TEST=OFF > "$work/musl.log" 2>&1 || {
   cat "$work/musl.log" >&2
   exit 1
 }

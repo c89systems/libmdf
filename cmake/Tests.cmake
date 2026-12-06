@@ -423,7 +423,8 @@ if(LIBMDF_BUILD_TESTS)
     "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/dependency-archive-fixture"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dependency_archive.cmake")
   set_tests_properties(dependency_archive PROPERTIES LABELS "host;lifecycle" TIMEOUT 10)
-  set_tests_properties(lifecycle_dependencies PROPERTIES LABELS "host;lifecycle;packaging;lua" TIMEOUT 120)
+  set_tests_properties(lifecycle_dependencies PROPERTIES LABELS "host;lifecycle;packaging;lua" TIMEOUT 120
+    ENVIRONMENT "LIBMDF_BUILD_MUSL_WORKER_TEST=ON")
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
   foreach(resolver toolchain-resolvers aflpp-resolver)
     add_test(NAME ${resolver}
