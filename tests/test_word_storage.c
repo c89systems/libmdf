@@ -158,11 +158,14 @@ static int html_asset_worker(void)
     static const char markdown[] = "# Worker\n";
     char directory[] = "worker-font-assets.XXXXXX";
     char path[128];
+    char regular_uri[128];
+    char italic_uri[128];
     word_allocator allocation;
     mdf_options opts;
     mdf_sink sink;
     mdf *renderer;
     mdf_status st;
+    size_t dump_live;
     size_t i;
     int fails;
 
@@ -216,13 +219,26 @@ static int html_asset_worker(void)
     sink.userdata = NULL;
     sink.write = count_write;
     st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
+    dump_live = allocation.live;
     if (st == MDF_OK) st = mdf_set_html_title(renderer, "Worker");
     if (st == MDF_OK) st = mdf_feed(renderer, markdown, sizeof(markdown) - 1, &sink);
     if (st == MDF_OK) st = mdf_finish_document(renderer, &sink);
     fails += check(st == MDF_OK && !allocation.rejected,
                    "HTML font and branding setup fits the allocator on a default worker stack");
     if (renderer != NULL) renderer->destroy(renderer);
-    fails += check(allocation.live == 0, "HTML configuration releases scratch and renderer memory");
+    fails += check(allocation.live == 0, "destroy releases HTML renderer memory");
+
+    snprintf(regular_uri, sizeof(regular_uri), "%s/%s", directory, assets[0]);
+    snprintf(italic_uri, sizeof(italic_uri), "%s/%s", directory, assets[1]);
+    opts.html_dump_font = 0;
+    opts.html_font_regular_uri = regular_uri;
+    opts.html_font_italic_uri = italic_uri;
+    renderer = NULL;
+    st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
+    fails += check(st == MDF_OK && allocation.live == dump_live,
+                   "font dumping retains only the same memory as equivalent external font references");
+    if (renderer != NULL) renderer->destroy(renderer);
+    fails += check(allocation.live == 0, "destroy releases external font configuration");
     for (i = 0; i < sizeof(assets) / sizeof(assets[0]); i++) {
         snprintf(path, sizeof(path), "%s/%s", directory, assets[i]);
         fails += check(unlink(path) == 0, "HTML configuration dumped the expected asset");

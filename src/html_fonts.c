@@ -787,6 +787,7 @@ static mdf_status mdf_configure_external_html_font(mdf_impl *impl, mdf_html_font
 mdf_status mdf_configure_html_font(mdf_impl *impl)
 {
     const mdf_options *opts;
+    mdf_allocator *scratch_allocator;
     mdf_html_font_dump_paths *paths;
     mdf_html_c89_dump_paths *c89_paths;
     mdf_status st;
@@ -810,22 +811,24 @@ mdf_status mdf_configure_html_font(mdf_impl *impl)
         opts->html_font_uri == NULL && !dump_requested) {
         return MDF_OK;
     }
+    /* Release the setup-only paths directly to the caller's allocator. */
+    scratch_allocator = &impl->user_allocator;
     paths = NULL;
     c89_paths = NULL;
     if (dump_requested) {
-        paths = (mdf_html_font_dump_paths *)mdf_alloc(&impl->allocator, sizeof(*paths));
+        paths = (mdf_html_font_dump_paths *)mdf_alloc(scratch_allocator, sizeof(*paths));
         if (paths == NULL) return MDF_ERROR_NOMEM;
         if (opts->html_c89) {
-            c89_paths = (mdf_html_c89_dump_paths *)mdf_alloc(&impl->allocator, sizeof(*c89_paths));
+            c89_paths = (mdf_html_c89_dump_paths *)mdf_alloc(scratch_allocator, sizeof(*c89_paths));
             if (c89_paths == NULL) {
-                mdf_free_mem(&impl->allocator, paths, sizeof(*paths));
+                mdf_free_mem(scratch_allocator, paths, sizeof(*paths));
                 return MDF_ERROR_NOMEM;
             }
         }
     }
     st = mdf_configure_external_html_font(impl, paths, c89_paths);
-    mdf_free_mem(&impl->allocator, paths, sizeof(*paths));
+    mdf_free_mem(scratch_allocator, paths, sizeof(*paths));
     if (st == MDF_OK) st = mdf_configure_html_c89(impl, c89_paths);
-    mdf_free_mem(&impl->allocator, c89_paths, sizeof(*c89_paths));
+    mdf_free_mem(scratch_allocator, c89_paths, sizeof(*c89_paths));
     return st;
 }
