@@ -1185,6 +1185,244 @@ static int test_stream_trace_contract(void)
     return fails;
 }
 
+static int feed_checked_byte(mdf *inst, mdf_sink *sink, capture *cap, const char *byte)
+{
+    size_t writes;
+    size_t traces;
+
+    if (mdf_feed(inst, byte, 1, sink) != MDF_OK) {
+        return expect(0, "one-byte feed succeeds");
+    }
+    writes = cap->write_count;
+    traces = cap->trace_count;
+    return expect(mdf_flush(inst, sink) == MDF_OK &&
+                  cap->write_count == writes && cap->trace_count == traces,
+                  "flush leaves sink writes and traces unchanged between bytes");
+}
+
+static int feed_bytewise(mdf *inst, mdf_sink *sink, capture *cap, const char *text)
+{
+    int fails;
+
+    fails = 0;
+    for (; *text != '\0'; text++) {
+        fails += feed_checked_byte(inst, sink, cap, text);
+    }
+    return fails;
+}
+
+static int test_mixed_markdown_stream_decisions(void)
+{
+    /* Each fragment's final byte resolves the listed writes. NULL supplies EOF. */
+    static const struct {
+        const char *feed;
+        const char *writes[5];
+    } steps[] = {
+        {"# ", {"\033[1;32m#", " ", "\033[0m"}},
+        {"Plan ", {"\033[1;32mPlan"}},
+        {"Today\n", {" ", "Today", "\033[0m", "\n"}},
+        {"\n1. B", {"\n", "\033[36m1.", "\033[0m"}},
+        {"uild ", {" ", "Build"}},
+        {"**bold** *", {" ", "\033[1m\033[1;37mbold"}},
+        {"small* [", {"\033[0m ", "\033[3m\033[34msmall"}},
+        {"docs](https://x)", {"\033[0m"}},
+        /* Look past the link for punctuation attached to the final label word. */
+        {" n", {" ", "\033]8;;https://x\033\\", "\033[4m\033[1;34mdocs\033]8;;\033\\\033[0m"}},
+        {"ow.\n2. ", {" ", "now.", "\n"}},
+        {"K", {"\033[36m2.", "\033[0m"}},
+        {"eep ", {" ", "Keep"}},
+        {"words ", {" ", "words"}},
+        {"flowing\n\nP", {" ", "flowing", "\n", "\n"}},
+        {"lain ", {"Plain"}},
+        {"text ", {" ", "text"}},
+        {"follows", {NULL}},
+        {NULL, {" ", "follows", "\n"}},
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    size_t total;
+    int fails;
+
+    inst = NULL;
+    memset(&cap, 0, sizeof(cap));
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_ON;
+    opts.osc8 = 1;
+    opts.width = 80;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) {
+        return expect(0, "mixed Markdown stream renderer creates");
+    }
+    total = 0;
+    fails = 0;
+    for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        const char *byte;
+        size_t count;
+        int step_fails;
+
+        step_fails = 0;
+        if (steps[i].feed == NULL) {
+            step_fails += expect(mdf_finish_document(inst, &sink) == MDF_OK,
+                                 "mixed Markdown stream finishes");
+        } else {
+            for (byte = steps[i].feed; *byte != '\0'; byte++) {
+                step_fails += feed_checked_byte(inst, &sink, &cap, byte);
+                if (byte[1] != '\0') {
+                    step_fails += expect(cap.write_count == 0 && cap.trace_count == 0,
+                                         "mixed Markdown emits only when the boundary is known");
+                }
+            }
+        }
+        count = 0;
+        while (steps[i].writes[count] != NULL) {
+            count++;
+        }
+        step_fails += expect_write_sequence(&cap, steps[i].writes, count,
+                                             "mixed Markdown writes match the decisions at this byte");
+        step_fails += expect_trace_matches_writes(&cap, "mixed Markdown traces match sink writes");
+        if (step_fails != 0) {
+            fprintf(stderr, "mixed Markdown boundary %lu: [%s]\n", (unsigned long)(i + 1),
+                    steps[i].feed != NULL ? steps[i].feed : "EOF");
+        }
+        fails += step_fails;
+        total += cap.write_count;
+        capture_free(&cap);
+    }
+    fails += expect(total == 40, "mixed Markdown emits 40 sink writes over the whole document");
+    inst->destroy(inst);
+    return fails;
+}
+
+static int test_list_stream_decisions(void)
+{
+    static const char *const markers[][2] = {
+        {"-", "-"},
+        {"1.", "2."},
+    };
+    size_t i;
+    int fails;
+
+    fails = 0;
+    for (i = 0; i < sizeof(markers) / sizeof(markers[0]); i++) {
+        const char *writes[] = {
+            NULL, " ", "A", " ", "Beta", " ", "Tail", "\n",
+            NULL, " ", "D", " ", "Echo", " ", "Final", "\n",
+        };
+        mdf_options opts;
+        mdf_sink sink;
+        mdf *inst;
+        capture cap;
+
+        writes[0] = markers[i][0];
+        writes[8] = markers[i][1];
+        inst = NULL;
+        memset(&cap, 0, sizeof(cap));
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_ON;
+        opts.boring = 1;
+        opts.width = 80;
+        opts.write_trace.userdata = &cap;
+        opts.write_trace.emit = capture_trace;
+        sink.userdata = &cap;
+        sink.write = capture_write;
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) {
+            fails += expect(0, "list stream renderer creates");
+            continue;
+        }
+        fails += feed_bytewise(inst, &sink, &cap, markers[i][0]);
+        fails += feed_bytewise(inst, &sink, &cap, " A ");
+        fails += expect_write_sequence(&cap, writes, 3,
+                                        "first list word reaches the sink at its space");
+        fails += expect_trace_matches_writes(&cap, "first list word traces match sink writes");
+        fails += feed_bytewise(inst, &sink, &cap, "Beta ");
+        fails += expect_write_sequence(&cap, writes, 5,
+                                        "two decided words reach the sink before the item newline");
+        fails += feed_bytewise(inst, &sink, &cap, "Tail\n");
+        fails += feed_bytewise(inst, &sink, &cap, markers[i][1]);
+        fails += feed_bytewise(inst, &sink, &cap, " D Echo ");
+        fails += expect_write_sequence(&cap, writes, 13,
+                                        "second item streams while the list is still open");
+        fails += expect_trace_matches_writes(&cap, "open list traces match sink writes");
+        fails += feed_bytewise(inst, &sink, &cap, "Final\n");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "list stream finishes");
+        fails += expect_write_sequence(&cap, writes, sizeof(writes) / sizeof(writes[0]),
+                                        "complete list emits exactly one write per expected decision");
+        fails += expect_trace_matches_writes(&cap, "complete list traces match sink writes");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
+static int test_table_stream_decisions(void)
+{
+    static const char opened[] = "+-------+\n| Head  |\n+-------+\n| First |\n";
+    static const char rows[] = "+-------+\n| Head  |\n+-------+\n| First |\n| Later |\n";
+    static const char closed[] = "+-------+\n| Head  |\n+-------+\n| First |\n| Later |\n+-------+\n";
+    mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
+    size_t i;
+    int fails;
+
+    fails = 0;
+    for (i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        mdf_options opts;
+        mdf_sink sink;
+        mdf *inst;
+        capture cap;
+
+        inst = NULL;
+        memset(&cap, 0, sizeof(cap));
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_ON;
+        opts.boring = 1;
+        opts.width = 80;
+        opts.table_buffer_mode = modes[i];
+        opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
+        opts.write_trace.userdata = &cap;
+        opts.write_trace.emit = capture_trace;
+        sink.userdata = &cap;
+        sink.write = capture_write;
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) {
+            fails += expect(0, "table stream renderer creates");
+            continue;
+        }
+        fails += feed_bytewise(inst, &sink, &cap, "| Head |\n| --- |\n| First |");
+        fails += expect(cap.write_count == 0 && cap.trace_count == 0,
+                         "table prefix stays pending during the first body row");
+        fails += feed_bytewise(inst, &sink, &cap, "\n");
+        if (modes[i] == MDF_TABLE_BUFFER_ROW) {
+            fails += expect_output_equals(&cap, opened, "row mode emits header and first row together");
+        }
+        fails += feed_bytewise(inst, &sink, &cap, "| Later |");
+        if (modes[i] == MDF_TABLE_BUFFER_ROW) {
+            fails += expect_output_equals(&cap, opened, "row mode retains the incomplete later row");
+        }
+        fails += feed_bytewise(inst, &sink, &cap, "\n");
+        if (modes[i] == MDF_TABLE_BUFFER_ROW) {
+            fails += expect_output_equals(&cap, rows, "row mode emits a completed later row immediately");
+        } else {
+            fails += expect(cap.write_count == 0 && cap.trace_count == 0,
+                             "full mode retains the table while its layout is open");
+        }
+        fails += expect_trace_matches_writes(&cap, "open table traces match sink writes");
+        fails += feed_bytewise(inst, &sink, &cap, "\n");
+        fails += expect_output_equals(&cap, closed, "table closes at the blank line before document EOF");
+        fails += expect_trace_matches_writes(&cap, "closed table traces match sink writes");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "table stream finishes");
+        fails += expect_output_equals(&cap, closed, "finishing the document does not replay the table");
+        fails += expect_trace_matches_writes(&cap, "table finish traces match sink writes");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
 static int test_margin_contract(void)
 {
     static const char markdown[] =
@@ -7227,6 +7465,9 @@ int main(int argc, char **argv)
     fails = 0;
     if (contract_memory_checks) {
         fails += test_stream_trace_contract();
+        fails += test_mixed_markdown_stream_decisions();
+        fails += test_list_stream_decisions();
+        fails += test_table_stream_decisions();
         fails += test_plain_intraword_underscore_contract();
         fails += test_literal_nbsp_stream_contract();
         fails += test_escaped_markdown_contract();
@@ -7250,6 +7491,9 @@ int main(int argc, char **argv)
         return fails == 0 ? 0 : 1;
     }
     fails += test_stream_trace_contract();
+    fails += test_mixed_markdown_stream_decisions();
+    fails += test_list_stream_decisions();
+    fails += test_table_stream_decisions();
     fails += test_plain_intraword_underscore_contract();
     fails += test_literal_nbsp_stream_contract();
     fails += test_escaped_markdown_contract();

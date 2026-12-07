@@ -6236,13 +6236,17 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
             impl->list_continuation_indent++;
         }
         ps->task[ps->task_len++] = c;
-        if (ps->task_len < 4) {
+        /* Leading padding can still affect continuation indentation. For
+         * ordinary text, stop holding the prefix when a task is ruled out. */
+        if (ps->task_len < 4 &&
+            (ps->task[0] == ' ' ||
+             (ps->task[0] == '[' && (ps->task_len < 3 || ps->task[2] == ']')))) {
             return MDF_OK;
         }
         ps->list_task_probe = 0;
         st = emit_pending_list_item_start(ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
-        if (ps->task[0] == '[' && ps->task[2] == ']' && ps->task[3] == ' ') {
+        if (ps->task_len == 4 && ps->task[0] == '[' && ps->task[2] == ']' && ps->task[3] == ' ') {
             impl->list_continuation_indent += 4;
             impl->list_visual_continuation_indent += 4;
             ps->pending_task_space = 1;
