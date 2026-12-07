@@ -13,6 +13,7 @@ if [ ! -x "$SRC" ]; then
   printf '%s\n' "cmdf has not been built for install; run make build first" >&2
   exit 1
 fi
+"$ROOT/scripts/check_cmdf_static.sh" "$SRC"
 
 install -d "$(dirname "$DST")"
 install -m 0755 "$SRC" "$DST"
