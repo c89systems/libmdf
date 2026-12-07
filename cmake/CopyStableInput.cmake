@@ -1,3 +1,8 @@
+if(NOT CACHE_INPUT)
+  file(COPY_FILE "${INPUT}" "${OUTPUT}" ONLY_IF_DIFFERENT)
+  return()
+endif()
+
 # Resolved cache values are verification inputs; comments and cache UI types
 # can change on no-op configure without changing the configured operation.
 file(STRINGS "${INPUT}" entries REGEX "^[^/#][^:]*:[^=]*=")
