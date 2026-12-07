@@ -24,21 +24,7 @@ function(libmdf_darwin_value key output)
 endfunction()
 libmdf_darwin_value(root _LIBMDF_OSXCROSS_ROOT)
 libmdf_darwin_value(prefix _LIBMDF_OSXCROSS_HOST)
-
-# Ask the selected collection for its SDK instead of assuming a version.
-execute_process(
-  COMMAND "${_LIBMDF_OSXCROSS_ROOT}/bin/${_LIBMDF_OSXCROSS_HOST}-osxcross-conf"
-  RESULT_VARIABLE _LIBMDF_SDK_RESULT
-  OUTPUT_VARIABLE _LIBMDF_SDK_DESCRIPTION
-  ERROR_VARIABLE _LIBMDF_SDK_ERROR)
-if(NOT _LIBMDF_SDK_RESULT EQUAL 0)
-  message(FATAL_ERROR "Unable to query the osxcross SDK: ${_LIBMDF_SDK_ERROR}")
-endif()
-string(REGEX MATCH "(^|\n)export OSXCROSS_SDK=\"([^\"]+)\"" _LIBMDF_SDK_MATCH "${_LIBMDF_SDK_DESCRIPTION}")
-if(NOT _LIBMDF_SDK_MATCH OR NOT IS_DIRECTORY "${CMAKE_MATCH_2}")
-  message(FATAL_ERROR "Selected osxcross collection did not report an existing SDK")
-endif()
-file(REAL_PATH "${CMAKE_MATCH_2}" _LIBMDF_OSXCROSS_SDK)
+libmdf_darwin_value(sysroot _LIBMDF_OSXCROSS_SDK)
 if(DEFINED ENV{MACOSX_DEPLOYMENT_TARGET})
   set(CMAKE_OSX_DEPLOYMENT_TARGET "$ENV{MACOSX_DEPLOYMENT_TARGET}" CACHE STRING "")
 endif()

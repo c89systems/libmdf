@@ -7,13 +7,6 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/cpkt-archive-cache.sh"
 
 die() { printf 'cpkt-toolchains: %s\n' "$*" >&2; exit 1; }
 
-cache_root() {
-  if [[ -n "${CPKT_TOOLCHAIN_CACHE:-}" ]]; then printf '%s\n' "$CPKT_TOOLCHAIN_CACHE"
-  elif [[ -n "${XDG_CACHE_HOME:-}" ]]; then printf '%s/cpkt/toolchains\n' "$XDG_CACHE_HOME"
-  elif [[ -n "${HOME:-}" ]]; then printf '%s/.cache/cpkt/toolchains\n' "$HOME"
-  else die 'HOME, XDG_CACHE_HOME, or CPKT_TOOLCHAIN_CACHE is required'; fi
-}
-
 sha256_file() { cpkt_cached_archive_sha256 "$1"; }
 
 download_file() {
@@ -123,7 +116,7 @@ bootlin_ready() {
 }
 
 osxcross_candidate() {
-  local root=${OSXCROSS_ROOT:-${HOME:-}/.local/cross/osxcross} prefix candidate
+  local root=${OSXCROSS_ROOT:-${HOME:-}/.local/cross/osxcross} prefix candidate sdk
   local -a prefixes=()
   if [[ -n ${CPKT_OSXCROSS_HOST:-} ]]; then
     prefixes=("$CPKT_OSXCROSS_HOST")
@@ -144,7 +137,10 @@ osxcross_candidate() {
       [[ -x "$root/bin/$prefix-ld" ]] && [[ -x "$root/bin/$prefix-ar" ]] &&
       [[ -x "$root/bin/$prefix-ranlib" ]] && [[ -x "$root/bin/$prefix-strip" ]] &&
       [[ -x "$root/bin/$prefix-nm" ]] && [[ -x "$root/bin/$prefix-otool" ]] || continue
-    printf 'osxcross|%s|%s\n' "$root" "$prefix"
+    sdk=$("$root/bin/$prefix-osxcross-conf" 2>/dev/null | sed -n 's/^export OSXCROSS_SDK="\([^"]*\)"$/\1/p') || continue
+    [[ -f "$sdk/usr/lib/libSystem.tbd" ]] || continue
+    sdk=$(CDPATH= cd -- "$sdk" && pwd -P) || continue
+    printf '%s|%s|%s\n' "$root" "$prefix" "$sdk"
     return 0
   done
   return 1
@@ -282,10 +278,10 @@ print_bootlin_target() {
 }
 
 print_darwin_target() {
-  local candidate source root prefix values revision sha256 archive_name mig_root
+  local candidate root prefix sdk values revision sha256 archive_name mig_root
   printf 'target=arm64-apple-darwin\ncache=%s\nsource=osxcross+bootlin-host-mig\ndownloadable=partially\n' "${resolved_cache}"
   if ! candidate=$(osxcross_candidate); then printf 'status=missing\nnote=Configure OSXCROSS_ROOT with a complete local osxcross SDK toolchain, then run: %s ensure arm64-apple-darwin\n' "$0"; return; fi
-  IFS='|' read -r source root prefix <<<"$candidate"
+  IFS='|' read -r root prefix sdk <<<"$candidate"
   values=$(host_mig_values)
   IFS='|' read -r revision sha256 archive_name mig_root <<<"$values"
   if ! host_mig_ready "$mig_root"; then
@@ -293,8 +289,8 @@ print_darwin_target() {
       "$root" "$prefix" "$revision" "$0"
     return
   fi
-  printf 'status=ready\nroot=%s\nprefix=%s\ncc=%s\ncxx=%s\nld=%s\nar=%s\nranlib=%s\nstrip=%s\nnm=%s\notool=%s\nmig=%s\nmigcom=%s\nmig_root=%s\nmig_revision=%s\n' \
-    "$root" "$prefix" "$root/bin/$prefix-clang" "$root/bin/$prefix-clang++" "$root/bin/$prefix-ld" "$root/bin/$prefix-ar" "$root/bin/$prefix-ranlib" "$root/bin/$prefix-strip" "$root/bin/$prefix-nm" "$root/bin/$prefix-otool" \
+  printf 'status=ready\nroot=%s\nprefix=%s\nsysroot=%s\ncc=%s\ncxx=%s\nld=%s\nar=%s\nranlib=%s\nstrip=%s\nnm=%s\notool=%s\nmig=%s\nmigcom=%s\nmig_root=%s\nmig_revision=%s\n' \
+    "$root" "$prefix" "$sdk" "$root/bin/$prefix-clang" "$root/bin/$prefix-clang++" "$root/bin/$prefix-ld" "$root/bin/$prefix-ar" "$root/bin/$prefix-ranlib" "$root/bin/$prefix-strip" "$root/bin/$prefix-nm" "$root/bin/$prefix-otool" \
     "$mig_root/bin/mig" "$mig_root/libexec/migcom" "$mig_root" "$revision"
 }
 
@@ -334,7 +330,7 @@ USAGE
 
 # Resolve once and check before any report, path construction or mutation.
 case "${1:-}" in
-  discover|ensure|env) resolved_cache=$(cache_root) || exit 1 ;;
+  discover|ensure|env) resolved_cache=$(cpkt_toolchain_cache_root) || exit 1 ;;
 esac
 
 case "${1:-}" in

@@ -9,6 +9,26 @@ esac || exit $?
 # Read immutable caches without a lock on hits. Producers recheck under their
 # cache lock before downloading; the caller owns extraction.
 
+cpkt_toolchain_cache_root() {
+  local shared= selected
+  if [[ -n ${XDG_CACHE_HOME:-} ]]; then
+    shared="${XDG_CACHE_HOME%/}/cpkt/toolchains"
+  elif [[ -n ${HOME:-} ]]; then
+    shared="${HOME%/}/.cache/cpkt/toolchains"
+  fi
+  selected=${CPKT_TOOLCHAIN_CACHE:-$shared}
+  selected=${selected%/}
+  if [[ $selected != /* ]]; then
+    printf 'cpkt: toolchain cache requires an absolute CPKT_TOOLCHAIN_CACHE, XDG_CACHE_HOME or HOME\n' >&2
+    return 1
+  fi
+  if [[ $selected != "$shared" ]]; then
+    "$(dirname -- "${BASH_SOURCE[0]}")/require_build_path.sh" --local-cache \
+      "$selected/roots" "$selected/archives" "$selected/locks" || return 1
+  fi
+  printf '%s\n' "$selected"
+}
+
 cpkt_cached_archive_sha256() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum < "$1" | awk '{print $1}'

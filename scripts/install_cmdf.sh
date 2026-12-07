@@ -5,7 +5,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 PREFIX=${PREFIX:-/usr/local}
 BINDIR=${BINDIR:-"$PREFIX/bin"}
 DESTDIR=${DESTDIR:-}
-SRC="$ROOT/build/cmdf-static/cmdf"
+SRC="$ROOT/build/x86_64-linux-musl-release/cmdf"
 DST="$DESTDIR$BINDIR/cmdf"
 
 "$ROOT/scripts/require_build_path.sh" "$SRC"

@@ -84,8 +84,10 @@ Immediately before publication, recheck the signed local commit and tag,
 the pinned remote default branch, and that the release tag is absent on that
 remote. Use `git push --no-follow-tags` with explicit refs for the verified
 commit and lightweight tag.
-Select the release repository explicitly for every GitHub release command.
-Upload the checksum-selected archives and the checksum manifest itself. Verify
+Verify the remote branch tip and lightweight tag resolve to the signed commit.
+Select the repository with `--repo` for every GitHub release command. Pass
+`--verify-tag` to `gh release create` and upload the checksum-selected archives
+and the checksum manifest itself. Verify
 the published asset names, uploaded state, byte sizes, and SHA-256 digests
 against the local set. Hosted diagnostics are optional and supply no release
 artifacts.

@@ -150,7 +150,7 @@ and RPATH refer to the local Bootlin collection. To install the CLI, use
 
 `make install` accepts `PREFIX` (default `/usr/local`), `BINDIR` (default
 `$(PREFIX)/bin`), and `DESTDIR` for staging. Set them in the environment or on
-the Make command line. It copies the already-built CLI to
+the Make command line. It copies `build/x86_64-linux-musl-release/cmdf` to
 `$(DESTDIR)$(BINDIR)/cmdf` without rebuilding it.
 
 ```sh
