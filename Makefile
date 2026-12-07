@@ -21,10 +21,10 @@ help:
 	  '  make test-musl               Exercise rendering on a default musl worker thread' \
 	  '  make check-native            Reuse unchanged native suite success' \
 	  '  make check-clean             Invalidate local suite success records' \
-	  '  make test-all                Native checks, memory, fuzz and quick parity' \
-	  '  make test-hardening          Native checks, memory, fuzz and full parity' \
+	  '  make test-all                Native and musl tests, memory, fuzz and quick parity' \
+	  '  make test-hardening          Native and musl tests, memory, fuzz and full parity' \
 	  '  make valgrind                Check the existing native Debug producer' \
-	  '  make fuzz-smoke              Check AFL failure gates and native fuzz smoke' \
+	  '  make fuzz-smoke              Run bounded AFL++ fuzzing on the renderer corpus' \
 	  '  make fuzz / fuzz-long        Run fresh bounded fuzz jobs' \
 	  '  make parity / parity-quick   Full / bounded Go parity CTest suites' \
 	  '  make lua-test / lua-rock     Verify the installed-SDK facade / build a local rock' \

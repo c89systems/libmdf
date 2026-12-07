@@ -57,10 +57,10 @@ Run commands from the source root. `make help` is the authoritative command list
 | Command | Coverage |
 | --- | --- |
 | `make build` | Static native musl CLI |
-| `make test` | Native API/CLI, streaming contracts, pager PTYs, Lua, goldens and lifecycle checks |
+| `make test` | Native API/CLI, streaming contracts, pager PTYs, Lua, goldens and installed-consumer checks |
 | `make test-musl` | Word-storage and rendering tests on a default musl worker thread using the canonical native musl Release build |
 | `make valgrind` | Memory ownership, failures, word storage, pager and Lua checks |
-| `make fuzz-smoke` | Bounded AFL++ smoke and expected-crash/startup-failure gates |
+| `make fuzz-smoke` | Bounded AFL++ run against the renderer corpus |
 | `make fuzz` / `make fuzz-long` | Fresh longer fuzz jobs |
 | `make parity-quick` | Bounded Go parity smoke |
 | `make parity` | Full ANSI, HTML and fragmented-stream parity matrices |
@@ -101,17 +101,17 @@ If a compiler collection or its cache location changes, first reconfigure each
 affected build directory with `cmake --fresh --preset <preset>`. CMake's automatic
 compiler-change reset can discard preset options; a fresh configure reapplies them.
 Keep unrelated build directories and shared tool caches intact.
-The test fixtures own isolated build directories and do not reconfigure active
-Debug, Release or fuzz producers.
+Verify lifecycle changes through the normal commands and inspect their test,
+build or artifact results. Installed-consumer and alternate-layout tests use
+owned scratch in this checkout.
 
 ## Documentation
 
 Keep the README focused on getting started and link detailed usage from `docs/`.
 The `documentation_links` check validates local file links without network access.
 SDK, CLI and Lua source packages ship this same README and complete guide set;
-artifact verification rejects missing, stale or unexpected guide files. Native
-packaging checks also prove that guide-only changes refresh archives without
-rebuilding the library or CLI.
+artifact verification rejects missing, stale or unexpected guide files. Use
+`make package` to refresh binary archives after changing shipped guides.
 
 ## Goldens and local Lua CLI
 

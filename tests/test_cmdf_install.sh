@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/test-cmdf-install.XXXXXX")
+work="$root/build/test-cmdf-install"
+"$root/scripts/require_build_path.sh" "$work"
+mkdir -p "$work"
 runtime_env=$("$root/scripts/bootlin_x86_runtime.sh")
 eval "$runtime_env"
 for mode in OFF ON; do
   build="$work/$mode"
+  rm -rf -- "$build/install"
   cmake -S "$root" -B "$build" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$root/cmake/toolchains/x86_64-linux-gnu.cmake" \
     -DCMAKE_INSTALL_PREFIX="$build/install" \
@@ -21,6 +23,7 @@ for mode in OFF ON; do
       -P "$root/tests/assert_bootlin_runtime.cmake"
     test ! -e "$build/install/bin/cmdf"
   else
+    rm -rf -- "$work/relocated"
     mv "$build/install" "$work/relocated"
     executable="$work/relocated/bin/cmdf"
     "$LIBMDF_BOOTLIN_READELF" -l -d "$executable" >"$work/installed.elf"

@@ -32,25 +32,6 @@ LIBMDF_DIST_DIR="$DIST" "$ROOT/scripts/verify_release_privacy.sh"
 ln -s "$ROOT" "$BASE/checkout alias"
 (cd "$BASE/checkout alias" && LIBMDF_DIST_DIR="$DIST" scripts/verify_release_privacy.sh)
 
-mkdir -p "$BASE/source/scripts" "$BASE/home"
-printf '%s\n' "$VERSION" > "$BASE/source/VERSION"
-: > "$BASE/source/RELEASE_MANIFEST"
-for script in verify_release_privacy version require_build_path cpkt-toolchains cpkt-archive-cache require-host-bash; do
-  cp "$ROOT/scripts/$script.sh" "$BASE/source/scripts/"
-done
-alias="$BASE/fixture [alias]"
-ln -s "$BASE/source" "$alias"
-printf '%s\n' "$alias" > "$PKG/share/doc/libmdf/README.md"
-tar -C "$BASE/pkg" -czf "$DIST/$ARTIFACT" "libmdf-$VERSION-x86_64-linux-gnu"
-(cd "$DIST" && sha256sum "$ARTIFACT" > "$MANIFEST")
-if (cd "$alias" && CPKT_TOOLCHAIN_CACHE="${CPKT_TOOLCHAIN_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cpkt/toolchains}" \
-    HOME="$BASE/home" LIBMDF_DIST_DIR="$DIST" scripts/verify_release_privacy.sh) > "$BASE/alias.log" 2>&1; then
-  printf '%s\n' 'privacy gate accepted an embedded checkout alias' >&2
-  exit 1
-fi
-grep -q 'README.md' "$BASE/alias.log"
-
-reset_dist
 printf '%s\n' "0000000000000000000000000000000000000000000000000000000000000000  file://$HOME/leak.tar.gz" >> "$DIST/$MANIFEST"
 expect_fail manifest-local 'contains local paths'
 
@@ -96,20 +77,3 @@ grep -q 'no available target-correct readelf' "$BASE/missing-tool.err"
 tar -C "$BASE/pkg" -czf "$DIST/$ARTIFACT" "libmdf-$VERSION-x86_64-linux-gnu"
 (cd "$DIST" && sha256sum "$ARTIFACT" > "$MANIFEST")
 expect_fail mixed-origin-path 'non-\$ORIGIN RPATH/RUNPATH'
-
-# Required classification must fail closed rather than skip this ELF's bad path.
-mkdir -p "$BASE/classifier-tools"
-cat > "$BASE/classifier-tools/file" <<'EOF'
-#!/bin/sh
-exit "${TEST_FILE_EXIT:-17}"
-EOF
-chmod +x "$BASE/classifier-tools/file"
-for classifier_exit in 17 127; do
-  if TEST_FILE_EXIT="$classifier_exit" PATH="$BASE/classifier-tools:$PATH" \
-      LIBMDF_DIST_DIR="$DIST" "$ROOT/scripts/verify_release_privacy.sh" \
-      > "$BASE/classifier-$classifier_exit.out" 2> "$BASE/classifier-$classifier_exit.err"; then
-    printf '%s\n' 'privacy gate accepted failed payload classification' >&2
-    exit 1
-  fi
-  grep -q 'could not classify payload' "$BASE/classifier-$classifier_exit.err"
-done

@@ -3,7 +3,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 BASE="$ROOT/build/test-cmake-options"
-rm -rf -- "$BASE"
+"$ROOT/scripts/require_build_path.sh" "$BASE"
 
 unset CC CFLAGS CPPFLAGS LDFLAGS
 export LIBMDF_RELEASE_VERSION=0.2.1
@@ -15,7 +15,6 @@ expect_rejected() {
   build="$BASE/$name"
   log="$BASE/$name.log"
 
-  rm -rf "$build"
   mkdir -p "$(dirname "$log")"
   if cmake -S "$ROOT" -B "$build" -G Ninja -DLIBMDF_BUILD_HOST_TESTS=OFF "$@" >"$log" 2>&1; then
     printf '%s\n' "expected CMake configure to reject $name" >&2
@@ -30,7 +29,6 @@ expect_configured() {
   build="$BASE/$name"
   log="$BASE/$name.log"
 
-  rm -rf "$build"
   mkdir -p "$(dirname "$log")"
   cmake -S "$ROOT" -B "$build" -G Ninja -DLIBMDF_BUILD_HOST_TESTS=OFF "$@" >"$log" 2>&1
 }
@@ -111,7 +109,7 @@ verify_install_tree() {
   pkg="$BASE/$name/pkg"
   log="$BASE/$name.log"
 
-  rm -rf "$BASE/$name"
+  rm -rf -- "$install"
   mkdir -p "$BASE/$name"
   cmake -S "$ROOT" -B "$build" -G Ninja -DLIBMDF_BUILD_HOST_TESTS=OFF \
     -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/x86_64-linux-gnu.cmake" \
@@ -194,7 +192,7 @@ verify_absolute_pkg_config() {
   pkg="$BASE/$name/pkg"
   log="$BASE/$name.log"
 
-  rm -rf "$BASE/$name"
+  rm -rf -- "$install" "$abs_lib"
   mkdir -p "$BASE/$name"
   cmake -S "$ROOT" -B "$build" -G Ninja -DLIBMDF_BUILD_HOST_TESTS=OFF \
     -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/x86_64-linux-gnu.cmake" \
