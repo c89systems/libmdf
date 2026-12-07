@@ -1360,6 +1360,76 @@ static int test_list_stream_decisions(void)
     return fails;
 }
 
+static int test_list_punctuation_decisions(void)
+{
+    static const struct {
+        const char *punctuation;
+        const char *following;
+        const char *word;
+        const char *wrapped;
+        int width;
+    } cases[] = {
+        {"!", "b", "a!", "b", 4},
+        {"?", "b", "a?", "b", 4},
+        {"?", "\342\200\224" "b", "a?", "\342\200\224" "b", 4},
+        {"!", "\"b", "a!\"b", NULL, 80},
+        {"?", "\342\200\235" "b", "a?\342\200\235" "b", NULL, 80},
+    };
+    size_t i;
+    int fails;
+
+    fails = 0;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *wide[] = {"-", " ", NULL, " ", "buffer", "\n"};
+        const char *narrow[] = {
+            "-", " ", NULL, "\n", "  ", "b", "\n", "  ",
+            "b", "u", "f", "f", "\n", "  ", "e", "r", "\n",
+        };
+        mdf_options opts;
+        mdf_sink sink;
+        mdf *inst;
+        capture cap;
+
+        wide[2] = cases[i].word;
+        narrow[2] = cases[i].word;
+        narrow[5] = cases[i].wrapped;
+        inst = NULL;
+        memset(&cap, 0, sizeof(cap));
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_ON;
+        opts.boring = 1;
+        opts.width = cases[i].width;
+        opts.write_trace.userdata = &cap;
+        opts.write_trace.emit = capture_trace;
+        sink.userdata = &cap;
+        sink.write = capture_write;
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) {
+            fails += expect(0, "list punctuation renderer creates");
+            continue;
+        }
+        fails += feed_bytewise(inst, &sink, &cap, "- a");
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].punctuation);
+        fails += expect_write_sequence(&cap, wide, 1, "list punctuation can still take a quote");
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].following);
+        fails += expect_write_sequence(&cap, narrow, cases[i].width == 4 ? 3 : 1,
+                                        "the following byte resolves the punctuation boundary");
+        fails += expect_trace_matches_writes(&cap, "live list punctuation traces match sink writes");
+        fails += feed_bytewise(inst, &sink, &cap, " buffer\n");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "list punctuation stream finishes");
+        if (cases[i].width == 4) {
+            fails += expect_write_sequence(&cap, narrow, sizeof(narrow) / sizeof(narrow[0]),
+                                            "sentence punctuation keeps the first word on the marker line");
+        } else {
+            fails += expect_write_sequence(&cap, wide, sizeof(wide) / sizeof(wide[0]),
+                                            "ASCII and UTF-8 quotes stay attached to sentence punctuation");
+        }
+        fails += expect_trace_matches_writes(&cap, "finished list punctuation traces match sink writes");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
 static int test_table_stream_decisions(void)
 {
     static const char opened[] = "+-------+\n| Head  |\n+-------+\n| First |\n";
@@ -7467,6 +7537,7 @@ int main(int argc, char **argv)
         fails += test_stream_trace_contract();
         fails += test_mixed_markdown_stream_decisions();
         fails += test_list_stream_decisions();
+        fails += test_list_punctuation_decisions();
         fails += test_table_stream_decisions();
         fails += test_plain_intraword_underscore_contract();
         fails += test_literal_nbsp_stream_contract();
@@ -7493,6 +7564,7 @@ int main(int argc, char **argv)
     fails += test_stream_trace_contract();
     fails += test_mixed_markdown_stream_decisions();
     fails += test_list_stream_decisions();
+    fails += test_list_punctuation_decisions();
     fails += test_table_stream_decisions();
     fails += test_plain_intraword_underscore_contract();
     fails += test_literal_nbsp_stream_contract();
