@@ -1372,6 +1372,9 @@ static int test_list_punctuation_decisions(void)
         {"!", "b", "a!", "b", 4},
         {"?", "b", "a?", "b", 4},
         {"?", "\342\200\224" "b", "a?", "\342\200\224" "b", 4},
+        {".", "B", "a.", "B", 4},
+        {".", "B", "a.", "B", 80},
+        {".", "b", "a.b", NULL, 80},
         {"!", "\"b", "a!\"b", NULL, 80},
         {"?", "\342\200\235" "b", "a?\342\200\235" "b", NULL, 80},
     };
@@ -1381,6 +1384,7 @@ static int test_list_punctuation_decisions(void)
     fails = 0;
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const char *wide[] = {"-", " ", NULL, " ", "buffer", "\n"};
+        const char *wide_split[] = {"-", " ", NULL, NULL, " ", "buffer", "\n"};
         const char *narrow[] = {
             "-", " ", NULL, "\n", "  ", "b", "\n", "  ",
             "b", "u", "f", "f", "\n", "  ", "e", "r", "\n",
@@ -1391,6 +1395,8 @@ static int test_list_punctuation_decisions(void)
         capture cap;
 
         wide[2] = cases[i].word;
+        wide_split[2] = cases[i].word;
+        wide_split[3] = cases[i].wrapped;
         narrow[2] = cases[i].word;
         narrow[5] = cases[i].wrapped;
         inst = NULL;
@@ -1409,9 +1415,9 @@ static int test_list_punctuation_decisions(void)
         }
         fails += feed_bytewise(inst, &sink, &cap, "- a");
         fails += feed_bytewise(inst, &sink, &cap, cases[i].punctuation);
-        fails += expect_write_sequence(&cap, wide, 1, "list punctuation can still take a quote");
+        fails += expect_write_sequence(&cap, wide, 1, "punctuation waits for the following byte");
         fails += feed_bytewise(inst, &sink, &cap, cases[i].following);
-        fails += expect_write_sequence(&cap, narrow, cases[i].width == 4 ? 3 : 1,
+        fails += expect_write_sequence(&cap, narrow, cases[i].wrapped != NULL ? 3 : 1,
                                         "the following byte resolves the punctuation boundary");
         fails += expect_trace_matches_writes(&cap, "live list punctuation traces match sink writes");
         fails += feed_bytewise(inst, &sink, &cap, " buffer\n");
@@ -1419,11 +1425,66 @@ static int test_list_punctuation_decisions(void)
         if (cases[i].width == 4) {
             fails += expect_write_sequence(&cap, narrow, sizeof(narrow) / sizeof(narrow[0]),
                                             "sentence punctuation keeps the first word on the marker line");
+        } else if (cases[i].wrapped != NULL) {
+            fails += expect_write_sequence(&cap, wide_split, sizeof(wide_split) / sizeof(wide_split[0]),
+                                            "a period before uppercase separates the two decisions");
         } else {
             fails += expect_write_sequence(&cap, wide, sizeof(wide) / sizeof(wide[0]),
-                                            "ASCII and UTF-8 quotes stay attached to sentence punctuation");
+                                            "lowercase after a period and quotes after punctuation stay attached");
         }
         fails += expect_trace_matches_writes(&cap, "finished list punctuation traces match sink writes");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
+static int test_attached_emphasis_separator(void)
+{
+    static const struct {
+        const char *prefix;
+        const char *first;
+        const char *word;
+    } cases[] = {
+        {"- x!\342\200\235", "-", "x!\342\200\235" "text"},
+        {"- x!\"", "-", "x!\"text"},
+        {"- ax", "-", "axtext"},
+        {"Near ax", "Near", "axtext"},
+    };
+    size_t i;
+    int fails;
+
+    fails = 0;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *writes[] = {NULL, " ", NULL, "\n"};
+        mdf_options opts;
+        mdf_sink sink;
+        mdf *inst;
+        capture cap;
+
+        writes[0] = cases[i].first;
+        writes[2] = cases[i].word;
+        inst = NULL;
+        memset(&cap, 0, sizeof(cap));
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_ON;
+        opts.boring = 1;
+        opts.width = 80;
+        opts.write_trace.userdata = &cap;
+        opts.write_trace.emit = capture_trace;
+        sink.userdata = &cap;
+        sink.write = capture_write;
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) {
+            fails += expect(0, "attached emphasis renderer creates");
+            continue;
+        }
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].prefix);
+        fails += expect_write_sequence(&cap, writes, 1, "the next word's separator is still pending");
+        fails += feed_bytewise(inst, &sink, &cap, "*text*\n");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "attached emphasis stream finishes");
+        fails += expect_write_sequence(&cap, writes, sizeof(writes) / sizeof(writes[0]),
+                                        "attached emphasis keeps its separator and the word stays together");
+        fails += expect_trace_matches_writes(&cap, "attached emphasis traces match sink writes");
         inst->destroy(inst);
         capture_free(&cap);
     }
@@ -7538,6 +7599,7 @@ int main(int argc, char **argv)
         fails += test_mixed_markdown_stream_decisions();
         fails += test_list_stream_decisions();
         fails += test_list_punctuation_decisions();
+        fails += test_attached_emphasis_separator();
         fails += test_table_stream_decisions();
         fails += test_plain_intraword_underscore_contract();
         fails += test_literal_nbsp_stream_contract();
@@ -7565,6 +7627,7 @@ int main(int argc, char **argv)
     fails += test_mixed_markdown_stream_decisions();
     fails += test_list_stream_decisions();
     fails += test_list_punctuation_decisions();
+    fails += test_attached_emphasis_separator();
     fails += test_table_stream_decisions();
     fails += test_plain_intraword_underscore_contract();
     fails += test_literal_nbsp_stream_contract();

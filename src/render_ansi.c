@@ -10,10 +10,10 @@
 #define ANSI_URI_SCHEME_PENDING_COLON 1
 #define ANSI_URI_SCHEME_PENDING_SLASH 2
 
-/* The existing pending punctuation state doubles as the length of a possible
- * UTF-8 quote prefix, counted from ANSI_PUNCT_QUOTE_UTF8. */
+/* Values above ANSI_PUNCT_QUOTE_UTF8 count the bytes of a possible UTF-8 quote. */
 #define ANSI_PUNCT_QUOTE_ASCII 1
-#define ANSI_PUNCT_QUOTE_UTF8 2
+#define ANSI_PUNCT_PERIOD 2
+#define ANSI_PUNCT_QUOTE_UTF8 3
 static const char ansi_utf8_quote_prefix[] = "\342\200";
 
 static int ansi_source_byte(mdf_impl *impl, mdf_text_view text, size_t offset)
@@ -3558,9 +3558,9 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
     int preserve_prefix_line;
     const char *final_emph_style;
 
-    quote_prefix_len = impl->ansi_punct_quote_pending - ANSI_PUNCT_QUOTE_UTF8;
+    quote_prefix_len = impl->ansi_punct_pending - ANSI_PUNCT_QUOTE_UTF8;
     if (quote_prefix_len > 0) {
-        impl->ansi_punct_quote_pending = 0;
+        impl->ansi_punct_pending = 0;
         if (ansi_flush_word_reserved(impl, sink, 0) != 0 ||
             ansi_write_visible(impl, sink, ansi_utf8_quote_prefix, (size_t)quote_prefix_len) != 0) return -1;
     }
@@ -3584,7 +3584,7 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
     if (ansi_flush_pending_code_emit(impl, sink) != 0) {
         return -1;
     }
-    impl->ansi_punct_quote_pending = 0;
+    impl->ansi_punct_pending = 0;
     final_emph_style = impl->ansi_pending_final_emph_style;
     if (final_emph_style != NULL && !impl->ansi_pending_final_emph_suffix) {
         impl->ansi_pending_final_emph_style = NULL;
@@ -7956,7 +7956,8 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
         total_cols = ansi_source_columns(impl, mdf_text_word(&impl->word)) + ansi_source_columns(impl, text) + reserve_cols;
         if (impl->opts.width <= 0 ||
             impl->ansi_col == 0 ||
-            impl->ansi_col + (int)total_cols <= impl->opts.width) {
+            impl->ansi_col + impl->ansi_pending_space + (int)total_cols <= impl->opts.width) {
+            if (ansi_flush_pending_space_only_for(impl, sink, total_cols) != 0) return -1;
             if (ansi_emit_attached_sources(impl, sink, mdf_text_word(&impl->word), effective_prefix, text) != 0) return -1;
             ansi_update_visible_source_state(impl, mdf_text_word(&impl->word));
             ansi_update_visible_source_state(impl, text);
@@ -8919,16 +8920,16 @@ static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, cha
     unsigned char byte;
     int quote;
 
-    prefix_len = (size_t)(impl->ansi_punct_quote_pending - ANSI_PUNCT_QUOTE_UTF8);
+    prefix_len = (size_t)(impl->ansi_punct_pending - ANSI_PUNCT_QUOTE_UTF8);
     if (prefix_len < sizeof(ansi_utf8_quote_prefix) - 1 && c == ansi_utf8_quote_prefix[prefix_len]) {
-        impl->ansi_punct_quote_pending++;
+        impl->ansi_punct_pending++;
         return 1;
     }
     byte = (unsigned char)c;
     quote = prefix_len == 0 ? ansi_is_quote_char(c) :
             prefix_len == 2 && byte >= 0x80 && byte <= 0xbf &&
             ansi_is_quote_codepoint(0x2000u + byte - 0x80u);
-    impl->ansi_punct_quote_pending = 0;
+    impl->ansi_punct_pending = 0;
     if (!quote && ansi_flush_word(impl, sink) != 0) return -1;
     if (prefix_len > 0 && ansi_write_visible(impl, sink, ansi_utf8_quote_prefix, prefix_len) != 0) return -1;
     return 0;
@@ -8938,14 +8939,14 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, const 
 {
     char next;
 
-    if (impl->ansi_punct_quote_pending == ANSI_PUNCT_QUOTE_ASCII) {
+    if (impl->ansi_punct_pending == ANSI_PUNCT_QUOTE_ASCII) {
         if (ansi_is_quote_char(c)) {
-            impl->ansi_punct_quote_pending = 0;
+            impl->ansi_punct_pending = 0;
         } else {
             if (ansi_flush_word(impl, sink) != 0) {
                 return -1;
             }
-            impl->ansi_punct_quote_pending = 0;
+            impl->ansi_punct_pending = 0;
         }
     }
     if (ansi_is_closing_punct_char(c) &&
@@ -8959,12 +8960,12 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, const 
     if (ansi_write_visible_char(impl, sink, c) != 0) {
         return -1;
     }
-    if (c == '?' || c == '!') {
+    if (c == '.' || c == '?' || c == '!') {
         /* These bytes also occur inside bare URIs. The pending word already
          * records their scheme and path markers, so no rescan is needed. */
         if (!impl->word.has_scheme && !(impl->word.has_dot && impl->word.has_slash) &&
             !ansi_source_has_url_prefix(impl, mdf_text_word(&impl->word))) {
-            impl->ansi_punct_quote_pending = ANSI_PUNCT_QUOTE_UTF8;
+            impl->ansi_punct_pending = c == '.' ? ANSI_PUNCT_PERIOD : ANSI_PUNCT_QUOTE_UTF8;
         }
         return 0;
     }
@@ -8982,7 +8983,7 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, const 
             }
         }
         if (next == '\0') {
-            impl->ansi_punct_quote_pending = ANSI_PUNCT_QUOTE_ASCII;
+            impl->ansi_punct_pending = ANSI_PUNCT_QUOTE_ASCII;
             return 0;
         }
         if (c == ':' &&
@@ -9048,7 +9049,10 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
 
     for (i = 0; i < len; i++) {
         c = src[i];
-        if (impl->ansi_punct_quote_pending >= ANSI_PUNCT_QUOTE_UTF8) {
+        if (impl->ansi_punct_pending == ANSI_PUNCT_PERIOD) {
+            impl->ansi_punct_pending = 0;
+            if (ansi_is_punct_boundary_char('.', c) && ansi_flush_word(impl, sink) != 0) return -1;
+        } else if (impl->ansi_punct_pending >= ANSI_PUNCT_QUOTE_UTF8) {
             consumed = ansi_resolve_sentence_punctuation(impl, sink, c);
             if (consumed < 0) return -1;
             if (consumed) continue;

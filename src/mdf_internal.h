@@ -194,7 +194,7 @@ typedef struct mdf_impl {
     int ansi_link_tail_pending;
     int ansi_line_has_space;
     char ansi_prev_char;
-    int ansi_punct_quote_pending;
+    int ansi_punct_pending;
     int ansi_uri_scheme_pending;
     int ansi_escape_pending;
     int ansi_literal_underscore_run;
