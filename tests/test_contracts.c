@@ -1669,6 +1669,61 @@ static int test_margin_contract(void)
     return fails;
 }
 
+static int test_constrained_table_work(void)
+{
+    static const char header[] =
+        "| Check | Category | Evidence | Component | Outcome | Next step |\n"
+        "| --- | --- | --- | --- | --- | --- |\n";
+    static const char row[] =
+        "| check | authentication and authorization | `configuration` includes the required settings"
+        " | runtime [reference](https://example.com) | **verified** by automated inspection"
+        " | inspect the application configuration |\n";
+    static const int widths[] = {180, 64};
+    clock_t elapsed[2];
+    char *markdown;
+    size_t length;
+    size_t i;
+    int fails;
+
+    length = sizeof(header) - 1 + 160 * (sizeof(row) - 1);
+    markdown = (char *)malloc(length + 1);
+    if (markdown == NULL) return expect(0, "wide table fixture allocates");
+    memcpy(markdown, header, sizeof(header) - 1);
+    for (i = sizeof(header) - 1; i < length; i += sizeof(row) - 1) {
+        memcpy(markdown + i, row, sizeof(row) - 1);
+    }
+    markdown[length] = '\0';
+    fails = 0;
+    for (i = 0; i < sizeof(widths) / sizeof(widths[0]); i++) {
+        mdf_options opts;
+        capture cap;
+        mdf_status st;
+        clock_t started;
+
+        mdf_options_init(&opts);
+        opts.width = widths[i];
+        opts.ansi_mode = MDF_ANSI_ON;
+        opts.boring = 1;
+        opts.table_buffer_mode = MDF_TABLE_BUFFER_FULL;
+        opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
+        started = clock();
+        st = render_capture(MDF_FORMAT_ANSI, &opts, markdown, 512, &cap);
+        elapsed[i] = clock() - started;
+        fails += expect(st == MDF_OK && !cap.failed, "wide table fits both viewport widths");
+        fails += expect_trace_matches_writes(&cap, "constrained table traces match sink writes");
+        capture_free(&cap);
+    }
+    /* Wrapping needs extra line storage, but must not repeatedly parse the
+     * whole retained table for each candidate column width. */
+    if (elapsed[1] > 5 * elapsed[0] + CONTRACT_TIMING_MULTIPLIER * (CLOCKS_PER_SEC / 20)) {
+        fprintf(stderr, "table CPU time: %.3f s wide, %.3f s constrained\n",
+                (double)elapsed[0] / CLOCKS_PER_SEC, (double)elapsed[1] / CLOCKS_PER_SEC);
+        fails += expect(0, "constrained width fitting has bounded work relative to a wide viewport");
+    }
+    free(markdown);
+    return fails;
+}
+
 static int test_table_contract(void)
 {
     static const char markdown[] =
@@ -7645,6 +7700,7 @@ int main(int argc, char **argv)
     fails += test_unicode_width_stream_contract();
     fails += test_margin_contract();
     fails += test_table_contract();
+    fails += test_constrained_table_work();
     fails += test_adaptive_table_contract();
     fails += test_table_pipe_escape_contract();
     fails += test_chart_trace_contract();
