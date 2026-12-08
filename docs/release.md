@@ -94,7 +94,8 @@ artifacts.
 
 Darwin cross builds select the newest complete prepared `arm64-apple-darwin25.x`
 collection and its SDK. Override `OSXCROSS_ROOT` or `CPKT_OSXCROSS_HOST` to select a
-prepared collection. Links use the real osxcross linker through `--ld-path`.
+prepared collection. Set `OSXCROSS_SDKROOT` to an absolute path to select a
+specific prepared macOS SDK. Links use the real osxcross linker through `--ld-path`.
 Target inspection uses explicit selected tools, the selected CMake cache, matching
 compiler siblings or the pinned resolver. There is no host-binutils fallback.
 Darwin artifacts are inspected as Mach-O bytes and keep their ABI-correct `@rpath`
