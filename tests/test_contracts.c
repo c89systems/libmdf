@@ -1498,6 +1498,9 @@ static int test_punctuation_and_attached_wrapping(void)
         {"xx!&quot;abc\n", 5, 9, {"x", "x", "!", "\"", "a", "\n", "b", "c", "\n"}},
         {"Hi, and a!&amp;B\n", 10, 8, {"Hi,", " ", "and", " ", "a!", "\n", "&B", "\n"}},
         {"Hi, and a!? b\n", 10, 8, {"Hi,", " ", "and", "\n", "a!?", " ", "b", "\n"}},
+        {"xx a?\302\240" "bbbb\n", 8, 4, {"xx", "\n", "a?\302\240" "bbbb", "\n"}},
+        {"Near a?\302\241" "b\n", 8, 6, {"Near", " ", "a?", "\n", "\302\241" "b", "\n"}},
+        {"Near a!\\\"b\n", 8, 4, {"Near", "\n", "a!\"b", "\n"}},
         {"Near ax*text*\n", 10, 5, {"Near", "\n", "ax\033[3m\033[34mtext", "\033[0m", "\n"}},
     };
     static const size_t fragments[] = {1, 7, 4096};
@@ -1557,6 +1560,47 @@ static int test_punctuation_before_styled_url(void)
     fails += expect_trace_matches_writes(&cap, "styled URL traces match sink writes");
     inst->destroy(inst);
     capture_free(&cap);
+    return fails;
+}
+
+static int test_attached_emphasis_left_margin(void)
+{
+    static const struct {
+        const char *markdown;
+        int width;
+        size_t count;
+        const char *writes[11];
+    } cases[] = {
+        {"ax*text*\n", 7, 7, {"  ", "ax", "\n", "  ", "\033[3m\033[34mtext", "\033[0m", "\n"}},
+        {"ax*text*\n", 8, 4, {"  ", "ax\033[3m\033[34mtext", "\033[0m", "\n"}},
+        {"ax*text next*\n", 7, 11, {"  ", "ax", "\n", "  ", "\033[3m\033[34mtext", "\033[0m", "\n",
+                                    "  ", "\033[3m\033[34mnext", "\033[0m", "\n"}},
+        {"ax*text next*\n", 8, 8, {"  ", "ax\033[3m\033[34mtext", "\033[0m", "\n",
+                                   "  ", "\033[3m\033[34mnext", "\033[0m", "\n"}},
+    };
+    static const size_t fragments[] = {1, 7, 4096};
+    size_t i;
+    size_t j;
+    int fails;
+
+    fails = 0;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        mdf_options opts;
+        capture cap;
+
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_ON;
+        opts.width = cases[i].width;
+        opts.margin_left = 2;
+        for (j = 0; j < sizeof(fragments) / sizeof(fragments[0]); j++) {
+            fails += expect(incremental_capture(&opts, cases[i].markdown, fragments[j], &cap) == MDF_OK &&
+                            !cap.failed, "attached emphasis renders with a left margin");
+            fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count,
+                                            "margin wrapping preserves the plain prefix and exact writes");
+            fails += expect_trace_matches_writes(&cap, "attached emphasis margin traces match sink writes");
+            capture_free(&cap);
+        }
+    }
     return fails;
 }
 
@@ -7726,6 +7770,7 @@ int main(int argc, char **argv)
         fails += test_attached_emphasis_separator();
         fails += test_punctuation_and_attached_wrapping();
         fails += test_punctuation_before_styled_url();
+        fails += test_attached_emphasis_left_margin();
         fails += test_table_stream_decisions();
         fails += test_plain_intraword_underscore_contract();
         fails += test_literal_nbsp_stream_contract();
@@ -7756,6 +7801,7 @@ int main(int argc, char **argv)
     fails += test_attached_emphasis_separator();
     fails += test_punctuation_and_attached_wrapping();
     fails += test_punctuation_before_styled_url();
+    fails += test_attached_emphasis_left_margin();
     fails += test_table_stream_decisions();
     fails += test_plain_intraword_underscore_contract();
     fails += test_literal_nbsp_stream_contract();
