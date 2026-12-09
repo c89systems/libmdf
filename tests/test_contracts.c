@@ -1577,6 +1577,13 @@ static int test_attached_emphasis_left_margin(void)
                                     "  ", "\033[3m\033[34mnext", "\033[0m", "\n"}},
         {"ax*text next*\n", 8, 8, {"  ", "ax\033[3m\033[34mtext", "\033[0m", "\n",
                                    "  ", "\033[3m\033[34mnext", "\033[0m", "\n"}},
+        {"https://example.com/*docs* next\n", 11, 5,
+         {"  ", "https://example.com/\033[3m\033[34mdocs", "\033[0m ", "next", "\n"}},
+        {"https://example.com/*docs more* next\n", 11, 9,
+         {"  ", "https://example.com/\033[3m\033[34mdocs", " ", "more", "\033[0m",
+          "\n", "  ", "next", "\n"}},
+        {"example.com*/docs* next\n", 11, 7,
+         {"  ", "example.com\033[3m\033[34m/docs", "\033[0m", "\n", "  ", "next", "\n"}},
     };
     static const size_t fragments[] = {1, 7, 4096};
     size_t i;
@@ -1592,6 +1599,7 @@ static int test_attached_emphasis_left_margin(void)
         opts.ansi_mode = MDF_ANSI_ON;
         opts.width = cases[i].width;
         opts.margin_left = 2;
+        opts.osc8 = 0;
         for (j = 0; j < sizeof(fragments) / sizeof(fragments[0]); j++) {
             fails += expect(incremental_capture(&opts, cases[i].markdown, fragments[j], &cap) == MDF_OK &&
                             !cap.failed, "attached emphasis renders with a left margin");
@@ -1600,6 +1608,44 @@ static int test_attached_emphasis_left_margin(void)
             fails += expect_trace_matches_writes(&cap, "attached emphasis margin traces match sink writes");
             capture_free(&cap);
         }
+    }
+    return fails;
+}
+
+static int test_nbsp_list_margins(void)
+{
+    static const char markdown[] = "- xx?\302\240" "AB\n";
+    static const char *const narrow[] = {
+        "  ", "-", "\n", "  ", "  ", "x", "x", "?", "\n", "  ", "  ", "\302\240", "A", "B", "\n"
+    };
+    static const char *const fitting[] = {"  ", "-", " ", "xx?\302\240" "AB", "\n"};
+    static const size_t fragments[] = {1, 7, 4096};
+    mdf_options opts;
+    capture cap;
+    size_t i;
+    int fails;
+
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.margin_left = 2;
+    opts.margin_right = 2;
+    fails = 0;
+    for (i = 0; i < sizeof(fragments) / sizeof(fragments[0]); i++) {
+        opts.width = 9;
+        fails += expect(incremental_capture(&opts, markdown, fragments[i], &cap) == MDF_OK &&
+                        !cap.failed, "oversized NBSP list word renders");
+        fails += expect_write_sequence(&cap, narrow, sizeof(narrow) / sizeof(narrow[0]),
+                                        "oversized NBSP list word splits at available columns");
+        fails += expect_trace_matches_writes(&cap, "oversized NBSP traces match sink writes");
+        capture_free(&cap);
+
+        opts.width = 12;
+        fails += expect(incremental_capture(&opts, markdown, fragments[i], &cap) == MDF_OK &&
+                        !cap.failed, "fitting NBSP list word renders");
+        fails += expect_write_sequence(&cap, fitting, sizeof(fitting) / sizeof(fitting[0]),
+                                        "fitting NBSP list word emits together");
+        fails += expect_trace_matches_writes(&cap, "fitting NBSP traces match sink writes");
+        capture_free(&cap);
     }
     return fails;
 }
@@ -7771,6 +7817,7 @@ int main(int argc, char **argv)
         fails += test_punctuation_and_attached_wrapping();
         fails += test_punctuation_before_styled_url();
         fails += test_attached_emphasis_left_margin();
+        fails += test_nbsp_list_margins();
         fails += test_table_stream_decisions();
         fails += test_plain_intraword_underscore_contract();
         fails += test_literal_nbsp_stream_contract();
@@ -7802,6 +7849,7 @@ int main(int argc, char **argv)
     fails += test_punctuation_and_attached_wrapping();
     fails += test_punctuation_before_styled_url();
     fails += test_attached_emphasis_left_margin();
+    fails += test_nbsp_list_margins();
     fails += test_table_stream_decisions();
     fails += test_plain_intraword_underscore_contract();
     fails += test_literal_nbsp_stream_contract();
