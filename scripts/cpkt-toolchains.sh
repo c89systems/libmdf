@@ -395,6 +395,7 @@ Commands:
 
 Linux policy: every compiler, linker, binutil, and libc comes from the pinned
 Bootlin collection. Host GCC, Clang, and binutils are never candidates.
+`ensure all` provisions and reports the six Linux collections only.
 Darwin policy: discover a local osxcross collection; do not download Apple SDKs.
 An unusable explicit OSXCROSS_SDKROOT makes Darwin discovery fail.
 `ensure arm64-apple-darwin` also provisions a pinned static host MIG compiler
@@ -416,7 +417,7 @@ case "${1:-}" in
     [[ "$2" == all ]] || require_target "$2"
     if [[ "$2" == all ]]; then
       while IFS= read -r target; do
-        if is_linux_target "$target"; then ensure_target "$target"; else report_target "$target"; fi
+        if is_linux_target "$target"; then ensure_target "$target"; fi
       done < <(target_ids)
     else
       ensure_target "$2"
