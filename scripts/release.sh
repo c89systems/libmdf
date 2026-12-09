@@ -12,11 +12,11 @@ case "$mode" in
 esac
 make --no-print-directory -C "$root" format-check
 make --no-print-directory -C "$root" test-hardening
+make --no-print-directory -C "$root" package
 if [[ $mode == final ]]; then
   make --no-print-directory -C "$root" test-release
   make --no-print-directory -C "$root" package-source
 fi
-make --no-print-directory -C "$root" package
 make --no-print-directory -C "$root" release-lua-artifacts
 if [[ $mode == final ]]; then
   make --no-print-directory -C "$root" package-checksums

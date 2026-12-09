@@ -37,7 +37,7 @@ The final gate runs full `make clean` once, then runs the required checks and bu
 every target through its normal Release preset. The glibc x86_64 producer lives at
 `build/x86_64-linux-gnu-release`, alongside the other target directories; SDK and CLI
 archives share those producers. `make test-release` runs the native Release tests
-there before final packaging. Source archive verification adds no second build.
+there before final artifact verification. Source archive verification adds no second build.
 A failed phase stops the run;
 there is no retagging, automatic repair or publication inside the gate.
 Prepare required release tools and archives in the declared global cache so they
@@ -94,8 +94,11 @@ artifacts.
 
 Darwin cross builds select the newest complete prepared `arm64-apple-darwin25.x`
 collection and its SDK. Override `OSXCROSS_ROOT` or `CPKT_OSXCROSS_HOST` to select a
-prepared collection. Set `OSXCROSS_SDKROOT` to an absolute path to select a
-specific prepared macOS SDK. Links use the real osxcross linker through `--ld-path`.
+prepared collection. Set `OSXCROSS_SDKROOT` to an absolute, versioned path to select a
+specific prepared macOS SDK. An unusable explicit override fails discovery.
+When Darwin is selected, `make package` checks discovery and compiles, links and
+inspects an ARM64 Mach-O smoke executable before building or staging binary
+artifacts. Links use the real osxcross linker through `--ld-path`.
 Target inspection uses explicit selected tools, the selected CMake cache, matching
 compiler siblings or the pinned resolver. There is no host-binutils fallback.
 Darwin artifacts are inspected as Mach-O bytes and keep their ABI-correct `@rpath`

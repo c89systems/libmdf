@@ -16,6 +16,17 @@ for target in "${release_targets[@]}"; do
 done
 "$root/scripts/require_build_path.sh" --artifact "$workspace/binary-CHECKSUMS" "${archives[@]}"
 for target in "${release_targets[@]}"; do
+  [[ $target == arm64-apple-darwin ]] || continue
+  resolver="$root/scripts/cpkt-toolchains.sh"
+  report=$("$root/scripts/with_target_env.sh" "$target" "$resolver" discover "$target")
+  if ! grep -Fxq status=ready <<<"$report"; then
+    printf '%s\n' "$report" >&2
+    exit 1
+  fi
+  mkdir -p -- "$workspace"
+  "$root/scripts/with_target_env.sh" "$target" "$resolver" smoke "$target" "$workspace"
+done
+for target in "${release_targets[@]}"; do
   preset="$target-release"
   "$root/scripts/build.sh" "$preset" --target package-sdk package-cli
   for product in libmdf cmdf; do test -f "$dist/$product-$version-$target.tar.gz"; done
