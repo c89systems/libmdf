@@ -1592,6 +1592,14 @@ static int test_attached_emphasis_left_margin(void)
          {"  ", "https://x\033[3m\033[34my\033[0m/z?e=1&x", "\n"}},
         {"https://x**_y_**/z\n", 13, 3,
          {"  ", "https://x\033[1m\033[3m\033[1;35my\033[0m/z", "\n"}},
+        {"https://x*y*//example.com/(界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界) ok\n", 59, 5,
+         {"  ", "https://x\033[3m\033[34my\033[0m//example.com/(界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界)",
+          " ", "ok", "\n"}},
+        {"https://x*y*/z(`code`) tail\n", 80, 7,
+         {"  ", "https://x\033[3m\033[34my\033[0m/z", "(\033[35mcode",
+          "\033[0m)", " ", "tail", "\n"}},
+        {"https://x*y*/z(", 80, 3,
+         {"  ", "https://x\033[3m\033[34my\033[0m/z(", "\n"}},
     };
     static const size_t fragments[] = {1, 7, 4096};
     size_t i;
@@ -1932,7 +1940,9 @@ static int test_table_filter_after_fence(void)
         {"````markdown\n```text\n| Code |\n| --- |\n| Raw |\n```\n````\n" TABLE_AFTER_FENCE,
          "```text\n| Code |\n| --- |\n| Raw |\n```\n"},
         {"```text\n```not-a-close\n| Code |\n| --- |\n| Raw |\n```\n" TABLE_AFTER_FENCE,
-         "```not-a-close\n| Code |\n| --- |\n| Raw |\n"}
+         "```not-a-close\n| Code |\n| --- |\n| Raw |\n"},
+        {"100. item\n     ```text\n     | Code |\n     ```\n" TABLE_AFTER_FENCE,
+         "| Code |\n"}
     };
 #undef TABLE_AFTER_FENCE
     mdf_options opts;
@@ -1977,6 +1987,58 @@ static int test_table_filter_after_fence(void)
             fails += expect_contains(cap.out, table, "table detection resumes outside the code block");
             fails += expect_trace_matches_writes(&cap, "fence boundary traces match their sink writes");
             capture_free(&cap);
+        }
+    }
+    return fails;
+}
+
+static int test_long_fence_close(void)
+{
+    enum { padding = 260 };
+    static const char open[] = "```text\n| Code |\n";
+    static const char ticks[] = "```";
+    static const char table[] = "| Head |\n| --- |\n| Row |\n";
+    static const char rendered_table[] = "+------+\n| Head |\n+------+\n| Row  |\n+------+\n";
+    static const mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
+    char markdown[400];
+    char literal[300];
+    mdf_options opts;
+    capture whole;
+    capture fed;
+    size_t i;
+    int invalid;
+    int fails;
+
+    fails = 0;
+    for (i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_OFF;
+        opts.width = 400;
+        opts.table_buffer_mode = modes[i];
+        opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
+        for (invalid = 0; invalid <= 1; invalid++) {
+            strcpy(literal, ticks);
+            memset(literal + sizeof(ticks) - 1, ' ', padding);
+            strcpy(literal + sizeof(ticks) - 1 + padding, invalid ? "\tX\n" : "\n");
+            strcpy(markdown, open);
+            strcat(markdown, literal);
+            if (invalid) strcat(markdown, "```\n");
+            strcat(markdown, table);
+            fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, markdown, 4096, &whole) == MDF_OK &&
+                            !whole.failed, "long fence line renders from a whole source");
+            fails += expect(incremental_capture(&opts, markdown, 1, &fed) == MDF_OK &&
+                            !fed.failed, "long fence line renders bytewise");
+            fails += expect_contains(whole.out, rendered_table, "table resumes after a long fence candidate");
+            if (invalid) {
+                fails += expect_contains(whole.out, literal, "late disqualification preserves the long literal line");
+            } else {
+                fails += expect_not_contains(whole.out, "```", "long closing fence stays out of the code output");
+            }
+            fails += expect_trace_matches_writes(&whole, "whole long fence traces match sink writes");
+            fails += expect_trace_matches_writes(&fed, "bytewise long fence traces match sink writes");
+            fails += expect_capture_writes_equal(&fed, &whole, "long fence source splits preserve emit decisions");
+            capture_free(&fed);
+            capture_free(&whole);
         }
     }
     return fails;
@@ -8093,6 +8155,7 @@ int main(int argc, char **argv)
         fails += test_table_stream_decisions();
         fails += test_fenced_diagrams();
         fails += test_table_filter_after_fence();
+        fails += test_long_fence_close();
         fails += test_plain_intraword_underscore_contract();
         fails += test_literal_nbsp_stream_contract();
         fails += test_escaped_markdown_contract();
@@ -8129,6 +8192,7 @@ int main(int argc, char **argv)
     fails += test_table_stream_decisions();
     fails += test_fenced_diagrams();
     fails += test_table_filter_after_fence();
+    fails += test_long_fence_close();
     fails += test_plain_intraword_underscore_contract();
     fails += test_literal_nbsp_stream_contract();
     fails += test_escaped_markdown_contract();

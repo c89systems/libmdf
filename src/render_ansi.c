@@ -5107,12 +5107,12 @@ int ansi_inline_flush_literal(mdf_impl *impl, mdf_sink *sink)
         impl->inline_mode = 0;
         impl->inline_entity_len = 0;
     }
-    if (impl->inline_emph_pending) {
-        if (ansi_inline_emit_pending_emphasis(impl, sink, impl->inline_emph_after_word ? 0 : impl->ansi_word_cols) != 0) return -1;
-    }
     if (impl->inline_outer_paren_candidate) {
         if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;
         impl->inline_outer_paren_candidate = 0;
+    }
+    if (impl->inline_emph_pending) {
+        if (ansi_inline_emit_pending_emphasis(impl, sink, impl->inline_emph_after_word ? 0 : impl->ansi_word_cols) != 0) return -1;
     }
     if (impl->inline_mode == 0) {
         return 0;
@@ -9407,6 +9407,9 @@ reprocess_inline_char:
                 goto reprocess_inline_char;
             }
             if (impl->inline_outer_paren_candidate) {
+                if (impl->inline_emph_url_suffix_start != 0 &&
+                    (c == '[' || c == '`' || c == '*' || c == '_') &&
+                    ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
                 if (c == '[') {
                     impl->inline_outer_paren_candidate = 0;
                     ansi_begin_inline_link_text(impl, 1);
@@ -9430,10 +9433,10 @@ reprocess_inline_char:
             }
             if (impl->inline_emph_pending) {
                 if (impl->inline_emph_after_word && c != ' ' && c != '\t' && c != '\n' &&
-                    c != '\r' && c != '[' && c != '`' && c != '*' && c != '<' && c != '(' &&
+                    c != '\r' && c != '[' && c != '`' && c != '*' && c != '<' &&
                     (c != '_' || ascii_is_alnum_char(impl->ansi_prev_char) || impl->ansi_literal_underscore_run) &&
                     ansi_begin_attached_url_suffix(impl)) {
-                    if (c != '\\' && c != '&') {
+                    if (c != '\\' && c != '&' && c != '(') {
                         if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
                         impl->ansi_literal_underscore_run = c == '_';
                         continue;
