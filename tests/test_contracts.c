@@ -1818,6 +1818,170 @@ static int test_table_stream_decisions(void)
     return fails;
 }
 
+static int test_fenced_diagrams(void)
+{
+    static const char *const flow[] = {
+        "  +-------+   +------+   +------+   +------+   +------+   +-------+\n",
+        "  |  E0   |-->|  T   |-->|  R   |-->|  C   |-->|  A   |-->|  E1   |\n",
+        "  | Frame |   | Tech |   | Resp |   | Cons |   | Flow |   | Decide|\n",
+        "  +-------+   +------+   +------+   +------+   +------+   +-------+\n",
+        "      ^           ^          ^          ^          ^          |\n",
+        "      |           |          |          |          |          |\n",
+        "      +-----------+----------+----------+----------+----------+\n",
+        "                   Reopen when evidence warrants it\n",
+        NULL
+    };
+    static const char *const socio_technical[] = {
+        "  + SOCIO-TECHNICAL SYSTEM ------------------------------------------+\n",
+        "  |                                                                  |\n",
+        "  |    +------------------+       +--------------------------+       |\n",
+        "  |    | Business intent  |<----->| Authority and resources  |       |\n",
+        "  |    +------------------+       +--------------------------+       |\n",
+        "  |             |                              |                     |\n",
+        "  |             v                              v                     |\n",
+        "  |    +------------------+       +--------------------------+       |\n",
+        "  |    | Technical system |<----->| Organization / suppliers |       |\n",
+        "  |    +------------------+       +--------------------------+       |\n",
+        "  |             |                              |                     |\n",
+        "  |             +--------------+---------------+                     |\n",
+        "  |                            v                                     |\n",
+        "  |               +--------------------------+                       |\n",
+        "  |               | Delivery and operation   |                       |\n",
+        "  |               +--------------------------+                       |\n",
+        "  |                            |                                     |\n",
+        "  |                            v                                     |\n",
+        "  |                 Observed business outcome                        |\n",
+        "  |                                                                  |\n",
+        "  |    History, economics, obligations and external dependencies     |\n",
+        "  |                                                                  |\n",
+        "  +------------------------------------------------------------------+\n",
+        NULL
+    };
+    static const char opening[] = "```text\n";
+    static const struct {
+        const char *const *lines;
+        const char *html_content;
+    } cases[] = {
+        {flow, "|--&gt;|  T   |"},
+        {socio_technical, "Business intent  |&lt;-----&gt;| Authority and resources"}
+    };
+    static const mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
+    char markdown[2048];
+    mdf_options opts;
+    capture whole;
+    capture fed;
+    size_t i;
+    size_t j;
+    size_t line;
+    size_t body_len;
+    int fails;
+
+    fails = 0;
+    for (i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_OFF;
+        opts.width = 80;
+        opts.table_buffer_mode = modes[i];
+        opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+        for (j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+            strcpy(markdown, opening);
+            for (line = 0; cases[j].lines[line] != NULL; line++) {
+                strcat(markdown, cases[j].lines[line]);
+            }
+            body_len = strlen(markdown) - (sizeof(opening) - 1);
+            strcat(markdown, "```\n");
+            fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, markdown, 4096, &whole) == MDF_OK &&
+                            !whole.failed, "whole fenced diagram renders");
+            fails += expect(incremental_capture(&opts, markdown, 1, &fed) == MDF_OK &&
+                            !fed.failed, "bytewise fenced diagram renders");
+            fails += expect(whole.out != NULL && whole.out_len == body_len &&
+                            memcmp(whole.out, markdown + sizeof(opening) - 1, body_len) == 0,
+                            "ANSI preserves every byte of the fenced diagram");
+            fails += expect_trace_matches_writes(&whole, "whole diagram traces match writes");
+            fails += expect_trace_matches_writes(&fed, "bytewise diagram traces match writes");
+            fails += expect_capture_writes_equal(&fed, &whole, "feed boundaries preserve fenced diagram writes");
+            capture_free(&fed);
+            capture_free(&whole);
+
+            fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, markdown, 1, &fed) == MDF_OK &&
+                            !fed.failed, "HTML fenced diagram renders");
+            fails += expect(fed.out != NULL && strstr(fed.out, "<table") == NULL,
+                            "HTML fenced diagrams render without a table element");
+            fails += expect_contains(fed.out, cases[j].html_content, "HTML preserves diagram pipes and escapes arrows");
+            capture_free(&fed);
+        }
+    }
+    return fails;
+}
+
+static int test_table_filter_after_fence(void)
+{
+#define TABLE_AFTER_FENCE "| Head |\n| --- |\n| Row |\n"
+    static const mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
+    static const char code[] = "| Code |\n| --- |\n| Raw |\n";
+    static const char after[] = "```\n" TABLE_AFTER_FENCE;
+    static const char table[] = "+------+\n| Head |\n+------+\n| Row  |\n+------+\n";
+    static const struct {
+        const char *markdown;
+        const char *literal;
+    } cases[] = {
+        {"  ```text\n  | Code |\n  | --- |\n  | Raw |\n  ```\n" TABLE_AFTER_FENCE,
+         "  | Code |\n  | --- |\n  | Raw |\n"},
+        {"> ```text\n> | Code |\n> | --- |\n> | Raw |\n> ```\n" TABLE_AFTER_FENCE,
+         "> | --- |\n> | Raw |\n"},
+        {"````markdown\n```text\n| Code |\n| --- |\n| Raw |\n```\n````\n" TABLE_AFTER_FENCE,
+         "```text\n| Code |\n| --- |\n| Raw |\n```\n"},
+        {"```text\n```not-a-close\n| Code |\n| --- |\n| Raw |\n```\n" TABLE_AFTER_FENCE,
+         "```not-a-close\n| Code |\n| --- |\n| Raw |\n"}
+    };
+#undef TABLE_AFTER_FENCE
+    mdf_options opts;
+    mdf_sink sink;
+    capture cap;
+    mdf *inst;
+    size_t i;
+    size_t j;
+    int fails;
+
+    fails = 0;
+    for (i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        memset(&cap, 0, sizeof(cap));
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_OFF;
+        opts.width = 80;
+        opts.table_buffer_mode = modes[i];
+        opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
+        opts.write_trace.userdata = &cap;
+        opts.write_trace.emit = capture_trace;
+        sink.userdata = &cap;
+        sink.write = capture_write;
+        inst = NULL;
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK)
+            return fails + expect(0, "fenced table test renderer creates");
+        fails += feed_bytewise(inst, &sink, &cap, "```\n| Code |\n");
+        fails += expect_output_equals(&cap, "| Code |\n", "completed code line emits before the next feed");
+        fails += feed_bytewise(inst, &sink, &cap, "| --- |\n| Raw |\n");
+        fails += expect_output_equals(&cap, code, "fenced Markdown table syntax stays preformatted");
+        fails += expect_trace_matches_writes(&cap, "preformatted lines match their sink trace");
+        fails += expect(mdf_feed(inst, after, sizeof(after) - 1, &sink) == MDF_OK &&
+                        mdf_finish_document(inst, &sink) == MDF_OK, "closing fence and following table render");
+        fails += expect_contains(cap.out, table, "table detection resumes after the fence in the same feed");
+        fails += expect_trace_matches_writes(&cap, "table after the fence matches its sink trace");
+        inst->destroy(inst);
+        capture_free(&cap);
+
+        for (j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+            fails += expect(incremental_capture(&opts, cases[j].markdown, 1, &cap) == MDF_OK &&
+                            !cap.failed, "code and table render across fragmented fence boundaries");
+            fails += expect_contains(cap.out, cases[j].literal, "only a matching closing fence ends code");
+            fails += expect_contains(cap.out, table, "table detection resumes outside the code block");
+            fails += expect_trace_matches_writes(&cap, "fence boundary traces match their sink writes");
+            capture_free(&cap);
+        }
+    }
+    return fails;
+}
+
 static int test_margin_contract(void)
 {
     static const char markdown[] =
@@ -2539,8 +2703,8 @@ static int test_chart_trace_contract(void)
 {
     static const char markdown[] =
         "```mdf-bar-chart,sort\n"
-        "Build,40\n"
-        "Test,25\n"
+        "| Build |,40\n"
+        "| Test |,25\n"
         "Ship,10\n"
         "```\n"
         "\n"
@@ -2576,6 +2740,7 @@ static int test_chart_trace_contract(void)
     visible = strip_ansi(cap.out);
     fails += expect(visible != NULL, "ansi chart visible output strips styles");
     fails += expect_contains(visible, "53.3%", "horizontal chart percentage is present");
+    fails += expect_contains(visible, "| Build |", "pipe-prefixed chart CSV stays inside the chart fence");
     fails += expect_contains(visible, "│", "vertical chart axis is present");
     fails += expect_contains(visible, "Build 40", "tile chart raw-value legend is present");
     free(visible);
@@ -7926,6 +8091,8 @@ int main(int argc, char **argv)
         fails += test_quoted_list_attached_emphasis();
         fails += test_nbsp_list_margins();
         fails += test_table_stream_decisions();
+        fails += test_fenced_diagrams();
+        fails += test_table_filter_after_fence();
         fails += test_plain_intraword_underscore_contract();
         fails += test_literal_nbsp_stream_contract();
         fails += test_escaped_markdown_contract();
@@ -7960,6 +8127,8 @@ int main(int argc, char **argv)
     fails += test_quoted_list_attached_emphasis();
     fails += test_nbsp_list_margins();
     fails += test_table_stream_decisions();
+    fails += test_fenced_diagrams();
+    fails += test_table_filter_after_fence();
     fails += test_plain_intraword_underscore_contract();
     fails += test_literal_nbsp_stream_contract();
     fails += test_escaped_markdown_contract();

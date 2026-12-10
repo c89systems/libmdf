@@ -4065,14 +4065,14 @@ static size_t chart_skip_container_prefixes(const char *line, size_t len)
     return table_skip_quote_prefixes(line, len);
 }
 
-static int chart_fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *out_start)
+static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *out_start)
 {
     size_t i;
     size_t spaces;
-    int quoted;
+    int quotes;
 
     i = 0;
-    quoted = 0;
+    quotes = 0;
     for (;;) {
         spaces = 0;
         while (i < ps->prefix_len && ps->prefix[i] == ' ') {
@@ -4080,10 +4080,10 @@ static int chart_fence_content_start(mdf_parser_impl *impl, parse_state *ps, siz
             i++;
         }
         if (i < ps->prefix_len && ps->prefix[i] == '>') {
-            if (spaces >= 4) {
+            if (spaces >= 4 || (impl->in_code_block && quotes == impl->fence_quote_depth)) {
                 return -1;
             }
-            quoted = 1;
+            quotes++;
             i++;
             if (i < ps->prefix_len && ps->prefix[i] == ' ') {
                 i++;
@@ -4092,8 +4092,11 @@ static int chart_fence_content_start(mdf_parser_impl *impl, parse_state *ps, siz
         }
         break;
     }
-    if (quoted) {
+    if (quotes > 0) {
         if (spaces >= 4) {
+            return -1;
+        }
+        if (impl->in_code_block && i < ps->prefix_len && quotes != impl->fence_quote_depth) {
             return -1;
         }
     } else if (impl->list_visual_continuation_indent > 0 &&
@@ -4108,19 +4111,19 @@ static int chart_fence_content_start(mdf_parser_impl *impl, parse_state *ps, siz
     return i < ps->prefix_len ? 1 : 0;
 }
 
-static int chart_prefix_is_closing_fence_line(mdf_parser_impl *impl, parse_state *ps)
+static int prefix_is_closing_fence_line(mdf_parser_impl *impl, parse_state *ps)
 {
     size_t start;
     size_t i;
 
-    if (chart_fence_content_start(impl, ps, &start) <= 0) {
+    if (fence_content_start(impl, ps, &start) <= 0) {
         return 0;
     }
     i = start;
     while (i < ps->prefix_len && ps->prefix[i] == '`') {
         i++;
     }
-    if (i - start < 3) {
+    if (i - start < impl->fence_ticks) {
         return 0;
     }
     for (; i < ps->prefix_len; i++) {
@@ -4131,12 +4134,12 @@ static int chart_prefix_is_closing_fence_line(mdf_parser_impl *impl, parse_state
     return 1;
 }
 
-static int chart_prefix_is_partial_fence(mdf_parser_impl *impl, parse_state *ps)
+static int prefix_is_partial_fence(mdf_parser_impl *impl, parse_state *ps)
 {
     size_t start;
     size_t content_len;
 
-    switch (chart_fence_content_start(impl, ps, &start)) {
+    switch (fence_content_start(impl, ps, &start)) {
     case 0:
         return 1;
     case 1:
@@ -4145,7 +4148,9 @@ static int chart_prefix_is_partial_fence(mdf_parser_impl *impl, parse_state *ps)
         return 0;
     }
     content_len = ps->prefix_len - start;
-    return ps->prefix[start] == '`' && content_len < 3;
+    if (content_len >= impl->fence_ticks) return 0;
+    while (start < ps->prefix_len && ps->prefix[start] == '`') start++;
+    return start == ps->prefix_len;
 }
 
 static int chart_fence_start_matches(mdf_parser_impl *impl, parse_state *ps)
@@ -4504,7 +4509,8 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
             }
             continue;
         }
-        if (tf->line_start) {
+        /* The block parser owns fenced content, including its closing line. */
+        if (tf->line_start && !impl->in_code_block && !impl->in_chart_block) {
             if (ch != '\n') {
                 if (table_filter_append_line(tf, &ch, 1) != 0) return MDF_ERROR_NOMEM;
                 if (table_should_start_candidate(impl, tf->line, tf->line_len)) {
@@ -4526,13 +4532,10 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
                 if (st != MDF_OK) return st;
                 table_filter_reset_line(tf);
             }
-            tf->line_start = 0;
         }
         st = feed_parse_bytes(ps, impl, renderer, sink, &ch, 1);
         if (st != MDF_OK) return st;
-        if (ch == '\n') {
-            tf->line_start = 1;
-        }
+        tf->line_start = ch == '\n';
     }
     return MDF_OK;
 }
@@ -5038,6 +5041,23 @@ static mdf_status emit_quote_suffixes(parse_state *ps, mdf_parser_impl *impl, md
     return MDF_OK;
 }
 
+static mdf_status close_fence_quotes(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
+{
+    mdf_status st;
+
+    while (impl->fence_quote_depth > 0) {
+        st = render_emit(renderer, sink, MDF_TOKEN_BLOCKQUOTE_END, NULL, 0, 0);
+        if (st != MDF_OK) {
+            return st;
+        }
+        impl->fence_quote_depth--;
+    }
+    impl->prev_quote_depth = 0;
+    ps->quote_depth = 0;
+    ps->pending_quote_depth = 0;
+    return MDF_OK;
+}
+
 static mdf_status emit_chart_block(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int kind)
 {
     mdf_status st;
@@ -5047,24 +5067,8 @@ static mdf_status emit_chart_block(parse_state *ps, mdf_parser_impl *impl, mdf_r
     if (impl->chart_buf != NULL) {
         impl->chart_buf[0] = '\0';
     }
-    if (st != MDF_OK) {
-        return st;
-    }
-    while (impl->chart_quote_depth > 0) {
-        st = render_emit(renderer, sink, MDF_TOKEN_BLOCKQUOTE_END, NULL, 0, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        impl->chart_quote_depth--;
-    }
-    if (impl->chart_quote_depth == 0) {
-        impl->prev_quote_depth = 0;
-        if (ps != NULL) {
-            ps->quote_depth = 0;
-            ps->pending_quote_depth = 0;
-        }
-    }
-    return MDF_OK;
+    if (st != MDF_OK) return st;
+    return close_fence_quotes(ps, impl, renderer, sink);
 }
 
 static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
@@ -5076,11 +5080,10 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         int kind;
 
         kind = chart_info_kind(impl->fence_info, impl->fence_info_len);
-        impl->pending_fence = 0;
+        impl->fence_quote_depth = ps->quote_depth;
         impl->fence_info_len = 0;
         impl->fence_info[0] = '\0';
         if (kind != 0) {
-            impl->chart_quote_depth = ps->quote_depth;
             st = emit_chart_block(ps, impl, renderer, sink, kind);
         } else {
             impl->in_code_block = 1;
@@ -5089,7 +5092,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         goto reset_line;
     }
     if (impl->in_chart_block) {
-        if (chart_prefix_is_closing_fence_line(impl, ps)) {
+        if (prefix_is_closing_fence_line(impl, ps)) {
             int kind;
 
             kind = impl->chart_kind;
@@ -5118,6 +5121,18 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
             return MDF_ERROR_NOMEM;
         }
         st = MDF_OK;
+        goto reset_line;
+    }
+    if (impl->in_code_block && !ps->decided && ps->prefix_len > 0) {
+        if (prefix_is_closing_fence_line(impl, ps)) {
+            impl->in_code_block = 0;
+            ps->mode = 6;
+            st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
+            if (st == MDF_OK) st = close_fence_quotes(ps, impl, renderer, sink);
+        } else {
+            st = render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, ps->prefix, ps->prefix_len, 0);
+            if (st == MDF_OK) st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
+        }
         goto reset_line;
     }
     if (!ps->decided && prefix_is_bare_quote(ps)) {
@@ -5275,14 +5290,6 @@ reset_line:
     return st;
 }
 
-static int prefix_matches(parse_state *ps, const char *s)
-{
-    size_t n;
-
-    n = strlen(s);
-    return ps->prefix_len == n && memcmp(ps->prefix, s, n) == 0;
-}
-
 static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, char c);
 
 static int parse_ordered_marker(parse_state *ps, size_t start, size_t *after_marker, unsigned long *number, char *delimiter)
@@ -5416,7 +5423,13 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
     }
     if (ps->prefix_len >= sizeof(ps->prefix)) {
         ps->decided = 1;
-        st = flush_prefix(ps, renderer, sink);
+        if (impl->in_code_block) {
+            ps->mode = 3;
+            st = render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, ps->prefix, ps->prefix_len, 0);
+            ps->prefix_len = 0;
+        } else {
+            st = flush_prefix(ps, renderer, sink);
+        }
         if (st != MDF_OK) {
             return st;
         }
@@ -5427,10 +5440,10 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         size_t content_start;
         size_t content_len;
 
-        if (chart_prefix_is_closing_fence_line(impl, ps)) {
+        if (prefix_is_closing_fence_line(impl, ps)) {
             return MDF_OK;
         }
-        if (chart_prefix_is_partial_fence(impl, ps)) {
+        if (prefix_is_partial_fence(impl, ps)) {
             return MDF_OK;
         }
         ps->decided = 1;
@@ -5444,14 +5457,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         return MDF_OK;
     }
     if (impl->in_code_block) {
-        if (prefix_matches(ps, "```")) {
-            impl->in_code_block = 0;
-            ps->prefix_len = 0;
-            ps->decided = 1;
-            ps->mode = 6;
-            return render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
-        }
-        if (ps->prefix[0] == '`' && ps->prefix_len < 3) {
+        if (prefix_is_closing_fence_line(impl, ps) || prefix_is_partial_fence(impl, ps)) {
             return MDF_OK;
         }
         ps->decided = 1;
@@ -5760,7 +5766,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         ps->prefix_len = 0;
         ps->decided = 1;
         ps->mode = 7;
-        impl->pending_fence = 1;
+        impl->fence_ticks = 3;
         impl->fence_info_len = 0;
         impl->fence_info[0] = '\0';
         return MDF_OK;
@@ -5993,7 +5999,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         ps->prefix_len = 0;
         ps->decided = 1;
         ps->mode = 7;
-        impl->pending_fence = 1;
+        impl->fence_ticks = 3;
         impl->fence_info_len = 0;
         impl->fence_info[0] = '\0';
         return MDF_OK;
@@ -6074,13 +6080,12 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
             int kind;
 
             kind = chart_info_kind(impl->fence_info, impl->fence_info_len);
-            impl->pending_fence = 0;
+            impl->fence_quote_depth = ps->quote_depth;
             impl->fence_info_len = 0;
             impl->fence_info[0] = '\0';
             if (kind != 0) {
                 impl->in_chart_block = 1;
                 impl->chart_kind = kind;
-                impl->chart_quote_depth = ps->quote_depth;
                 impl->chart_len = 0;
                 if (impl->chart_buf != NULL) {
                     impl->chart_buf[0] = '\0';
@@ -6092,7 +6097,9 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
             parse_reset_line(ps, impl);
             return render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
         }
-        if (impl->fence_info_len + 1 < sizeof(impl->fence_info)) {
+        if (impl->fence_info_len == 0 && c == '`') {
+            impl->fence_ticks++;
+        } else if (impl->fence_info_len + 1 < sizeof(impl->fence_info)) {
             impl->fence_info[impl->fence_info_len++] = c;
             impl->fence_info[impl->fence_info_len] = '\0';
         }

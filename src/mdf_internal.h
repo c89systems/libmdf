@@ -336,11 +336,11 @@ typedef struct mdf_parser_impl {
     char marker[8];
     size_t marker_len;
     int in_chart_block;
-    int pending_fence;
+    size_t fence_ticks;
     char fence_info[64];
     size_t fence_info_len;
     int chart_kind;
-    int chart_quote_depth;
+    int fence_quote_depth;
     char *chart_buf;
     size_t chart_len;
     size_t chart_cap;
