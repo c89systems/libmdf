@@ -1584,6 +1584,12 @@ static int test_attached_emphasis_left_margin(void)
           "\n", "  ", "next", "\n"}},
         {"example.com*/docs* next\n", 11, 7,
          {"  ", "example.com\033[3m\033[34m/docs", "\033[0m", "\n", "  ", "next", "\n"}},
+        {"https://x*y*/z ok\n", 13, 5,
+         {"  ", "https://x\033[3m\033[34my\033[0m/z", " ", "ok", "\n"}},
+        {"https://x*y*/z_1?a&amp;b ok\n", 13, 5,
+         {"  ", "https://x\033[3m\033[34my\033[0m/z_1?a&b", " ", "ok", "\n"}},
+        {"https://x*y*/z?e=1&x", 13, 3,
+         {"  ", "https://x\033[3m\033[34my\033[0m/z?e=1&x", "\n"}},
     };
     static const size_t fragments[] = {1, 7, 4096};
     size_t i;
@@ -1608,6 +1614,58 @@ static int test_attached_emphasis_left_margin(void)
             fails += expect_trace_matches_writes(&cap, "attached emphasis margin traces match sink writes");
             capture_free(&cap);
         }
+    }
+    return fails;
+}
+
+static int test_quoted_list_attached_emphasis(void)
+{
+    static const char markdown[] = "> - a*bcdef*\n";
+    static const char *const narrow[] = {
+        "  ", ">", " ", "-", "\n", "  ", ">   ", "a", "\n", "  ", ">   ", "bcdef", "\n"
+    };
+    static const char *const right_only[] = {
+        ">", " ", "-", "\n", ">   ", "a", "\n", ">   ", "bcdef", "\n"
+    };
+    static const char *const fitting[] = {
+        "  ", ">", " ", "-", " ", "x", "\n", "  ", ">   ", "abcdef", "\n"
+    };
+    static const size_t fragments[] = {1, 7, 4096};
+    mdf_options opts;
+    capture cap;
+    size_t i;
+    int fails;
+
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.margin_right = 1;
+    fails = 0;
+    for (i = 0; i < sizeof(fragments) / sizeof(fragments[0]); i++) {
+        opts.margin_left = 0;
+        opts.width = 10;
+        fails += expect(incremental_capture(&opts, markdown, fragments[i], &cap) == MDF_OK &&
+                        !cap.failed, "quoted list emphasis wraps with only a right margin");
+        fails += expect_write_sequence(&cap, right_only, sizeof(right_only) / sizeof(right_only[0]),
+                                        "quoted list continuation preserves the right margin by itself");
+        fails += expect_trace_matches_writes(&cap, "right-margin-only quoted list traces match sink writes");
+        capture_free(&cap);
+
+        opts.margin_left = 2;
+        opts.width = 12;
+        fails += expect(incremental_capture(&opts, markdown, fragments[i], &cap) == MDF_OK &&
+                        !cap.failed, "quoted list emphasis wraps at the right margin");
+        fails += expect_write_sequence(&cap, narrow, sizeof(narrow) / sizeof(narrow[0]),
+                                        "attached word accounts for the quoted list continuation indent");
+        fails += expect_trace_matches_writes(&cap, "wrapped quoted list traces match sink writes");
+        capture_free(&cap);
+
+        opts.width = 13;
+        fails += expect(incremental_capture(&opts, "> - x a*bcdef*\n", fragments[i], &cap) == MDF_OK &&
+                        !cap.failed, "quoted list emphasis fits on its continuation line");
+        fails += expect_write_sequence(&cap, fitting, sizeof(fitting) / sizeof(fitting[0]),
+                                        "fitting attached word stays together in a quoted list");
+        fails += expect_trace_matches_writes(&cap, "fitting quoted list traces match sink writes");
+        capture_free(&cap);
     }
     return fails;
 }
@@ -7817,6 +7875,7 @@ int main(int argc, char **argv)
         fails += test_punctuation_and_attached_wrapping();
         fails += test_punctuation_before_styled_url();
         fails += test_attached_emphasis_left_margin();
+        fails += test_quoted_list_attached_emphasis();
         fails += test_nbsp_list_margins();
         fails += test_table_stream_decisions();
         fails += test_plain_intraword_underscore_contract();
@@ -7849,6 +7908,7 @@ int main(int argc, char **argv)
     fails += test_punctuation_and_attached_wrapping();
     fails += test_punctuation_before_styled_url();
     fails += test_attached_emphasis_left_margin();
+    fails += test_quoted_list_attached_emphasis();
     fails += test_nbsp_list_margins();
     fails += test_table_stream_decisions();
     fails += test_plain_intraword_underscore_contract();
