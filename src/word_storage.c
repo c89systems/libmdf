@@ -66,21 +66,24 @@ static int word_make_file(mdf_impl *impl, mdf_word_storage *word)
     return 0;
 }
 
-int mdf_word_append(mdf_impl *impl, mdf_word_storage *word, const char *src, size_t len)
+int mdf_word_append_after(mdf_impl *impl, mdf_word_storage *word, size_t prefix_len,
+                          const char *src, size_t len)
 {
     size_t accepted;
     size_t maximum;
+    size_t used;
     size_t i;
 
     if (word->status != MDF_OK) return -1;
     if (len == 0 || word->truncated) return 0;
+    used = prefix_len + word->len;
     maximum = impl->disable_word_spooling ? impl->word_memory_limit : MDF_WORD_FILE_MAX;
-    accepted = maximum - word->len;
+    accepted = used < maximum ? maximum - used : 0;
     if (accepted > len) accepted = len;
     if (accepted < len) word->truncated = 1;
     if (accepted == 0) return 0;
     word->escaped_tail = 0;
-    if (word->file == NULL && accepted > impl->word_memory_limit - word->len) {
+    if (word->file == NULL && used + accepted > impl->word_memory_limit) {
         if (word_make_file(impl, word) != 0) return -1;
     }
     if (word->file != NULL) {
@@ -98,6 +101,11 @@ int mdf_word_append(mdf_impl *impl, mdf_word_storage *word, const char *src, siz
     for (i = 0; i < accepted; i++) word_note(word, (unsigned char)src[i], word->len + i);
     word->len += accepted;
     return 0;
+}
+
+int mdf_word_append(mdf_impl *impl, mdf_word_storage *word, const char *src, size_t len)
+{
+    return mdf_word_append_after(impl, word, 0, src, len);
 }
 
 const char *mdf_word_read(mdf_impl *impl, mdf_word_storage *word, size_t offset, size_t *len)

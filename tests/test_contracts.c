@@ -1590,6 +1590,8 @@ static int test_attached_emphasis_left_margin(void)
          {"  ", "https://x\033[3m\033[34my\033[0m/z_1?a&b", " ", "ok", "\n"}},
         {"https://x*y*/z?e=1&x", 13, 3,
          {"  ", "https://x\033[3m\033[34my\033[0m/z?e=1&x", "\n"}},
+        {"https://x**_y_**/z\n", 13, 3,
+         {"  ", "https://x\033[1m\033[3m\033[1;35my\033[0m/z", "\n"}},
     };
     static const size_t fragments[] = {1, 7, 4096};
     size_t i;
@@ -1612,6 +1614,51 @@ static int test_attached_emphasis_left_margin(void)
             fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count,
                                             "margin wrapping preserves the plain prefix and exact writes");
             fails += expect_trace_matches_writes(&cap, "attached emphasis margin traces match sink writes");
+            capture_free(&cap);
+        }
+    }
+    return fails;
+}
+
+static int test_attached_urls_in_quotes(void)
+{
+    static const struct {
+        const char *markdown;
+        const char *theme;
+        int width;
+        int margin;
+        size_t count;
+        const char *writes[10];
+    } cases[] = {
+        {"> https://x*y*/z next\n", NULL, 13, 1, 7,
+         {" ", ">", " ", "https://xy/z", " ", "next", "\n"}},
+        {"> https://long*y more* next\n", NULL, 13, 1, 9,
+         {" ", ">", " ", "https://longy", " ", "more", " ", "next", "\n"}},
+        {"> Intro https://x*y*/z next\n", "monokai-vibrant", 80, 0, 10,
+         {"\033[38;5;240m>", "\033[0m", " ", "\033[38;5;186mIntro", " ",
+          "https://x\033[3m\033[38;5;121my\033[0m/z", "\033[38;5;186m ", "next", "\033[0m", "\n"}},
+    };
+    static const size_t fragments[] = {1, 7, 4096};
+    mdf_options opts;
+    capture cap;
+    size_t i;
+    size_t j;
+    int fails;
+
+    fails = 0;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        mdf_options_init(&opts);
+        opts.ansi_mode = cases[i].theme == NULL ? MDF_ANSI_OFF : MDF_ANSI_ON;
+        opts.theme_name = cases[i].theme;
+        opts.width = cases[i].width;
+        opts.margin_left = cases[i].margin;
+        opts.osc8 = 0;
+        for (j = 0; j < sizeof(fragments) / sizeof(fragments[0]); j++) {
+            fails += expect(incremental_capture(&opts, cases[i].markdown, fragments[j], &cap) == MDF_OK &&
+                            !cap.failed, "attached URL renders inside a quote");
+            fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count,
+                                            "quoted URL keeps its separator and restores quote styling");
+            fails += expect_trace_matches_writes(&cap, "quoted URL traces match sink writes");
             capture_free(&cap);
         }
     }
@@ -7875,6 +7922,7 @@ int main(int argc, char **argv)
         fails += test_punctuation_and_attached_wrapping();
         fails += test_punctuation_before_styled_url();
         fails += test_attached_emphasis_left_margin();
+        fails += test_attached_urls_in_quotes();
         fails += test_quoted_list_attached_emphasis();
         fails += test_nbsp_list_margins();
         fails += test_table_stream_decisions();
@@ -7908,6 +7956,7 @@ int main(int argc, char **argv)
     fails += test_punctuation_and_attached_wrapping();
     fails += test_punctuation_before_styled_url();
     fails += test_attached_emphasis_left_margin();
+    fails += test_attached_urls_in_quotes();
     fails += test_quoted_list_attached_emphasis();
     fails += test_nbsp_list_margins();
     fails += test_table_stream_decisions();

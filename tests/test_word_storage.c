@@ -946,6 +946,91 @@ static int nested_replay_styles(int token_input)
     return fails;
 }
 
+static int attached_url_storage(void)
+{
+    static const struct {
+        size_t length;
+        size_t retained;
+        size_t fragment;
+        int disable_spooling;
+    } cases[] = {
+        {2 * MDF_WORD_MEMORY_DEFAULT, 2 * MDF_WORD_MEMORY_DEFAULT, 1, 0},
+        {2 * MDF_WORD_MEMORY_DEFAULT, MDF_WORD_MEMORY_DEFAULT, 4096, 1},
+        {MDF_WORD_FILE_MAX + 32, MDF_WORD_FILE_MAX, 4096, 0}
+    };
+    static const char span[] = "\033[3m\033[34mx\033[0m";
+    static const char following[] = " after\n";
+    render_capture *c;
+    char *input;
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *r;
+    mdf_status st;
+    size_t i;
+    size_t off;
+    size_t count;
+    size_t length;
+    int fails;
+
+    c = (render_capture *)calloc(1, sizeof(*c));
+    input = (char *)malloc(MDF_WORD_FILE_MAX + 34);
+    if (c == NULL || input == NULL) { free(c); free(input); return 1; }
+    fails = 0;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if (memory_checks && i == 2) break;
+        memset(c, 0, sizeof(*c));
+        c->output = (char *)calloc(1, 1);
+        c->cap = 1;
+        if (c->output == NULL) { fails++; break; }
+        length = cases[i].length + 2;
+        memset(input, 'x', length);
+        memcpy(input, "https://", 8);
+        memcpy(input + MDF_WORD_MEMORY_DEFAULT, "*x*", 3);
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_ON;
+        opts.osc8 = 0;
+        opts.width = 80;
+        opts.write_trace.userdata = c;
+        opts.write_trace.emit = render_trace;
+        sink.userdata = c;
+        sink.write = render_write;
+        r = NULL;
+        st = mdf_create(MDF_FORMAT_ANSI, &opts, &r);
+        if (st == MDF_OK) st = r->set_sink(r, &sink);
+        if (st == MDF_OK) st = r->set_word_buffer(r, 0, cases[i].disable_spooling);
+        for (off = 0; st == MDF_OK && off < length; off += count) {
+            count = length - off;
+            if (count > cases[i].fragment) count = cases[i].fragment;
+            st = r->feed(r, input + off, count);
+        }
+        fails += check(st == MDF_OK && c->writes == 0 && c->traces == 0,
+                       "attached URL stays pending across its style boundaries");
+        if (st == MDF_OK) st = r->feed(r, following, sizeof(following) - 1);
+        if (st == MDF_OK) st = r->finish_document(r);
+        fails += check(st == MDF_OK && !c->bad && !c->nul_output && c->writes == c->traces,
+                       "attached URL finishes within the default emission limit with exact traces");
+        fails += check(c->xs == cases[i].retained - 8 &&
+                       c->len == cases[i].retained + sizeof(following) - 1 +
+                                 (cases[i].disable_spooling ? 0 : sizeof(span) - 2),
+                       "the plain prefix, emphasized byte and URL tail share one storage quota");
+        if (st == MDF_OK) {
+            fails += check((strstr(c->output, span) != NULL) == !cases[i].disable_spooling,
+                           "retained URL bytes preserve the style boundary");
+            fails += check(c->len >= sizeof(following) - 1 &&
+                           strchr(c->output, ' ') == c->output + c->len - (sizeof(following) - 1) &&
+                           strchr(c->output, '\n') == c->output + c->len - 1 &&
+                           strcmp(c->output + c->len - (sizeof(following) - 1), following) == 0,
+                           "spool replay leaves the URL contiguous and resumes with the next word");
+        }
+        if (r != NULL) r->destroy(r);
+        free(c->cuts);
+        free(c->output);
+    }
+    free(input);
+    free(c);
+    return fails;
+}
+
 static void *worker(void *unused)
 {
     static const size_t limits[] = {1, 7, MDF_WORD_MEMORY_DEFAULT, MDF_WORD_MEMORY_MAX};
@@ -957,6 +1042,7 @@ static void *worker(void *unused)
     fails += html_asset_worker();
     fails += nested_replay_styles(0);
     fails += nested_replay_styles(1);
+    fails += attached_url_storage();
     fails += osc8_suffix_read_failure();
     if (!memory_checks) fails += compare_layout();
     fails += reader_and_failures();

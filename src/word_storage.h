@@ -48,6 +48,9 @@ typedef struct mdf_text_view {
 
 struct mdf_impl;
 int mdf_word_append(struct mdf_impl *impl, mdf_word_storage *word, const char *src, size_t len);
+/* Include an earlier segment in this word's memory and spool budgets. */
+int mdf_word_append_after(struct mdf_impl *impl, mdf_word_storage *word, size_t prefix_len,
+                          const char *src, size_t len);
 const char *mdf_word_read(struct mdf_impl *impl, mdf_word_storage *word, size_t offset, size_t *len);
 int mdf_word_byte(struct mdf_impl *impl, mdf_word_storage *word, size_t offset);
 int mdf_word_copy(struct mdf_impl *impl, mdf_word_storage *word, size_t offset, char *dst, size_t len);
