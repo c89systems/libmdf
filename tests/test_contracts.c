@@ -58,6 +58,7 @@ typedef struct count_sink {
 typedef struct failing_allocator {
     size_t calls;
     size_t fail_at;
+    size_t max_size;
     size_t live;
     int failed;
 } failing_allocator;
@@ -69,7 +70,8 @@ static void *failing_alloc(void *userdata, size_t size)
 
     allocator = (failing_allocator *)userdata;
     allocator->calls++;
-    if (allocator->calls == allocator->fail_at) {
+    if (allocator->calls == allocator->fail_at ||
+        (allocator->max_size != 0 && size > allocator->max_size)) {
         allocator->failed = 1;
         return NULL;
     }
@@ -1994,40 +1996,56 @@ static int test_table_filter_after_fence(void)
 
 static int test_long_fence_close(void)
 {
-    enum { padding = 260 };
+    enum { literal_padding = 260, closing_padding = 66000 };
     static const char open[] = "```text\n| Code |\n";
     static const char ticks[] = "```";
     static const char table[] = "| Head |\n| --- |\n| Row |\n";
     static const char rendered_table[] = "+------+\n| Head |\n+------+\n| Row  |\n+------+\n";
     static const mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
-    char markdown[400];
+    char *markdown;
     char literal[300];
     mdf_options opts;
+    failing_allocator allocator;
     capture whole;
     capture fed;
     size_t i;
     int invalid;
     int fails;
 
+    markdown = (char *)malloc(closing_padding + 400);
+    if (markdown == NULL) return expect(0, "long fence fixture allocates");
     fails = 0;
     for (i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        memset(&allocator, 0, sizeof(allocator));
+        allocator.max_size = 100000;
         mdf_options_init(&opts);
         opts.ansi_mode = MDF_ANSI_OFF;
         opts.width = 400;
         opts.table_buffer_mode = modes[i];
         opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
+        opts.allocator.userdata = &allocator;
+        opts.allocator.alloc = failing_alloc;
+        opts.allocator.free = failing_free;
         for (invalid = 0; invalid <= 1; invalid++) {
-            strcpy(literal, ticks);
-            memset(literal + sizeof(ticks) - 1, ' ', padding);
-            strcpy(literal + sizeof(ticks) - 1 + padding, invalid ? "\tX\n" : "\n");
             strcpy(markdown, open);
-            strcat(markdown, literal);
-            if (invalid) strcat(markdown, "```\n");
+            if (invalid) {
+                strcpy(literal, ticks);
+                memset(literal + sizeof(ticks) - 1, ' ', literal_padding);
+                strcpy(literal + sizeof(ticks) - 1 + literal_padding, "\t X\n");
+                strcat(markdown, literal);
+                strcat(markdown, "```\n");
+            } else {
+                strcat(markdown, ticks);
+                memset(markdown + sizeof(open) + sizeof(ticks) - 2, ' ', closing_padding);
+                strcpy(markdown + sizeof(open) + sizeof(ticks) - 2 + closing_padding, "\n");
+            }
             strcat(markdown, table);
             fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, markdown, 4096, &whole) == MDF_OK &&
                             !whole.failed, "long fence line renders from a whole source");
             fails += expect(incremental_capture(&opts, markdown, 1, &fed) == MDF_OK &&
                             !fed.failed, "long fence line renders bytewise");
+            fails += expect(!allocator.failed && allocator.live == 0,
+                            "long fence probes stay within the allocation ceiling and release storage");
             fails += expect_contains(whole.out, rendered_table, "table resumes after a long fence candidate");
             if (invalid) {
                 fails += expect_contains(whole.out, literal, "late disqualification preserves the long literal line");
@@ -2041,6 +2059,7 @@ static int test_long_fence_close(void)
             capture_free(&whole);
         }
     }
+    free(markdown);
     return fails;
 }
 
@@ -2210,6 +2229,49 @@ static int test_constrained_table_work(void)
                 (double)elapsed[0] / CLOCKS_PER_SEC, (double)elapsed[1] / CLOCKS_PER_SEC);
         fails += expect(0, "constrained width fitting has bounded work relative to a wide viewport");
     }
+    free(markdown);
+    return fails;
+}
+
+static int test_constrained_table_allocation(void)
+{
+    static const char header[] = "| Head |\n| --- |\n| ";
+    enum { word_len = 16000 };
+    char *markdown;
+    mdf_options opts;
+    failing_allocator allocator;
+    capture cap;
+    size_t i;
+    size_t retained;
+    int fails;
+
+    markdown = (char *)malloc(sizeof(header) + word_len + 3);
+    if (markdown == NULL) return expect(0, "long table word fixture allocates");
+    strcpy(markdown, header);
+    memset(markdown + sizeof(header) - 1, 'x', word_len);
+    strcpy(markdown + sizeof(header) - 1 + word_len, " |\n");
+    memset(&allocator, 0, sizeof(allocator));
+    allocator.max_size = 100000;
+    mdf_options_init(&opts);
+    opts.width = 80;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
+    opts.allocator.userdata = &allocator;
+    opts.allocator.alloc = failing_alloc;
+    opts.allocator.free = failing_free;
+    fails = expect(incremental_capture(&opts, markdown, 4096, &cap) == MDF_OK &&
+                   !cap.failed && !allocator.failed, "constrained table fits the allocation ceiling");
+    retained = 0;
+    for (i = 0; i < cap.out_len; i++) {
+        if (cap.out[i] == 'x') retained++;
+    }
+    fails += expect(retained == word_len, "constrained table retains the long word");
+    if (cap.out != NULL) {
+        fails += expect_line_margins(cap.out, 0, 80, "constrained table stays within the viewport");
+    }
+    fails += expect_trace_matches_writes(&cap, "constrained table traces match sink writes");
+    fails += expect(allocator.live == 0, "constrained table releases its allocations");
+    capture_free(&cap);
     free(markdown);
     return fails;
 }
@@ -8210,6 +8272,7 @@ int main(int argc, char **argv)
     fails += test_margin_contract();
     fails += test_table_contract();
     fails += test_constrained_table_work();
+    fails += test_constrained_table_allocation();
     fails += test_adaptive_table_contract();
     fails += test_table_pipe_escape_contract();
     fails += test_chart_trace_contract();

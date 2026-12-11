@@ -9,6 +9,7 @@ struct parse_state {
     size_t prefix_len;
     size_t fence_close_ticks;
     size_t fence_tail_len;
+    char fence_tail_byte;
     int fence_close_padding;
     int at_line_start;
     int decided;
@@ -47,11 +48,20 @@ static mdf_status flush_pending_list_item_end(mdf_parser_impl *impl, mdf_rendere
 static mdf_status flush_pending_list_blank_breaks(mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink);
 static mdf_status flush_pending_bare_quote_blank(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int keep_quote);
 
+static void close_fence_tail(mdf_parser_impl *impl)
+{
+    if (impl->fence_tail != NULL) {
+        fclose(impl->fence_tail);
+        impl->fence_tail = NULL;
+    }
+}
+
 static void parse_reset_line(parse_state *ps, mdf_parser_impl *impl)
 {
     int pending_soft_space;
 
     impl->prev_hard_break = ps->hard_break;
+    close_fence_tail(impl);
     pending_soft_space = ps->pending_soft_space;
     memset(ps, 0, sizeof(*ps));
     ps->pending_soft_space = pending_soft_space;
@@ -2425,7 +2435,30 @@ nomem:
     return -1;
 }
 
-static size_t table_measure_word_widths(const char *s, size_t len, uint64_t *counts)
+typedef struct table_word_histogram {
+    uint64_t *counts;
+    size_t limit;
+    uint64_t cost;
+    uint64_t active;
+    uint64_t overflow;
+} table_word_histogram;
+
+static void table_count_word(table_word_histogram *histogram, size_t width)
+{
+    uint64_t excess;
+
+    if (histogram == NULL || width == 0) return;
+    if (width <= histogram->limit) {
+        histogram->counts[width]++;
+        return;
+    }
+    excess = width - histogram->limit;
+    histogram->cost += 1000 + excess * excess;
+    histogram->active++;
+    histogram->overflow += excess;
+}
+
+static size_t table_measure_word_widths(const char *s, size_t len, table_word_histogram *histogram)
 {
     size_t i;
     size_t word;
@@ -2465,7 +2498,7 @@ static size_t table_measure_word_widths(const char *s, size_t len, uint64_t *cou
             }
         }
         if (s[i] == ' ' || s[i] == '\t' || s[i] == '\n') {
-            if (counts != NULL && word > 0) counts[word]++;
+            table_count_word(histogram, word);
             if (word > max_word) {
                 max_word = word;
             }
@@ -2480,7 +2513,7 @@ static size_t table_measure_word_widths(const char *s, size_t len, uint64_t *cou
         word += utf8_display_width(cp);
         i += adv;
     }
-    if (counts != NULL && word > 0) counts[word]++;
+    table_count_word(histogram, word);
     if (word > max_word) {
         max_word = word;
     }
@@ -2751,50 +2784,48 @@ static int table_render_cell_metrics(mdf_renderer *renderer, const char *line, s
     return 0;
 }
 
-static int table_count_cell_words(mdf_renderer *renderer, const char *line, size_t len, size_t cell, uint64_t *counts)
+static int table_count_cell_words(mdf_renderer *renderer, const char *line, size_t len, size_t cell,
+                                  table_word_histogram *histogram)
 {
     table_rendered_cell rendered;
 
     if (table_render_cell_ansi(renderer, line, len, cell, 0, 0, &rendered) != 0) {
         return -1;
     }
-    table_measure_word_widths(rendered.plain, rendered.plain_len, counts);
+    table_measure_word_widths(rendered.plain, rendered.plain_len, histogram);
     table_rendered_cell_destroy(&((mdf_impl *)renderer->impl)->allocator, &rendered);
     return 0;
 }
 
 static int table_column_split_costs(table_filter *tf, mdf_renderer *renderer,
-                                    size_t col, uint64_t *costs, size_t longest)
+                                    size_t col, uint64_t *costs, size_t limit)
 {
-    uint64_t cost;
-    uint64_t active;
-    uint64_t overflow;
+    table_word_histogram histogram;
     size_t i;
 
-    /* Count word widths once in the retained rows. Reuse that histogram as
-     * the cost lookup for every candidate width. */
+    /* Wider words already overflow at the widest reachable candidate. */
+    memset(&histogram, 0, sizeof(histogram));
+    histogram.counts = costs;
+    histogram.limit = limit;
     if (tf->has_header &&
-        table_count_cell_words(renderer, tf->header, tf->header_len, col, costs) != 0) {
+        table_count_cell_words(renderer, tf->header, tf->header_len, col, &histogram) != 0) {
         return -1;
     }
     for (i = 0; i < tf->rows_len; i++) {
-        if (table_count_cell_words(renderer, tf->rows[i], tf->row_lens[i], col, costs) != 0) {
+        if (table_count_cell_words(renderer, tf->rows[i], tf->row_lens[i], col, &histogram) != 0) {
             return -1;
         }
     }
-    cost = 0;
-    active = 0;
-    overflow = 0;
-    for (i = longest; i > 0; i--) {
+    for (i = limit; i > 0; i--) {
         uint64_t entering;
 
         entering = costs[i];
-        costs[i] = cost;
-        active += entering;
+        costs[i] = histogram.cost;
+        histogram.active += entering;
         /* Narrowing by one increases each overflow square by 2x + 1 and
          * incurs the fixed split penalty only for newly overflowing words. */
-        cost += 2 * overflow + active + 1000 * entering;
-        overflow += active;
+        histogram.cost += 2 * histogram.overflow + histogram.active + 1000 * entering;
+        histogram.overflow += histogram.active;
     }
     return 0;
 }
@@ -2806,6 +2837,7 @@ static int table_allocate_constrained_widths(table_filter *tf, mdf_renderer *ren
 {
     mdf_impl *impl;
     uint64_t *costs[TABLE_MAX_COLUMNS];
+    size_t limits[TABLE_MAX_COLUMNS];
     size_t cols;
     size_t i;
     size_t budget;
@@ -2835,18 +2867,21 @@ static int table_allocate_constrained_widths(table_filter *tf, mdf_renderer *ren
         return 0;
     }
     memset(costs, 0, sizeof(costs));
+    remaining = budget - total;
     result = -1;
     for (i = 0; i < cols; i++) {
         size_t bytes;
 
         if (widths[i] >= preferred_mins[i]) continue;
-        bytes = (preferred_mins[i] + 1) * sizeof(costs[i][0]);
+        limits[i] = widths[i] + remaining;
+        if (limits[i] > preferred_mins[i]) limits[i] = preferred_mins[i];
+        if (limits[i] >= SIZE_MAX / sizeof(costs[i][0])) goto done;
+        bytes = (limits[i] + 1) * sizeof(costs[i][0]);
         costs[i] = (uint64_t *)mdf_alloc(&impl->allocator, bytes);
         if (costs[i] == NULL) goto done;
         memset(costs[i], 0, bytes);
-        if (table_column_split_costs(tf, renderer, i, costs[i], preferred_mins[i]) != 0) goto done;
+        if (table_column_split_costs(tf, renderer, i, costs[i], limits[i]) != 0) goto done;
     }
-    remaining = budget - total;
     while (remaining > 0) {
         idx = cols;
         best_reduction = 0;
@@ -2886,7 +2921,9 @@ static int table_allocate_constrained_widths(table_filter *tf, mdf_renderer *ren
     result = 0;
 done:
     for (i = 0; i < cols; i++) {
-        mdf_free_mem(&impl->allocator, costs[i], (preferred_mins[i] + 1) * sizeof(costs[i][0]));
+        if (costs[i] != NULL) {
+            mdf_free_mem(&impl->allocator, costs[i], (limits[i] + 1) * sizeof(costs[i][0]));
+        }
     }
     return result;
 }
@@ -4115,55 +4152,96 @@ static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *o
     return i < ps->prefix_len ? 1 : 0;
 }
 
+static mdf_status fence_tail_error(mdf_parser_impl *impl)
+{
+    close_fence_tail(impl);
+    strcpy(impl->error, "unable to store or replay closing fence padding");
+    return MDF_ERROR_IO;
+}
+
 static mdf_status retain_fence_byte(parse_state *ps, mdf_parser_impl *impl, char c)
 {
-    size_t cap;
-    char *next;
-
     if (ps->prefix_len < sizeof(ps->prefix)) {
         ps->prefix[ps->prefix_len++] = c;
         return MDF_OK;
     }
-    /* A rejected closing fence becomes literal input, including mixed
-     * whitespace. Grow only the undecided bytes beyond the normal prefix. */
-    if (impl->incremental_limits &&
-        ps->fence_tail_len >= MDF_MAX_RETAINED_CONSTRUCT_BYTES - ps->prefix_len) {
-        impl->retention_limit_exceeded = 1;
-        return MDF_ERROR_NOMEM;
+    /* A repeated byte needs only a count. Keep completed runs in a temporary
+     * file when mixed padding must remain available for literal replay. */
+    if (ps->fence_tail_len > 0 && c != ps->fence_tail_byte) {
+        if (impl->fence_tail == NULL) impl->fence_tail = tmpfile();
+        if (impl->fence_tail == NULL ||
+            fwrite(&ps->fence_tail_len, sizeof(ps->fence_tail_len), 1, impl->fence_tail) != 1 ||
+            fputc((unsigned char)ps->fence_tail_byte, impl->fence_tail) == EOF) {
+            return fence_tail_error(impl);
+        }
+        ps->fence_tail_len = 0;
     }
-    if (ps->fence_tail_len == impl->fence_tail_cap) {
-        if (impl->fence_tail_cap > SIZE_MAX / 2) return MDF_ERROR_NOMEM;
-        cap = impl->fence_tail_cap == 0 ? sizeof(ps->prefix) : impl->fence_tail_cap * 2;
-        next = (char *)mdf_realloc_mem(&impl->allocator, impl->fence_tail, impl->fence_tail_cap, cap);
-        if (next == NULL) return MDF_ERROR_NOMEM;
-        impl->fence_tail = next;
-        impl->fence_tail_cap = cap;
-    }
-    impl->fence_tail[ps->fence_tail_len++] = c;
+    ps->fence_tail_byte = c;
+    ps->fence_tail_len++;
     return MDF_OK;
+}
+
+static mdf_status emit_fence_text(mdf_parser_impl *impl, mdf_renderer *renderer,
+                                  mdf_sink *sink, const char *text, size_t len)
+{
+    if (impl->in_chart_block) {
+        return chart_append(impl, text, len) == 0 ? MDF_OK : MDF_ERROR_NOMEM;
+    }
+    return render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, text, len, 0);
+}
+
+static mdf_status emit_fence_run(mdf_parser_impl *impl, mdf_renderer *renderer,
+                                 mdf_sink *sink, int byte, size_t len)
+{
+    char chunk[256];
+    size_t count;
+    mdf_status st;
+
+    memset(chunk, byte, sizeof(chunk));
+    while (len > 0) {
+        count = len < sizeof(chunk) ? len : sizeof(chunk);
+        st = emit_fence_text(impl, renderer, sink, chunk, count);
+        if (st != MDF_OK) return st;
+        len -= count;
+    }
+    return MDF_OK;
+}
+
+static mdf_status replay_fence_tail(parse_state *ps, mdf_parser_impl *impl,
+                                    mdf_renderer *renderer, mdf_sink *sink)
+{
+    size_t len;
+    size_t count;
+    int byte;
+    mdf_status st;
+
+    if (impl->fence_tail != NULL) {
+        if (fseek(impl->fence_tail, 0, SEEK_SET) != 0) return fence_tail_error(impl);
+        while ((count = fread(&len, 1, sizeof(len), impl->fence_tail)) != 0) {
+            byte = fgetc(impl->fence_tail);
+            if (count != sizeof(len) || byte == EOF) return fence_tail_error(impl);
+            st = emit_fence_run(impl, renderer, sink, byte, len);
+            if (st != MDF_OK) return st;
+        }
+        if (ferror(impl->fence_tail)) return fence_tail_error(impl);
+    }
+    return emit_fence_run(impl, renderer, sink, ps->fence_tail_byte, ps->fence_tail_len);
 }
 
 static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl,
                                         mdf_renderer *renderer, mdf_sink *sink)
 {
+    size_t start;
     mdf_status st;
 
-    if (impl->in_chart_block) {
-        size_t start;
-
-        ps->mode = 8;
-        start = chart_skip_container_prefixes(ps->prefix, ps->prefix_len);
-        if (chart_append(impl, ps->prefix + start, ps->prefix_len - start) != 0 ||
-            chart_append(impl, impl->fence_tail, ps->fence_tail_len) != 0) return MDF_ERROR_NOMEM;
-    } else {
-        ps->mode = 3;
-        st = render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, ps->prefix, ps->prefix_len, 0);
-        if (st != MDF_OK) return st;
-        if (ps->fence_tail_len > 0) {
-            st = render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, impl->fence_tail, ps->fence_tail_len, 0);
-            if (st != MDF_OK) return st;
-        }
+    ps->mode = impl->in_chart_block ? 8 : 3;
+    start = impl->in_chart_block ? chart_skip_container_prefixes(ps->prefix, ps->prefix_len) : 0;
+    st = emit_fence_text(impl, renderer, sink, ps->prefix + start, ps->prefix_len - start);
+    if (st == MDF_OK && ps->fence_tail_len > 0) {
+        st = replay_fence_tail(ps, impl, renderer, sink);
     }
+    close_fence_tail(impl);
+    if (st != MDF_OK) return st;
     ps->decided = 1;
     ps->prefix_len = 0;
     ps->fence_tail_len = 0;
@@ -6317,7 +6395,7 @@ void mdf_parser_release_stream(mdf_parser *self)
         impl->stream_state = NULL;
     }
     mdf_free_mem(&impl->allocator, impl->chart_buf, impl->chart_cap);
-    mdf_free_mem(&impl->allocator, impl->fence_tail, impl->fence_tail_cap);
+    close_fence_tail(impl);
     memset(&impl->plain_input, 0, sizeof(impl->plain_input));
     memset(impl->error, 0,
            offsetof(mdf_parser_impl, stream_state) - offsetof(mdf_parser_impl, error));
