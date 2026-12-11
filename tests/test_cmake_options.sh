@@ -15,6 +15,7 @@ expect_rejected() {
   build="$BASE/$name"
   log="$BASE/$name.log"
 
+  "$ROOT/scripts/require_build_path.sh" "$build" "$log"
   mkdir -p "$(dirname "$log")"
   if cmake -S "$ROOT" -B "$build" -G Ninja -DLIBMDF_BUILD_HOST_TESTS=OFF "$@" >"$log" 2>&1; then
     printf '%s\n' "expected CMake configure to reject $name" >&2
@@ -29,6 +30,7 @@ expect_configured() {
   build="$BASE/$name"
   log="$BASE/$name.log"
 
+  "$ROOT/scripts/require_build_path.sh" "$build" "$log"
   mkdir -p "$(dirname "$log")"
   cmake -S "$ROOT" -B "$build" -G Ninja -DLIBMDF_BUILD_HOST_TESTS=OFF "$@" >"$log" 2>&1
 }
@@ -36,6 +38,7 @@ expect_configured() {
 write_consumer_sources() {
   dir=$1
 
+  "$ROOT/scripts/require_build_path.sh" "$dir/main.c" "$dir/CMakeLists.txt"
   mkdir -p "$dir"
   cat >"$dir/main.c" <<'EOF'
 #include <libmdf.h>
@@ -109,6 +112,8 @@ verify_install_tree() {
   pkg="$BASE/$name/pkg"
   log="$BASE/$name.log"
 
+  "$ROOT/scripts/require_build_path.sh" "$build" "$install" "$log" \
+    "$consumer/build" "$consumer/host-build" "$consumer/host-build.log" "$pkg/consumer"
   rm -rf -- "$install"
   mkdir -p "$BASE/$name"
   cmake -S "$ROOT" -B "$build" -G Ninja -DLIBMDF_BUILD_HOST_TESTS=OFF \
@@ -172,6 +177,7 @@ verify_install_tree() {
 }
 
 reject_consumer_version() {
+  "$ROOT/scripts/require_build_path.sh" "$1/build" "$1/version-$3.log"
   if cmake -S "$1/src" -B "$1/build" -G Ninja "-Dlibmdf_DIR=$2" "-Dminimum=$3" >"$1/version-$3.log" 2>&1; then
     printf 'CMake accepted incompatible libmdf baseline %s\n' "$3" >&2
     exit 1
@@ -192,6 +198,7 @@ verify_absolute_pkg_config() {
   pkg="$BASE/$name/pkg"
   log="$BASE/$name.log"
 
+  "$ROOT/scripts/require_build_path.sh" "$build" "$install" "$abs_lib" "$log" "$pkg/consumer"
   rm -rf -- "$install" "$abs_lib"
   mkdir -p "$BASE/$name"
   cmake -S "$ROOT" -B "$build" -G Ninja -DLIBMDF_BUILD_HOST_TESTS=OFF \

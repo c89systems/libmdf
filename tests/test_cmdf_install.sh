@@ -2,7 +2,8 @@
 set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 work="$root/build/test-cmdf-install"
-"$root/scripts/require_build_path.sh" "$work"
+"$root/scripts/require_build_path.sh" "$work/OFF/install" "$work/ON/install" \
+  "$work/OFF.log" "$work/ON.log" "$work/relocated" "$work/installed.elf"
 mkdir -p "$work"
 runtime_env=$("$root/scripts/bootlin_x86_runtime.sh")
 eval "$runtime_env"
