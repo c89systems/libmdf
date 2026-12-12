@@ -4166,22 +4166,29 @@ static mdf_status retain_fence_byte(parse_state *ps, mdf_parser_impl *impl, char
         ps->prefix[ps->prefix_len++] = c;
         return MDF_OK;
     }
-    /* A repeated byte needs only a count. Keep completed runs in a temporary
-     * file when mixed padding must remain available for literal replay. */
+    /* Only backticks, spaces and tabs reach this probe. Each stored byte
+     * holds a two-bit symbol and a six-bit run length minus one. The final
+     * run stays in the counter until a different byte requires replay. */
     if (ps->fence_tail_len > 0 && c != ps->fence_tail_byte) {
-        if (ps->fence_tail_records >= MDF_MAX_RETAINED_CONSTRUCT_BYTES / (sizeof(ps->fence_tail_len) + 1)) {
-            close_fence_tail(impl);
-            strcpy(impl->error, "closing fence padding exceeds the 65536-byte retention limit");
-            return MDF_ERROR_PARSE;
-        }
+        int symbol;
+        size_t count;
+
+        symbol = ps->fence_tail_byte == ' ' ? 0 : ps->fence_tail_byte == '\t' ? 1 : 2;
         if (impl->fence_tail == NULL) impl->fence_tail = tmpfile();
-        if (impl->fence_tail == NULL ||
-            fwrite(&ps->fence_tail_len, sizeof(ps->fence_tail_len), 1, impl->fence_tail) != 1 ||
-            fputc((unsigned char)ps->fence_tail_byte, impl->fence_tail) == EOF) {
-            return fence_tail_error(impl);
+        if (impl->fence_tail == NULL) return fence_tail_error(impl);
+        while (ps->fence_tail_len > 0) {
+            if (ps->fence_tail_records >= MDF_MAX_RETAINED_CONSTRUCT_BYTES) {
+                close_fence_tail(impl);
+                strcpy(impl->error, "closing fence padding exceeds the 65536-byte retention limit");
+                return MDF_ERROR_PARSE;
+            }
+            count = ps->fence_tail_len > 64 ? 64 : ps->fence_tail_len;
+            if (fputc((symbol << 6) | (int)(count - 1), impl->fence_tail) == EOF) {
+                return fence_tail_error(impl);
+            }
+            ps->fence_tail_records++;
+            ps->fence_tail_len -= count;
         }
-        ps->fence_tail_records++;
-        ps->fence_tail_len = 0;
     }
     ps->fence_tail_byte = c;
     ps->fence_tail_len++;
@@ -4217,17 +4224,15 @@ static mdf_status emit_fence_run(mdf_parser_impl *impl, mdf_renderer *renderer,
 static mdf_status replay_fence_tail(parse_state *ps, mdf_parser_impl *impl,
                                     mdf_renderer *renderer, mdf_sink *sink)
 {
-    size_t len;
-    size_t count;
-    int byte;
+    static const char symbols[] = " \t`";
+    int record;
     mdf_status st;
 
     if (impl->fence_tail != NULL) {
         if (fseek(impl->fence_tail, 0, SEEK_SET) != 0) return fence_tail_error(impl);
-        while ((count = fread(&len, 1, sizeof(len), impl->fence_tail)) != 0) {
-            byte = fgetc(impl->fence_tail);
-            if (count != sizeof(len) || byte == EOF) return fence_tail_error(impl);
-            st = emit_fence_run(impl, renderer, sink, byte, len);
+        while ((record = fgetc(impl->fence_tail)) != EOF) {
+            if ((record >> 6) >= 3) return fence_tail_error(impl);
+            st = emit_fence_run(impl, renderer, sink, symbols[record >> 6], (record & 63) + 1);
             if (st != MDF_OK) return st;
         }
         if (ferror(impl->fence_tail)) return fence_tail_error(impl);

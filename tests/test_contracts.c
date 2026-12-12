@@ -1494,6 +1494,10 @@ static int test_punctuation_and_attached_wrapping(void)
         size_t count;
         const char *writes[9];
     } cases[] = {
+        {"example.com?next=/a/long/path\n", 15, 2, {"example.com?next=/a/long/path", "\n"}},
+        {"example.com!next=/a/long/path\n", 15, 2, {"example.com!next=/a/long/path", "\n"}},
+        {"# https://*abc*\n", 8, 6, {"\033[1;32m#", " ", "\033[0m",
+                                    "\033[1;32mhttps://\033[1;32m\033[3m\033[34mabc", "\033[0m", "\n"}},
         {"example.COM/some/long/path\n", 10, 2, {"example.COM/some/long/path", "\n"}},
         {"Hi, and x.USB\n", 10, 6, {"Hi,", " ", "and", "\n", "x.USB", "\n"}},
         {"Hi, and a!&quot;\n", 10, 6, {"Hi,", " ", "and", "\n", "a!\"", "\n"}},
@@ -1519,6 +1523,7 @@ static int test_punctuation_and_attached_wrapping(void)
         before = fails;
         mdf_options_init(&opts);
         opts.ansi_mode = MDF_ANSI_ON;
+        opts.osc8 = 0;
         opts.width = cases[i].width;
         for (j = 0; j < sizeof(fragments) / sizeof(fragments[0]); j++) {
             fails += expect(incremental_capture(&opts, cases[i].markdown, fragments[j], &cap) == MDF_OK &&
@@ -2062,14 +2067,14 @@ static int test_table_filter_after_fence(void)
 
 static int test_long_fence_close(void)
 {
-    enum { literal_padding = 260, closing_padding = 66000 };
+    enum { literal_padding = 330, closing_padding = 66000 };
     static const char open[] = "```text\n| Code |\n";
     static const char ticks[] = "```";
     static const char table[] = "| Head |\n| --- |\n| Row |\n";
     static const char rendered_table[] = "+------+\n| Head |\n+------+\n| Row  |\n+------+\n";
     static const mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
     char *markdown;
-    char literal[300];
+    char literal[literal_padding + 10];
     mdf_options opts;
     failing_allocator allocator;
     capture whole;
@@ -2159,6 +2164,19 @@ static int test_fence_padding_retention_limit(void)
     fails += expect_trace_matches_writes(&whole, "source fence retention failure traces match sink writes");
     fails += expect_trace_matches_writes(&fed, "bytewise fence retention failure traces match sink writes");
     fails += expect_capture_writes_equal(&fed, &whole, "fence retention failure preserves emission decisions");
+    capture_free(&fed);
+    capture_free(&whole);
+
+    memcpy(markdown + sizeof(open) - 1 + 8000, tail, sizeof(tail));
+    opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
+    fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, markdown, 4096, &whole) == MDF_OK &&
+                    !whole.failed, "source rendering accepts 8000 alternating padding bytes");
+    fails += expect(incremental_capture(&opts, markdown, 1, &fed) == MDF_OK &&
+                    !fed.failed, "bytewise rendering accepts 8000 alternating padding bytes");
+    fails += expect_contains(whole.out, "+------+\n| Head |\n", "table resumes after mixed fence padding");
+    fails += expect_trace_matches_writes(&whole, "mixed fence source traces match sink writes");
+    fails += expect_trace_matches_writes(&fed, "mixed fence bytewise traces match sink writes");
+    fails += expect_capture_writes_equal(&fed, &whole, "mixed padding preserves emission decisions");
     capture_free(&fed);
     capture_free(&whole);
     free(markdown);

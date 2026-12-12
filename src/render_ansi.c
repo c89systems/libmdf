@@ -2610,8 +2610,9 @@ static int ansi_emit_attached_sources(mdf_impl *impl, mdf_sink *sink,
 
     if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
     reset = suffix.len > 0 && MDF_ANSI_STYLED(impl);
-    heading = reset && impl->heading_open ? ansi_heading_style(impl, impl->heading_level) : NULL;
-    leading = impl->heading_style_pending_prefix || impl->heading_style_suspended ? heading : NULL;
+    heading = MDF_ANSI_STYLED(impl) && impl->heading_open && (terminal_url || reset) ?
+              ansi_heading_style(impl, impl->heading_level) : NULL;
+    leading = (impl->heading_style_pending_prefix || impl->heading_style_suspended) ? heading : NULL;
     leading_reset = leading != NULL && impl->ansi_pending_style_reset;
     file_backed = (first.parts[0].word != NULL && first.parts[0].word->file != NULL) ||
                   (second.parts[0].word != NULL && second.parts[0].word->file != NULL);
@@ -2627,7 +2628,7 @@ static int ansi_emit_attached_sources(mdf_impl *impl, mdf_sink *sink,
             (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append_cstr(impl, style) != 0) ||
             ansi_append_text(impl, second) != 0 ||
             (reset && mdf_emit_buffer_append_cstr(impl, "\033[0m") != 0) ||
-            (heading != NULL && mdf_emit_buffer_append_cstr(impl, heading) != 0) ||
+            (reset && heading != NULL && mdf_emit_buffer_append_cstr(impl, heading) != 0) ||
             (suffix.len > 0 && ansi_append_text(impl, suffix) != 0)) {
             mdf_impl_mark_oom(impl);
             return -1;
@@ -9186,9 +9187,9 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, const 
     /* A dotted word can still become a bare URI before its word boundary. */
     if (c == '.') return 0;
     if (c == '?' || c == '!') {
-        /* These bytes also occur inside bare URIs. The pending word already
-         * records their scheme and path markers, so no rescan is needed. */
-        if (!impl->word.has_scheme && !(impl->word.has_dot && impl->word.has_slash) &&
+        /* A path separator can follow the query in a bare dotted URL. */
+        if (!impl->word.has_scheme &&
+            !(impl->word.has_dot && (impl->word.has_slash || ansi_terminal_link_wrap(impl))) &&
             !ansi_source_has_url_prefix(impl, mdf_text_word(&impl->word))) {
             impl->ansi_punct_pending = ANSI_PUNCT_SENTENCE;
         }
