@@ -9,7 +9,7 @@ function(libmdf_find_cached_archive preferred digest output)
   endif()
 
   get_filename_component(directory "${preferred}" DIRECTORY)
-  execute_process(COMMAND bash "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts/cpkt-archive-cache.sh"
+  execute_process(COMMAND bash "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts/find_dependency_archive.sh"
     "${directory}" "${digest}" OUTPUT_VARIABLE candidate COMMAND_ERROR_IS_FATAL ANY)
   set(${output} "${candidate}" PARENT_SCOPE)
 endfunction()

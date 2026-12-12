@@ -4,6 +4,20 @@ set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 kind=build
 case "${1:-}" in
+  --toolchain-cache)
+    shared=
+    if [[ -n ${XDG_CACHE_HOME:-} ]]; then
+      shared="${XDG_CACHE_HOME%/}/cpkt/toolchains"
+    elif [[ -n ${HOME:-} ]]; then
+      shared="${HOME%/}/.cache/cpkt/toolchains"
+    fi
+    cache=${CPKT_TOOLCHAIN_CACHE:-$shared}
+    cache=${cache%/}
+    [[ $cache == /* ]] || { printf 'Toolchain cache requires an absolute path\n' >&2; exit 1; }
+    if [[ $cache == "$shared" ]]; then exit 0; fi
+    kind=local-cache
+    set -- "$cache/roots" "$cache/archives" "$cache/locks"
+    ;;
   --artifact) kind=artifact; shift;;
   --artifact-directory) kind=artifact-directory; shift;;
   --local-cache) kind=local-cache; shift;;

@@ -32,13 +32,19 @@ with_cache_lock() {
   flock -u "$lock_fd"
   eval "exec ${lock_fd}>&-"
 }
+cache() {
+  if [[ -n "${CPKT_TOOLCHAIN_CACHE:-}" ]]; then printf '%s\n' "$CPKT_TOOLCHAIN_CACHE"
+  elif [[ -n "${XDG_CACHE_HOME:-}" ]]; then printf '%s/cpkt/toolchains\n' "$XDG_CACHE_HOME"
+  elif [[ -n "${HOME:-}" ]]; then printf '%s/.cache/cpkt/toolchains\n' "$HOME"
+  else die 'HOME, XDG_CACHE_HOME, or CPKT_TOOLCHAIN_CACHE is required'; fi
+}
 collection_id() {
   local br=$1 id
   id=$(basename -- "$br")
   [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || die "Bootlin collection identity contains unsupported characters: $id"
   printf '%s\n' "$id"
 }
-root() { local id=$1; printf '%s/roots/aflplusplus-%s-x86_64-linux-gnu-%s-r%s\n' "$resolved_cache" "$version" "$id" "$revision"; }
+root() { local id=$1; printf '%s/roots/aflplusplus-%s-x86_64-linux-gnu-%s-r%s\n' "$(cache)" "$version" "$id" "$revision"; }
 value() { sed -n "s/^$1=//p" <<<"$2" | tail -1; }
 ready() {
   local r=$1 id=$2 path
@@ -76,18 +82,18 @@ ensure() {
   require_native_host
   [[ -x "$bootlin" ]] || die "Bootlin resolver missing: $bootlin"
   "$bootlin" ensure x86_64-linux-gnu >/dev/null
-  local r d br id
+  local r c d br id
   d=$(bootlin_description); br=$(value root "$d"); id=$(collection_id "$br")
-  r=$(root "$id")
+  r=$(root "$id"); c=$(cache)
   if ready "$r" "$id"; then require_bootlin_runtime "$d"; return; fi
-  with_cache_lock "$resolved_cache/locks/aflplusplus-${version}-x86_64-linux-gnu.lock" ensure_locked
+  with_cache_lock "$c/locks/aflplusplus-${version}-x86_64-linux-gnu.lock" ensure_locked
 }
 
 ensure_locked() {
   require_native_host
-  local r archive desc cc cxx br id tmp src dl include_flag library_flag
+  local r c archive desc cc cxx br id tmp src dl include_flag library_flag
   local sysroot make_cc make_cxx link_flags compiler_bin
-  archive="$resolved_cache/archives/$archive_name"
+  c=$(cache); archive="$c/archives/$archive_name"
   desc=$(bootlin_description)
   cc=$(value cc "$desc"); cxx=$(value cxx "$desc"); br=$(value root "$desc")
   compiler_bin=$(dirname -- "$cc")
@@ -96,7 +102,7 @@ ensure_locked() {
   require_bootlin_runtime "$desc"
   ready "$r" "$id" && return
   [[ -x "$cc" && -x "$cxx" && -f "$br/include/gmp.h" ]] || die 'Bootlin GCC plugin headers are incomplete'
-  mkdir -p "$resolved_cache/archives"
+  mkdir -p "$c/archives"
   cpkt_restore_cached_archive "$archive" "$archive_sha256"
   if [[ ! -f "$archive" ]]; then
     rm -f "$archive"; dl="$archive.tmp.$$"
@@ -110,7 +116,7 @@ ensure_locked() {
     mv "$dl" "$archive"
     trap - EXIT HUP INT TERM
   fi
-  tmp=$(mktemp -d "$resolved_cache/.aflplusplus.XXXXXXXX")
+  tmp=$(mktemp -d "$c/.aflplusplus.XXXXXXXX")
   install_cleanup_trap -rf "$tmp"
   mkdir -p "$tmp/extract" "$tmp/root/bin" "$tmp/root/lib/afl"
   tar -xzf "$archive" -C "$tmp/extract"; src="$tmp/extract/AFLplusplus-$version"
@@ -144,7 +150,7 @@ report() {
   d=$(bootlin_description); br=$(value root "$d"); id=$(collection_id "$br"); r=$(root "$id")
   ready "$r" "$id" || die "AFL++ is not ready for $id; run: $0 ensure"
   require_bootlin_runtime "$d"
-  printf 'status=ready\nversion=%s\ncache=%s\nsource=aflplusplus\nroot=%s\nafl_fuzz=%s\nafl_showmap=%s\ncc=%s\ncxx=%s\nhelper=%s\n' "$version" "$resolved_cache" "$r" "$r/bin/afl-fuzz" "$r/bin/afl-showmap" "$r/bin/cpkt-afl-gcc" "$r/bin/cpkt-afl-g++" "$r/lib/afl"
+  printf 'status=ready\nversion=%s\ncache=%s\nsource=aflplusplus\nroot=%s\nafl_fuzz=%s\nafl_showmap=%s\ncc=%s\ncxx=%s\nhelper=%s\n' "$version" "$(cache)" "$r" "$r/bin/afl-fuzz" "$r/bin/afl-showmap" "$r/bin/cpkt-afl-gcc" "$r/bin/cpkt-afl-g++" "$r/lib/afl"
 }
 env_out() {
   local d br id r
@@ -154,9 +160,6 @@ env_out() {
   require_bootlin_runtime "$d"
   printf 'export CPKT_AFLPP_ROOT=%q\nexport AFL_PATH=%q\nexport AFL_CC=%q\nexport AFL_CXX=%q\nexport CC=%q\nexport CXX=%q\nexport PATH=%q\n' "$r" "$r/lib/afl" "$r/bin/bootlin-gcc" "$r/bin/bootlin-g++" "$r/bin/cpkt-afl-gcc" "$r/bin/cpkt-afl-g++" "$r/bin:$PATH"
 }
-case "${1:-}" in
-  ensure|discover|env) resolved_cache=$(cpkt_toolchain_cache_root) || exit 1 ;;
-esac
 case "${1:-}" in
   ensure) [[ $# -eq 1 ]] || die 'usage: cpkt-aflpp.sh ensure'; ensure;;
   discover) [[ $# -eq 1 ]] || die 'usage: cpkt-aflpp.sh discover'; report;;

@@ -24,7 +24,7 @@ for target in "${release_targets[@]}"; do
     exit 1
   fi
   mkdir -p -- "$workspace"
-  "$root/scripts/with_target_env.sh" "$target" "$resolver" smoke "$target" "$workspace"
+  "$root/scripts/with_target_env.sh" "$target" "$resolver" smoke "$target" "$workspace" "${MACOSX_DEPLOYMENT_TARGET:-}"
 done
 for target in "${release_targets[@]}"; do
   preset="$target-release"

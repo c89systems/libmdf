@@ -42,6 +42,7 @@ help:
 	  '  make clean                   Remove owned build/dist/extraction state; preserve shared caches'
 
 tools-native:
+	@scripts/require_build_path.sh --toolchain-cache
 	@scripts/cpkt-toolchains.sh ensure x86_64-linux-gnu
 	@scripts/cpkt-toolchains.sh ensure x86_64-linux-musl
 	@scripts/cpkt-aflpp.sh ensure
