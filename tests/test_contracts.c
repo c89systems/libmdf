@@ -1675,6 +1675,72 @@ static int test_attached_urls_in_quotes(void)
     return fails;
 }
 
+static int test_attached_urls_in_headings(void)
+{
+    static const char markdown[] = "# https://*a*/b next\n";
+    static const char *const memory_writes[] = {
+        "\033[1;32m#", " ", "\033[0m",
+        "\033[1;32mhttps://\033[1;32m\033[3m\033[34ma\033[0m\033[1;32m/b",
+        " ", "next", "\033[0m", "\n"
+    };
+    static const char *const file_writes[] = {
+        "\033[1;32m#", " ", "\033[0m",
+        "\033[1;32mhttps://", "\033[1;32m\033[3m\033[34ma", "\033[0m\033[1;32m/b",
+        " ", "next", "\033[0m", "\n"
+    };
+    static const size_t limits[] = {4096, 7};
+    static const size_t fragments[] = {1, 7, sizeof(markdown) - 1};
+    mdf_options opts;
+    mdf *renderer;
+    mdf_sink sink;
+    capture cap;
+    mdf_status st;
+    size_t i;
+    size_t j;
+    size_t offset;
+    size_t count;
+    int fails;
+
+    fails = 0;
+    for (i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
+        for (j = 0; j < sizeof(fragments) / sizeof(fragments[0]); j++) {
+            memset(&cap, 0, sizeof(cap));
+            mdf_options_init(&opts);
+            opts.ansi_mode = MDF_ANSI_ON;
+            opts.osc8 = 0;
+            opts.width = 80;
+            opts.write_trace.userdata = &cap;
+            opts.write_trace.emit = capture_trace;
+            sink.userdata = &cap;
+            sink.write = capture_write;
+            renderer = NULL;
+            st = mdf_create(MDF_FORMAT_ANSI, &opts, &renderer);
+            if (st == MDF_OK) st = mdf_set_word_buffer(renderer, limits[i], 0);
+            for (offset = 0; st == MDF_OK && offset < sizeof(markdown) - 1; offset += count) {
+                count = sizeof(markdown) - 1 - offset;
+                if (count > fragments[j]) count = fragments[j];
+                st = mdf_feed(renderer, markdown + offset, count, &sink);
+                if (st == MDF_OK) st = mdf_flush(renderer, &sink);
+            }
+            if (st == MDF_OK) st = mdf_finish_document(renderer, &sink);
+            fails += expect(st == MDF_OK && !cap.failed, "attached URL renders inside a heading");
+            if (i == 0) {
+                fails += expect_write_sequence(&cap, memory_writes,
+                                                sizeof(memory_writes) / sizeof(memory_writes[0]),
+                                                "heading style surrounds emphasis in the URL decision");
+            } else {
+                fails += expect_write_sequence(&cap, file_writes,
+                                                sizeof(file_writes) / sizeof(file_writes[0]),
+                                                "heading style surrounds emphasis in file-backed URL writes");
+            }
+            fails += expect_trace_matches_writes(&cap, "heading URL traces match sink writes");
+            if (renderer != NULL) renderer->destroy(renderer);
+            capture_free(&cap);
+        }
+    }
+    return fails;
+}
+
 static int test_quoted_list_attached_emphasis(void)
 {
     static const char markdown[] = "> - a*bcdef*\n";
@@ -2059,6 +2125,42 @@ static int test_long_fence_close(void)
             capture_free(&whole);
         }
     }
+    free(markdown);
+    return fails;
+}
+
+static int test_fence_padding_retention_limit(void)
+{
+    enum { padding = 66000 };
+    static const char open[] = "```text\n| Code |\n```";
+    static const char tail[] = "\n| Head |\n| --- |\n| Row |\n";
+    char *markdown;
+    mdf_options opts;
+    capture whole;
+    capture fed;
+    size_t i;
+    int fails;
+
+    markdown = (char *)malloc(sizeof(open) - 1 + padding + sizeof(tail));
+    if (markdown == NULL) return expect(0, "mixed fence padding fixture allocates");
+    memcpy(markdown, open, sizeof(open) - 1);
+    for (i = 0; i < padding; i++) {
+        markdown[sizeof(open) - 1 + i] = i % 2 == 0 ? ' ' : '\t';
+    }
+    memcpy(markdown + sizeof(open) - 1 + padding, tail, sizeof(tail));
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.width = 80;
+    fails = expect(render_capture(MDF_FORMAT_ANSI, &opts, markdown, 4096, &whole) == MDF_ERROR_PARSE &&
+                   !whole.failed, "source rendering rejects over-limit mixed fence padding");
+    fails += expect(incremental_capture(&opts, markdown, 1, &fed) == MDF_ERROR_PARSE &&
+                    !fed.failed, "bytewise rendering rejects over-limit mixed fence padding");
+    fails += expect_output_equals(&whole, "| Code |\n", "fence retention failure emits only decided code");
+    fails += expect_trace_matches_writes(&whole, "source fence retention failure traces match sink writes");
+    fails += expect_trace_matches_writes(&fed, "bytewise fence retention failure traces match sink writes");
+    fails += expect_capture_writes_equal(&fed, &whole, "fence retention failure preserves emission decisions");
+    capture_free(&fed);
+    capture_free(&whole);
     free(markdown);
     return fails;
 }
@@ -8212,12 +8314,14 @@ int main(int argc, char **argv)
         fails += test_punctuation_before_styled_url();
         fails += test_attached_emphasis_left_margin();
         fails += test_attached_urls_in_quotes();
+        fails += test_attached_urls_in_headings();
         fails += test_quoted_list_attached_emphasis();
         fails += test_nbsp_list_margins();
         fails += test_table_stream_decisions();
         fails += test_fenced_diagrams();
         fails += test_table_filter_after_fence();
         fails += test_long_fence_close();
+        fails += test_fence_padding_retention_limit();
         fails += test_plain_intraword_underscore_contract();
         fails += test_literal_nbsp_stream_contract();
         fails += test_escaped_markdown_contract();
@@ -8249,12 +8353,14 @@ int main(int argc, char **argv)
     fails += test_punctuation_before_styled_url();
     fails += test_attached_emphasis_left_margin();
     fails += test_attached_urls_in_quotes();
+    fails += test_attached_urls_in_headings();
     fails += test_quoted_list_attached_emphasis();
     fails += test_nbsp_list_margins();
     fails += test_table_stream_decisions();
     fails += test_fenced_diagrams();
     fails += test_table_filter_after_fence();
     fails += test_long_fence_close();
+    fails += test_fence_padding_retention_limit();
     fails += test_plain_intraword_underscore_contract();
     fails += test_literal_nbsp_stream_contract();
     fails += test_escaped_markdown_contract();

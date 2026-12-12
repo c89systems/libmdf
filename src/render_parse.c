@@ -9,6 +9,7 @@ struct parse_state {
     size_t prefix_len;
     size_t fence_close_ticks;
     size_t fence_tail_len;
+    size_t fence_tail_records;
     char fence_tail_byte;
     int fence_close_padding;
     int at_line_start;
@@ -4168,12 +4169,18 @@ static mdf_status retain_fence_byte(parse_state *ps, mdf_parser_impl *impl, char
     /* A repeated byte needs only a count. Keep completed runs in a temporary
      * file when mixed padding must remain available for literal replay. */
     if (ps->fence_tail_len > 0 && c != ps->fence_tail_byte) {
+        if (ps->fence_tail_records >= MDF_MAX_RETAINED_CONSTRUCT_BYTES / (sizeof(ps->fence_tail_len) + 1)) {
+            close_fence_tail(impl);
+            strcpy(impl->error, "closing fence padding exceeds the 65536-byte retention limit");
+            return MDF_ERROR_PARSE;
+        }
         if (impl->fence_tail == NULL) impl->fence_tail = tmpfile();
         if (impl->fence_tail == NULL ||
             fwrite(&ps->fence_tail_len, sizeof(ps->fence_tail_len), 1, impl->fence_tail) != 1 ||
             fputc((unsigned char)ps->fence_tail_byte, impl->fence_tail) == EOF) {
             return fence_tail_error(impl);
         }
+        ps->fence_tail_records++;
         ps->fence_tail_len = 0;
     }
     ps->fence_tail_byte = c;

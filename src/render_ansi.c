@@ -2571,7 +2571,8 @@ static int ansi_append_text(mdf_impl *impl, mdf_text_view text)
 
 /* Replay already composed decisions without introducing style/layout work at
  * storage boundaries. Prefix bytes belong only to the first emission. */
-static int ansi_emit_raw_source(mdf_impl *impl, mdf_sink *sink, const char *prefix, mdf_text_view text)
+static int ansi_emit_raw_source(mdf_impl *impl, mdf_sink *sink, int reset,
+                                const char *prefix, mdf_text_view text)
 {
     size_t off;
     size_t count;
@@ -2585,6 +2586,7 @@ static int ansi_emit_raw_source(mdf_impl *impl, mdf_sink *sink, const char *pref
                utf8_continuation_byte((char)ansi_source_byte(impl, text, off + count))) count--;
         if (count == 0 && off < text.len) count = ansi_source_decode(impl, text, off, &cp);
         if (mdf_emit_buffer_reset(impl) != 0 ||
+            (off == 0 && reset && mdf_emit_buffer_append_cstr(impl, "\033[0m") != 0) ||
             (off == 0 && prefix != NULL && mdf_emit_buffer_append_cstr(impl, prefix) != 0) ||
             ansi_append_text(impl, mdf_text_slice(text, off, count)) != 0) {
             mdf_impl_mark_oom(impl);
@@ -2600,29 +2602,43 @@ static int ansi_emit_attached_sources(mdf_impl *impl, mdf_sink *sink,
                                       mdf_text_view first, const char *style, mdf_text_view second,
                                       mdf_text_view suffix, int terminal_url)
 {
-    const char *reset;
+    const char *heading;
+    const char *leading;
+    int leading_reset;
+    int reset;
     int file_backed;
 
     if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
-    reset = suffix.len > 0 && MDF_ANSI_STYLED(impl) ? "\033[0m" : NULL;
+    reset = suffix.len > 0 && MDF_ANSI_STYLED(impl);
+    heading = reset && impl->heading_open ? ansi_heading_style(impl, impl->heading_level) : NULL;
+    leading = impl->heading_style_pending_prefix || impl->heading_style_suspended ? heading : NULL;
+    leading_reset = leading != NULL && impl->ansi_pending_style_reset;
     file_backed = (first.parts[0].word != NULL && first.parts[0].word->file != NULL) ||
                   (second.parts[0].word != NULL && second.parts[0].word->file != NULL);
     if (file_backed && first.len + second.len + suffix.len > impl->word_memory_limit) {
-        if (ansi_emit_raw_source(impl, sink, NULL, first) != 0 ||
-            ansi_emit_raw_source(impl, sink, MDF_ANSI_STYLED(impl) ? style : NULL, second) != 0 ||
-            (suffix.len > 0 && ansi_emit_raw_source(impl, sink, reset, suffix) != 0)) return -1;
+        if (ansi_emit_raw_source(impl, sink, leading_reset, leading, first) != 0 ||
+            ansi_emit_raw_source(impl, sink, 0, MDF_ANSI_STYLED(impl) ? style : NULL, second) != 0 ||
+            (suffix.len > 0 && ansi_emit_raw_source(impl, sink, reset, heading, suffix) != 0)) return -1;
     } else {
-        if (mdf_emit_buffer_reset(impl) != 0 || ansi_append_text(impl, first) != 0 ||
+        if (mdf_emit_buffer_reset(impl) != 0 ||
+            (leading_reset && mdf_emit_buffer_append_cstr(impl, "\033[0m") != 0) ||
+            (leading != NULL && mdf_emit_buffer_append_cstr(impl, leading) != 0) ||
+            ansi_append_text(impl, first) != 0 ||
             (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append_cstr(impl, style) != 0) ||
             ansi_append_text(impl, second) != 0 ||
-            (reset != NULL && mdf_emit_buffer_append_cstr(impl, reset) != 0) ||
+            (reset && mdf_emit_buffer_append_cstr(impl, "\033[0m") != 0) ||
+            (heading != NULL && mdf_emit_buffer_append_cstr(impl, heading) != 0) ||
             (suffix.len > 0 && ansi_append_text(impl, suffix) != 0)) {
             mdf_impl_mark_oom(impl);
             return -1;
         }
         if (mdf_emit_buffer_commit(impl, sink) != 0) return -1;
     }
-    if (reset != NULL) impl->quote_text_open = 0;
+    if (reset) impl->quote_text_open = 0;
+    if (heading != NULL) {
+        impl->heading_style_pending_prefix = 0;
+        impl->heading_style_suspended = 0;
+    }
     if (terminal_url) {
         ansi_update_source_output_state(impl, first, 1);
         ansi_update_source_output_state(impl, second, 1);
@@ -2857,7 +2873,7 @@ static int ansi_emit_text(mdf_impl *impl, mdf_sink *sink, mdf_text_view text, co
         else if (off == 0)
             result = ansi_emit_visible_source(impl, sink, mdf_text_slice(text, off, count), is_url);
         else {
-            result = ansi_emit_raw_source(impl, sink, NULL, mdf_text_slice(text, off, count));
+            result = ansi_emit_raw_source(impl, sink, 0, NULL, mdf_text_slice(text, off, count));
             if (result == 0)
                 ansi_update_source_output_state(impl, mdf_text_slice(text, off, count),
                     ansi_terminal_link_wrap(impl) && (is_url || impl->ansi_soft_wrap_line));
@@ -2918,10 +2934,10 @@ static int ansi_emit_styled_source_reset_suffix(mdf_impl *impl, mdf_sink *sink, 
         if (style_len > 0) impl->heading_style_pending_prefix = 0;
         if (url_suffix) {
             if (mdf_text_join(&joined, text, suffix) != 0 ||
-                ansi_emit_raw_source(impl, sink, style_len > 0 ? style : NULL, joined) != 0) return -1;
-        } else if (ansi_emit_raw_source(impl, sink, style_len > 0 ? style : NULL, text) != 0) return -1;
+                ansi_emit_raw_source(impl, sink, 0, style_len > 0 ? style : NULL, joined) != 0) return -1;
+        } else if (ansi_emit_raw_source(impl, sink, 0, style_len > 0 ? style : NULL, text) != 0) return -1;
         if (reset_len > 0 && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
-        if (!url_suffix && suffix.len > 0 && ansi_emit_raw_source(impl, sink, quote_text, suffix) != 0) return -1;
+        if (!url_suffix && suffix.len > 0 && ansi_emit_raw_source(impl, sink, 0, quote_text, suffix) != 0) return -1;
         impl->quote_text_open = quote_text_len > 0;
         if (url_suffix) {
             ansi_update_source_output_state(impl, text, ansi_terminal_link_wrap(impl));
@@ -4908,7 +4924,7 @@ static int ansi_write_source_code_segment_with_prefix(mdf_impl *impl, mdf_sink *
         if (has_prefix || source.len > 0) {
             if (source.len > 0 && ansi_ensure_left_margin(impl, sink) != 0) return -1;
             if (source.len > 4096 && source.parts[0].word != NULL && source.parts[0].word->file != NULL && prefix == NULL) {
-                if (ansi_emit_raw_source(impl, sink, NULL, source) != 0) return -1;
+                if (ansi_emit_raw_source(impl, sink, 0, NULL, source) != 0) return -1;
                 ansi_update_visible_source_state(impl, source);
                 return 0;
             }
