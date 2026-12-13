@@ -1495,6 +1495,9 @@ static int test_punctuation_and_attached_wrapping(void)
         const char *writes[9];
     } cases[] = {
         {"example.com?next=/a/long/path\n", 15, 2, {"example.com?next=/a/long/path", "\n"}},
+        {"example.*com*/long/path\n", 8, 2, {"example.\033[3m\033[34mcom\033[0m/long/path", "\n"}},
+        {"https://x*y*/z**a**/b\n", 14, 3,
+         {"https://x\033[3m\033[34my\033[0m/z", "\033[1m\033[1;37ma\033[0m/b", "\n"}},
         {"example.com!next=/a/long/path\n", 15, 2, {"example.com!next=/a/long/path", "\n"}},
         {"# https://*abc*\n", 8, 6, {"\033[1;32m#", " ", "\033[0m",
                                     "\033[1;32mhttps://\033[1;32m\033[3m\033[34mabc", "\033[0m", "\n"}},
@@ -1570,6 +1573,41 @@ static int test_punctuation_before_styled_url(void)
     return fails;
 }
 
+static int test_attached_url_decisions(void)
+{
+    static const char *const writes[] = {"https://xy/z", "a/b", " ", "next", "\n"};
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    int fails;
+
+    memset(&cap, 0, sizeof(cap));
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.width = 14;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK)
+        return expect(0, "attached URL renderer creates");
+    fails = feed_bytewise(inst, &sink, &cap, "https://x*y*/z*");
+    fails += expect_write_sequence(&cap, writes, 1, "next opener commits the completed URL span");
+    fails += expect_trace_matches_writes(&cap, "first URL span trace matches the sink");
+    fails += feed_bytewise(inst, &sink, &cap, "*a**/b ");
+    fails += expect_write_sequence(&cap, writes, 2, "space commits the URL tail without a hard wrap");
+    fails += expect_trace_matches_writes(&cap, "completed URL traces match the sink");
+    fails += feed_bytewise(inst, &sink, &cap, "next\n");
+    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "attached URL stream finishes");
+    fails += expect_write_sequence(&cap, writes, 5, "ordinary text resumes after terminal autowrap");
+    fails += expect_trace_matches_writes(&cap, "finished URL traces match the sink");
+    inst->destroy(inst);
+    capture_free(&cap);
+    return fails;
+}
+
 static int test_attached_emphasis_left_margin(void)
 {
     static const struct {
@@ -1593,6 +1631,9 @@ static int test_attached_emphasis_left_margin(void)
          {"  ", "example.com\033[3m\033[34m/docs", "\033[0m", "\n", "  ", "next", "\n"}},
         {"https://x*y*/z ok\n", 13, 5,
          {"  ", "https://x\033[3m\033[34my\033[0m/z", " ", "ok", "\n"}},
+        {"https://x*y*/z**a**/b*c*/d ok\n", 14, 7,
+         {"  ", "https://x\033[3m\033[34my\033[0m/z", "\033[1m\033[1;37ma\033[0m/b",
+          "\033[3m\033[34mc\033[0m/d", " ", "ok", "\n"}},
         {"https://x*y*/z_1?a&amp;b ok\n", 13, 5,
          {"  ", "https://x\033[3m\033[34my\033[0m/z_1?a&b", " ", "ok", "\n"}},
         {"https://x*y*/z?e=1&x", 13, 3,
@@ -8331,6 +8372,7 @@ int main(int argc, char **argv)
         fails += test_punctuation_and_attached_wrapping();
         fails += test_punctuation_before_styled_url();
         fails += test_attached_emphasis_left_margin();
+        fails += test_attached_url_decisions();
         fails += test_attached_urls_in_quotes();
         fails += test_attached_urls_in_headings();
         fails += test_quoted_list_attached_emphasis();
@@ -8370,6 +8412,7 @@ int main(int argc, char **argv)
     fails += test_punctuation_and_attached_wrapping();
     fails += test_punctuation_before_styled_url();
     fails += test_attached_emphasis_left_margin();
+    fails += test_attached_url_decisions();
     fails += test_attached_urls_in_quotes();
     fails += test_attached_urls_in_headings();
     fails += test_quoted_list_attached_emphasis();
