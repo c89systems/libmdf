@@ -1739,6 +1739,28 @@ static int test_attached_word_storage_decisions(void)
         "\033[1;32mhttps://", "\033[1;32m\033[3m\033[34ma", "\033[0m\033[1;32m/b",
         " ", "next", "\033[0m", "\n"
     };
+    static const char heading_end[] = "# https://x*y* next\n";
+    static const char *const heading_end_memory[] = {
+        "\033[1;32m#", " ", "\033[0m",
+        "\033[1;32mhttps://x\033[1;32m\033[3m\033[34my",
+        "\033[0m\033[1;32m ", "next", "\033[0m", "\n"
+    };
+    static const char *const heading_end_file[] = {
+        "\033[1;32m#", " ", "\033[0m",
+        "\033[1;32mhttps://x", "\033[1;32m\033[3m\033[34my",
+        "\033[0m\033[1;32m ", "next", "\033[0m", "\n"
+    };
+    static const char *const heading_adjacent[] = {
+        "\033[1;32m#", " ", "\033[0m",
+        "\033[1;32mhttps://x\033[1;32m\033[3m\033[34my",
+        "\033[0m\033[1;32m\033[1m\033[1;37mz",
+        "\033[0m\033[1;32m ", "next", "\033[0m", "\n"
+    };
+    static const char entities[] = "x*y*foo&nbsp;&nbsp;bar\n";
+    static const char *const wide_entities[] = {"xy", "foo  bar", "\n"};
+    static const char *const narrow_entities[] = {"xy", "\n", "foo  bar", "\n"};
+    static const char *const file_entities[] = {"xy", "\n", "foo ", " bar", "\n"};
+    static const char *const punctuation_entity[] = {"xy", "\n", "foo! bar", "\n"};
     static const char adjacent[] = "https://x*y***z**/end\n";
     static const char *const adjacent_memory[] = {
         "https://x\033[3m\033[34my", "\033[0m\033[1m\033[1;37mz\033[0m/end", "\n"
@@ -1760,6 +1782,14 @@ static int test_attached_word_storage_decisions(void)
     } cases[] = {
         {heading, 4096, 80, 1, memory_writes, 8},
         {heading, 7, 80, 1, file_writes, 10},
+        {heading_end, 4096, 80, 1, heading_end_memory, 8},
+        {heading_end, 7, 80, 1, heading_end_file, 9},
+        {"# https://x*y***z** next\n", 4096, 80, 1, heading_adjacent, 9},
+        {entities, 4096, 80, 0, wide_entities, 3},
+        {entities, 4096, 8, 0, narrow_entities, 4},
+        {entities, 4, 8, 0, file_entities, 5},
+        {"x*y*foo&#160;&#xA0;bar\n", 4096, 8, 0, narrow_entities, 4},
+        {"x*y*foo!&nbsp;bar\n", 4096, 8, 0, punctuation_entity, 4},
         {adjacent, 4096, 80, 1, adjacent_memory, 3},
         {adjacent, 4, 80, 1, adjacent_file, 5},
         {"x*y*foo!bar\n", 4096, 7, 0, punctuation, 5},

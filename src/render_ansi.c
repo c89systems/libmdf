@@ -2619,7 +2619,8 @@ static int ansi_emit_attached_sources(mdf_impl *impl, mdf_sink *sink,
     reset = suffix.len > 0 && MDF_ANSI_STYLED(impl);
     heading = MDF_ANSI_STYLED(impl) && impl->heading_open && (terminal_url || reset) ?
               ansi_heading_style(impl, impl->heading_level) : NULL;
-    leading = (impl->heading_style_pending_prefix || impl->heading_style_suspended) ? heading : NULL;
+    leading = first.len > 0 && (impl->heading_style_pending_prefix || impl->heading_style_suspended) ?
+              heading : NULL;
     leading_reset = MDF_ANSI_STYLED(impl) && impl->ansi_pending_style_reset;
     file_backed = (first.parts[0].word != NULL && first.parts[0].word->file != NULL) ||
                   (second.parts[0].word != NULL && second.parts[0].word->file != NULL);
@@ -2647,7 +2648,8 @@ static int ansi_emit_attached_sources(mdf_impl *impl, mdf_sink *sink,
     if (leading_reset || reset) impl->quote_text_open = 0;
     if (heading != NULL) {
         impl->heading_style_pending_prefix = 0;
-        impl->heading_style_suspended = 0;
+        /* Only a plain suffix has already restored the heading after emphasis. */
+        impl->heading_style_suspended = suffix.len == 0;
     }
     if (terminal_url) {
         ansi_update_source_output_state(impl, first, 1);
@@ -9244,6 +9246,14 @@ static int ansi_replay_plain_tail(mdf_impl *impl, mdf_sink *sink, mdf_text_view 
 
     for (i = 0; i < text.len; i++) {
         c = (char)ansi_source_byte(impl, text, i);
+        /* Source whitespace ends the probe. Only nonbreaking entities can
+         * contribute a space inside the retained suffix. */
+        if (c == ' ') {
+            if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE)
+                impl->ansi_punct_pending = ANSI_PUNCT_NONE;
+            if (ansi_write_visible_nbsp(impl, sink) != 0) return -1;
+            continue;
+        }
         if (impl->ansi_punct_pending >= ANSI_PUNCT_SENTENCE) {
             consumed = ansi_resolve_sentence_punctuation(impl, sink, c);
             if (consumed < 0) return -1;
