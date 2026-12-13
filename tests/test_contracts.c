@@ -1581,7 +1581,7 @@ static int test_punctuation_before_styled_url(void)
 static int test_interrupted_inline_decisions(void)
 {
     static const char *const prefixes[] = {
-        "hello!\342", "hello!\342\200", "hello?\302", "https:", "https:/",
+        "hello!\342", "hello!\342\200", "hello?\302", "https:", "https:/", "https:*", "https:**/**",
         "a*b*cdefgh*ij*&am", "a*b*cdefgh**", "https://x*y*/z("
     };
     static const char *const writes[] = {"next", "\n"};
@@ -1621,6 +1621,85 @@ static int test_interrupted_inline_decisions(void)
     return fails;
 }
 
+static int test_rejected_styled_schemes(void)
+{
+    static const char *const inputs[] = {
+        "foo:* end", "foo:_*end", "foo:** end", "foo:*** end", "foo:__ end",
+        "foo:*bar* end", "foo:__bar__ end", "foo:/*x* end", "foo:*/x* end",
+        "foo:*/*x end", "foo:*/**x* end", "foo:*", "foo:_", "foo:/*", "foo:*/*",
+        "foo:*\\*x", "foo:*&amp;end", "foo:*\nend", "foo:*\tend", "foo:*_end"
+    };
+    static const struct {
+        const char *pending;
+        const char *reject;
+        const char *rest;
+        const char *writes[4];
+        size_t count;
+    } steps[] = {
+        {"foo:*", " ", "end", {"foo:", " ", "end", "\n"}, 4},
+        {"foo:_", "*", "end", {"foo:", "*end", "\n"}, 3},
+        {"foo:/**", "x", "**", {"foo:", "/x", "\n"}, 3},
+        {"foo:*/", "x", "*", {"foo:", "/x", "\n"}, 3}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture control;
+    capture whole;
+    capture split;
+    size_t i;
+    int styled;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 80;
+    opts.osc8 = 0;
+    /* At this width a right margin disables URL autowrap without affecting
+     * layout. Rejected schemes must follow those ordinary inline decisions. */
+    for (styled = 0; styled <= 1; styled++) {
+        opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+            opts.margin_right = 1;
+            fails += expect(incremental_capture(&opts, inputs[i], 1, &control) == MDF_OK, inputs[i]);
+            opts.margin_right = 0;
+            memset(&whole, 0, sizeof(whole));
+            fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, inputs[i], strlen(inputs[i]), &whole) == MDF_OK,
+                            inputs[i]);
+            fails += expect(incremental_capture(&opts, inputs[i], 1, &split) == MDF_OK, inputs[i]);
+            fails += expect_trace_matches_writes(&control, inputs[i]);
+            fails += expect_trace_matches_writes(&whole, inputs[i]);
+            fails += expect_trace_matches_writes(&split, inputs[i]);
+            fails += expect_capture_writes_equal(&whole, &control, inputs[i]);
+            fails += expect_capture_writes_equal(&split, &control, inputs[i]);
+            capture_free(&control);
+            capture_free(&whole);
+            capture_free(&split);
+        }
+    }
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.write_trace.userdata = &split;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &split;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        memset(&split, 0, sizeof(split));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += feed_bytewise(inst, &sink, &split, steps[i].pending);
+        fails += expect(!split.write_count && !split.trace_count, steps[i].pending);
+        fails += feed_bytewise(inst, &sink, &split, steps[i].reject);
+        fails += expect_write_sequence(&split, steps[i].writes, 1, steps[i].pending);
+        fails += expect_trace_matches_writes(&split, steps[i].pending);
+        fails += feed_bytewise(inst, &sink, &split, steps[i].rest);
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, steps[i].pending);
+        fails += expect_write_sequence(&split, steps[i].writes, steps[i].count, steps[i].pending);
+        fails += expect_trace_matches_writes(&split, steps[i].pending);
+        inst->destroy(inst);
+        capture_free(&split);
+    }
+    return fails;
+}
+
 static int test_url_transition_decisions(void)
 {
     static const struct {
@@ -1633,6 +1712,8 @@ static int test_url_transition_decisions(void)
         {"w*w*w*", ".", "example*.com", {"www", ".example.com", "\n"}},
         {"https*:*//localhost/path", " ", "", {"https://localhost/path", "\n"}},
         {"htt*ps:/*/localhost/path", " ", "", {"https://localhost/path", "\n"}},
+        {"https:_/_/localhost", " ", "", {"https://localhost", "\n"}},
+        {"https:***/******", "/", "***localhost", {"https:/", "/localhost", "\n"}},
         {"https:*/*/localhost/path", " ", "", {"https://localhost/path", "\n"}},
         {"https:/*/*localhost/path", " ", "", {"https://localhost/path", "\n"}},
         {"https*:*/*", "/", "*localhost/path", {"https:/", "/localhost/path", "\n"}},
@@ -8688,6 +8769,7 @@ int main(int argc, char **argv)
     fails += test_punctuation_before_styled_url();
     fails += test_attached_emphasis_left_margin();
     fails += test_interrupted_inline_decisions();
+    fails += test_rejected_styled_schemes();
     fails += test_url_transition_decisions();
     fails += test_url_span_placements();
     fails += test_attached_url_decisions();

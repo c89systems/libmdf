@@ -196,6 +196,8 @@ typedef struct mdf_impl {
     char ansi_prev_char;
     int ansi_punct_pending;
     int ansi_uri_scheme_pending;
+    char ansi_scheme_markup[10]; /* Triple opener, slash, closer and next opener. */
+    size_t ansi_scheme_markup_len;
     int ansi_escape_pending;
     int ansi_literal_underscore_run;
     mdf_word_storage word;

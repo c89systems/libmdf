@@ -3940,6 +3940,24 @@ int ansi_space_boundary_ready(const mdf_impl *impl)
     return last != ' ' && last != '\t';
 }
 
+/* Keep the colon in its original word until two visible slashes prove a
+ * scheme. On rejection emit the colon first, then parse the intervening
+ * markup with exactly the same state as ordinary post-colon text. */
+static int ansi_finish_scheme_markup(mdf_impl *impl, mdf_sink *sink, int confirmed)
+{
+    size_t len;
+    int slash;
+
+    len = impl->ansi_scheme_markup_len;
+    if (len == 0) return 0;
+    slash = impl->ansi_uri_scheme_pending == ANSI_URI_SCHEME_PENDING_SLASH;
+    impl->ansi_scheme_markup_len = 0;
+    impl->ansi_uri_scheme_pending = 0;
+    if (!confirmed && ansi_flush_word(impl, sink) != 0) return -1;
+    if (slash && ansi_write_visible_char(impl, sink, '/') != 0) return -1;
+    return ansi_process_text(impl, sink, impl->ansi_scheme_markup, len);
+}
+
 int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
 {
     int consumed;
@@ -3947,7 +3965,8 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
 
     /* Replay can leave the last span pending after emitting its prefix. */
     attached = impl->inline_emph_after_word;
-    if (ansi_finish_url_probe(impl, sink, 0) != 0) return -1;
+    if (ansi_finish_url_probe(impl, sink, 0) != 0 ||
+        ansi_finish_scheme_markup(impl, sink, 0) != 0) return -1;
     if (impl->inline_emph_pending && attached && ansi_inline_boundary_ready(impl)) {
         if (ansi_inline_emit_pending_emphasis(impl, sink,
                 impl->inline_emph_after_word ? 0 : impl->ansi_word_cols) != 0) return -1;
@@ -5136,7 +5155,8 @@ int ansi_flush_pre_code_buffer(mdf_impl *impl, mdf_sink *sink)
 
 int ansi_inline_flush_literal(mdf_impl *impl, mdf_sink *sink)
 {
-    if (ansi_finish_url_probe(impl, sink, 0) != 0) return -1;
+    if (ansi_finish_url_probe(impl, sink, 0) != 0 ||
+        ansi_finish_scheme_markup(impl, sink, 0) != 0) return -1;
     if (impl->ansi_escape_pending) {
         impl->ansi_escape_pending = 0;
         if (ansi_process_escaped_char(impl, sink, '\\') != 0) return -1;
@@ -9235,8 +9255,7 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
         if (c == ':' && ansi_source_ends_with_uri_scheme(impl, mdf_text_word(&impl->word))) {
             if (next == '/' || next == '\0' ||
                 (ansi_terminal_link_wrap(impl) && (next == '*' || next == '_'))) {
-                /* A source chunk can split ://.  Hold this word only until
-                 * the next two bytes prove it is a URI continuation. */
+                /* A feed or style boundary can split the visible ://. */
                 impl->ansi_uri_scheme_pending = ANSI_URI_SCHEME_PENDING_COLON;
                 return 0;
             }
@@ -9538,6 +9557,28 @@ static int ansi_probe_attached_url(mdf_impl *impl, mdf_sink *sink, char c)
     return 1;
 }
 
+/* Only emphasis runs can intervene between the colon and the slashes.
+ * The deciding byte always goes through normal inline parsing. */
+static int ansi_probe_scheme_markup(mdf_impl *impl, mdf_sink *sink, char c)
+{
+    char *markup;
+    const char *slash;
+    size_t len;
+    int first_slash;
+
+    markup = impl->ansi_scheme_markup;
+    len = impl->ansi_scheme_markup_len;
+    slash = (const char *)memchr(markup, '/', len);
+    first_slash = impl->ansi_uri_scheme_pending == ANSI_URI_SCHEME_PENDING_SLASH || slash != NULL;
+    if (c == '/' && first_slash) return ansi_finish_scheme_markup(impl, sink, 1);
+    if (len == sizeof(impl->ansi_scheme_markup) ||
+        (c != '/' && c != '*' && c != '_') ||
+        (c != '/' && slash == NULL && (len == 3 || (len && markup[0] != c))))
+        return ansi_finish_scheme_markup(impl, sink, 0);
+    markup[impl->ansi_scheme_markup_len++] = c;
+    return 1;
+}
+
 static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len)
 {
     size_t i;
@@ -9546,6 +9587,12 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
 
     for (i = 0; i < len; i++) {
         c = src[i];
+        if (impl->ansi_scheme_markup_len ||
+            (impl->ansi_uri_scheme_pending && (c == '*' || c == '_') && ansi_terminal_link_wrap(impl))) {
+            consumed = ansi_probe_scheme_markup(impl, sink, c);
+            if (consumed < 0) return -1;
+            if (consumed) continue;
+        }
         if (impl->inline_emph_pending && impl->inline_emph_after_word &&
             !impl->url_probe_replay && !impl->inline_emph_url_suffix_start &&
             !impl->inline_emph_url_emitted && impl->inline_mode == 0 && ansi_terminal_link_wrap(impl)) {
@@ -9664,14 +9711,6 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
         case 0:
 reprocess_inline_char:
             if (impl->ansi_uri_scheme_pending) {
-                if ((c == '*' || c == '_') && ansi_terminal_link_wrap(impl)) {
-                    int slash;
-
-                    slash = impl->ansi_uri_scheme_pending == ANSI_URI_SCHEME_PENDING_SLASH;
-                    impl->ansi_uri_scheme_pending = 0;
-                    if (slash && ansi_write_visible_char(impl, sink, '/') != 0) return -1;
-                    goto reprocess_inline_char;
-                }
                 if (c == '/' &&
                     impl->ansi_uri_scheme_pending == ANSI_URI_SCHEME_PENDING_COLON) {
                     impl->ansi_uri_scheme_pending = ANSI_URI_SCHEME_PENDING_SLASH;
@@ -11789,6 +11828,7 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
             return ansi_process_literal_text(self, sink, token->text, token->len);
         return ansi_process_text(impl, sink, token->text, token->len);
     case MDF_TOKEN_NEWLINE:
+        if (ansi_finish_scheme_markup(impl, sink, 0) != 0) return -1;
         if (ansi_flush_pending_list_marker_if_any(impl, sink) != 0) return -1;
         if (token->level < 0 && impl->list_item_open && !impl->in_pre) {
             return 0;
