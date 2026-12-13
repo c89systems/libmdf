@@ -9262,6 +9262,8 @@ static int ansi_replay_plain_tail(mdf_impl *impl, mdf_sink *sink, mdf_text_view 
         next = i + 1 < text.len ? (char)ansi_source_byte(impl, text, i + 1) : '\0';
         if (ansi_handle_plain_visible_char(impl, sink, c, next, 0) != 0) return -1;
     }
+    if (impl->word.len > 0 && !impl->word.truncated)
+        impl->word.escaped_tail = impl->emph_word.escaped_tail;
     return 0;
 }
 
@@ -9299,6 +9301,18 @@ static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
     if (!word->truncated && word->len > 0) word->escaped_tail = c == '\\';
     return rc;
 }
+
+static int ansi_resolve_pending_punctuation(mdf_impl *impl, mdf_sink *sink, char c)
+{
+    /* Escapes, entities and emphasis resolve their own continuation.
+     * An already-started UTF-8 sequence must resolve first. */
+    if (impl->ansi_punct_pending > ANSI_PUNCT_SENTENCE ||
+        (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE && !impl->ansi_escape_pending &&
+         impl->inline_mode != 6 && c != '\\' && c != '&' && c != '*' && c != '_'))
+        return ansi_resolve_sentence_punctuation(impl, sink, c);
+    return 0;
+}
+
 static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len)
 {
     size_t i;
@@ -9307,15 +9321,9 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
 
     for (i = 0; i < len; i++) {
         c = src[i];
-        /* Escapes, entities and emphasis resolve their own continuation.
-         * An already-started UTF-8 sequence must resolve first. */
-        if (impl->ansi_punct_pending > ANSI_PUNCT_SENTENCE ||
-            (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE && !impl->ansi_escape_pending &&
-             impl->inline_mode != 6 && c != '\\' && c != '&' && c != '*' && c != '_')) {
-            consumed = ansi_resolve_sentence_punctuation(impl, sink, c);
-            if (consumed < 0) return -1;
-            if (consumed) continue;
-        }
+        consumed = ansi_resolve_pending_punctuation(impl, sink, c);
+        if (consumed < 0) return -1;
+        if (consumed) continue;
         if (c != '_') impl->ansi_literal_underscore_run = 0;
         if (impl->ansi_escape_pending) {
             impl->ansi_escape_pending = 0;
@@ -9455,8 +9463,10 @@ reprocess_inline_char:
             }
             if (impl->inline_outer_paren_candidate) {
                 if (impl->inline_emph_url_suffix_start != 0 &&
-                    (c == '[' || c == '`' || c == '*' || c == '_') &&
-                    ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
+                    (c == '[' || c == '`' || c == '*' || c == '_')) {
+                    if (ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0 ||
+                        ansi_resolve_pending_punctuation(impl, sink, '(') < 0) return -1;
+                }
                 if (c == '[') {
                     impl->inline_outer_paren_candidate = 0;
                     ansi_begin_inline_link_text(impl, 1);
@@ -9509,6 +9519,11 @@ reprocess_inline_char:
                     continue;
                 } else {
                     if (ansi_inline_emit_pending_emphasis(impl, sink, impl->inline_emph_after_word ? 0 : impl->ansi_word_cols) != 0) return -1;
+                    /* Replaying a rejected suffix can leave punctuation waiting
+                     * for this delimiter, before any bytes of the next span. */
+                    consumed = ansi_resolve_pending_punctuation(impl, sink, c);
+                    if (consumed < 0) return -1;
+                    if (consumed) continue;
                     if (impl->inline_mode == 0 && c != ' ' && c != '\n') {
                         impl->ansi_active_inline_style = NULL;
                     }

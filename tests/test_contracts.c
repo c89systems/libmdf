@@ -1772,6 +1772,15 @@ static int test_attached_word_storage_decisions(void)
     static const char *const styled_tail[] = {"x\033[3m\033[34my", "\033[0mfoo!", "\n", "bar", "\n"};
     static const char *const quoted_tail[] = {"xy", "\n", "foo!", "\"bar", "\n"};
     static const char *const colon_tail[] = {"xy", "foo:", "\n", "bar", "\n"};
+    static const char *const literal_label[] = {"foox", "?", "[\302\240hi]", "\n"};
+    static const char *const linked_label[] = {"foox", "?", "\302\240hi", " ", "(url)", "\n"};
+    static const char *const quoted_label[] = {"foox", "!", "[\342\200\235hi]", "\n"};
+    static const char *const paren_code[] = {"foox", "?", "(\302\240hi", ")", "\n"};
+    static const char *const styled_escape[] = {
+        "foo\033[3m\033[34mx", "\033[0mabc\\\033[3m\033[34mbold", "\033[0m", "\n"
+    };
+    static const char *const escaped_tail[] = {"foox", "abc\\bold", "\n"};
+    static const char *const escaped_file[] = {"foox", "abc\\", "bold", "\n"};
     static const struct {
         const char *markdown;
         size_t limit;
@@ -1796,7 +1805,14 @@ static int test_attached_word_storage_decisions(void)
         {"x*y*foo!bar\n", 4, 7, 0, punctuation, 5},
         {"x*y*foo!bar\n", 4096, 7, 1, styled_tail, 5},
         {"x*y*foo!&quot;bar\n", 4, 8, 0, quoted_tail, 5},
-        {"x*y*foo:bar\n", 4, 7, 0, colon_tail, 5}
+        {"x*y*foo:bar\n", 4, 7, 0, colon_tail, 5},
+        {"foo*x*?[\302\240hi]\n", 4096, 80, 0, literal_label, 4},
+        {"foo*x*?[\302\240hi](url)\n", 4096, 80, 0, linked_label, 6},
+        {"foo*x*![\342\200\235hi]\n", 4096, 80, 0, quoted_label, 4},
+        {"foo*x*?(`\302\240hi`)\n", 4096, 80, 0, paren_code, 5},
+        {"foo*x*abc\\\\*bold*\n", 4096, 80, 1, styled_escape, 4},
+        {"foo*x*abc\\\\*bold*\n", 4096, 80, 0, escaped_tail, 3},
+        {"foo*x*abc\\\\*bold*\n", 4, 80, 0, escaped_file, 4}
     };
     static const size_t fragments[] = {1, 7, 4096};
     size_t length;
