@@ -1581,6 +1581,7 @@ static int test_punctuation_before_styled_url(void)
 static int test_attached_url_decisions(void)
 {
     static const char *const writes[] = {"https://xy/z", "a/b", " ", "next", "\n"};
+    static const char *const bare[] = {" ", "abcdefghi", "jkl.com/path", "\n"};
     mdf_options opts;
     mdf_sink sink;
     mdf *inst;
@@ -1608,6 +1609,24 @@ static int test_attached_url_decisions(void)
     fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "attached URL stream finishes");
     fails += expect_write_sequence(&cap, writes, 5, "ordinary text resumes after terminal autowrap");
     fails += expect_trace_matches_writes(&cap, "finished URL traces match the sink");
+    inst->destroy(inst);
+    capture_free(&cap);
+
+    memset(&cap, 0, sizeof(cap));
+    opts.width = 6;
+    opts.margin_left = 1;
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK)
+        return fails + expect(0, "bare URL renderer creates");
+    fails += feed_bytewise(inst, &sink, &cap, "abc*def*ghi*jkl*.com");
+    fails += expect(cap.write_count == 0 && cap.trace_count == 0,
+                    "the unresolved host waits across both emphasis spans");
+    fails += feed_bytewise(inst, &sink, &cap, "/");
+    fails += expect_write_sequence(&cap, bare, 2, "path separator commits the first styled URL span");
+    fails += expect_trace_matches_writes(&cap, "bare URL decision matches the sink");
+    fails += feed_bytewise(inst, &sink, &cap, "path\n");
+    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "bare URL stream finishes");
+    fails += expect_write_sequence(&cap, bare, 4, "margin and styles preserve the complete bare URL");
+    fails += expect_trace_matches_writes(&cap, "finished bare URL traces match the sink");
     inst->destroy(inst);
     capture_free(&cap);
     return fails;
@@ -1781,6 +1800,13 @@ static int test_attached_word_storage_decisions(void)
     };
     static const char *const escaped_tail[] = {"foox", "abc\\bold", "\n"};
     static const char *const escaped_file[] = {"foox", "abc\\", "bold", "\n"};
+    static const char *const late_url[] = {"abcdefghi", "jkl.com/path", "\n"};
+    static const char *const late_url_file[] = {"abc", "def", "ghi", "jkl", ".com/path", "\n"};
+    static const char *const late_url_styled[] = {
+        "abc\033[3m\033[34mdef\033[0mghi", "\033[3m\033[34mjkl\033[0m.com/path", "\n"
+    };
+    static const char *const escaped_mark[] = {"abcdef", "\n", "ghi!jkl", "\n"};
+    static const char *const escaped_mark_file[] = {"abc", "def", "\n", "ghi!", "jkl", "\n"};
     static const struct {
         const char *markdown;
         size_t limit;
@@ -1790,6 +1816,11 @@ static int test_attached_word_storage_decisions(void)
         size_t count;
     } cases[] = {
         {heading, 4096, 80, 1, memory_writes, 8},
+        {"abc*def*ghi*jkl*.com/path\n", 4096, 6, 0, late_url, 3},
+        {"abc*def*ghi*jkl*.com/path\n", 4, 6, 0, late_url_file, 6},
+        {"abc*def*ghi*jkl*.com/path\n", 4096, 6, 1, late_url_styled, 3},
+        {"abc*def*ghi\\!jkl\n", 4096, 10, 0, escaped_mark, 4},
+        {"abc*def*ghi\\!jkl\n", 4, 10, 0, escaped_mark_file, 6},
         {heading, 7, 80, 1, file_writes, 10},
         {heading_end, 4096, 80, 1, heading_end_memory, 8},
         {heading_end, 7, 80, 1, heading_end_file, 9},
