@@ -9433,6 +9433,26 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
     return rc;
 }
 
+/* The prefix may span plain text, emphasis and the undecided suffix.
+ * Check only the first four visible bytes, using the cached heads even
+ * when the word is file-backed. No source or style markers participate. */
+static int ansi_probe_has_url_prefix(const mdf_impl *impl)
+{
+    char prefix[4];
+    size_t first;
+    size_t second;
+    size_t len;
+
+    first = impl->word.len;
+    second = impl->emph_word.len;
+    len = first + second + impl->url_probe.len;
+    if (len > sizeof(prefix)) return 0;
+    memcpy(prefix, impl->word.head, first);
+    memcpy(prefix + first, impl->emph_word.head, second);
+    memcpy(prefix + first + second, impl->url_probe.head, impl->url_probe.len);
+    return ansi_source_has_url_prefix(NULL, mdf_text_memory(prefix, len));
+}
+
 /* Only the first two probe bytes can complete a scheme delimiter that
  * started in the attached word. All three stores keep a four-byte tail. */
 static int ansi_probe_has_scheme(const mdf_impl *impl)
@@ -9512,7 +9532,7 @@ static int ansi_probe_attached_url(mdf_impl *impl, mdf_sink *sink, char c)
           impl->emph_word.tail[3] == '.' || probe->has_dot || c == '.';
     slash = impl->word.has_slash || impl->word.tail[3] == '/' || impl->emph_word.has_slash ||
             impl->emph_word.tail[3] == '/' || probe->has_slash || c == '/';
-    if ((dot && slash) || ansi_probe_has_scheme(impl)) {
+    if ((dot && slash) || ansi_probe_has_scheme(impl) || ansi_probe_has_url_prefix(impl)) {
         if (ansi_finish_url_probe(impl, sink, 1) != 0) return -1;
     }
     return 1;

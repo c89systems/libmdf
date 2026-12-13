@@ -1629,6 +1629,8 @@ static int test_url_transition_decisions(void)
         const char *tail;
         const char *writes[3];
     } cases[] = {
+        {"w*w*w.example.com", " ", "", {"www.example.com", "\n"}},
+        {"w*w*w*", ".", "example*.com", {"www", ".example.com", "\n"}},
         {"https*:*//localhost/path", " ", "", {"https://localhost/path", "\n"}},
         {"htt*ps:/*/localhost/path", " ", "", {"https://localhost/path", "\n"}},
         {"https:*/*/localhost/path", " ", "", {"https://localhost/path", "\n"}},
@@ -1684,7 +1686,8 @@ static int test_url_transition_decisions(void)
 static int test_url_span_placements(void)
 {
     static const char *const urls[] = {
-        "https://localhost/path", "https://x/z(abc)/xyz", "example.com/abc/xyz"
+        "https://localhost/path", "https://x/z(abc)/xyz", "example.com/abc/xyz",
+        "www.example.com", "//localhost"
     };
     mdf_options opts;
     capture whole;
@@ -1955,6 +1958,8 @@ static int test_attached_word_storage_decisions(void)
     static const char *const underscore_run[] = {"https://x/\033[3m\033[34my\033[0m__1", "\n"};
     static const char *const rejected_escape[] = {"foox", ":y", "*", "end", "\n"};
     static const char *const rejected_entity[] = {"foox", ":y", "&", "end", "\n"};
+    static const char *const www_file[] = {"w", "w", "w.example.com", "\n"};
+    static const char *const www_styled[] = {"w\033[3m\033[34mw\033[0mw.example.com", "\n"};
     static const char *const late_url[] = {"abcdefghi", "jkl.com/path", "\n"};
     static const char *const late_url_file[] = {"abc", "def", "ghi", "jkl", ".com/path", "\n"};
     static const char *const late_url_styled[] = {
@@ -1971,6 +1976,8 @@ static int test_attached_word_storage_decisions(void)
         size_t count;
     } cases[] = {
         {heading, 4096, 80, 1, memory_writes, 8},
+        {"w*w*w.example.com\n", 2, 6, 0, www_file, 4},
+        {"w*w*w.example.com\n", 4096, 6, 1, www_styled, 2},
         {"foo*x*:*y*\\*end\n", 4096, 80, 0, rejected_escape, 5},
         {"foo*x*:*y*&amp;end\n", 4096, 80, 0, rejected_entity, 5},
         {"foo*x*:*y*\\*end\n", 4, 80, 0, rejected_escape, 5},
