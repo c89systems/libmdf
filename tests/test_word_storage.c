@@ -953,10 +953,13 @@ static int attached_url_storage(void)
         size_t retained;
         size_t fragment;
         int disable_spooling;
+        int multiple;
     } cases[] = {
-        {2 * MDF_WORD_MEMORY_DEFAULT, 2 * MDF_WORD_MEMORY_DEFAULT, 1, 0},
-        {2 * MDF_WORD_MEMORY_DEFAULT, MDF_WORD_MEMORY_DEFAULT, 4096, 1},
-        {MDF_WORD_FILE_MAX + 32, MDF_WORD_FILE_MAX, 4096, 0}
+        {2 * MDF_WORD_MEMORY_DEFAULT, 2 * MDF_WORD_MEMORY_DEFAULT, 1, 0, 0},
+        {2 * MDF_WORD_MEMORY_DEFAULT, MDF_WORD_MEMORY_DEFAULT, 4096, 1, 0},
+        {2 * MDF_WORD_MEMORY_DEFAULT, MDF_WORD_MEMORY_DEFAULT, 1, 1, 1},
+        {MDF_WORD_FILE_MAX + 32, MDF_WORD_FILE_MAX, 4096, 0, 0},
+        {MDF_WORD_FILE_MAX + 32, MDF_WORD_FILE_MAX, 4096, 0, 1}
     };
     static const char span[] = "\033[3m\033[34mx\033[0m";
     static const char following[] = " after\n";
@@ -973,19 +976,23 @@ static int attached_url_storage(void)
     int fails;
 
     c = (render_capture *)calloc(1, sizeof(*c));
-    input = (char *)malloc(MDF_WORD_FILE_MAX + 34);
+    input = (char *)malloc(MDF_WORD_FILE_MAX + 36);
     if (c == NULL || input == NULL) { free(c); free(input); return 1; }
     fails = 0;
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        if (memory_checks && i == 2) break;
+        size_t styles;
+
+        if (memory_checks && cases[i].length > MDF_WORD_MEMORY_DEFAULT * 2) continue;
         memset(c, 0, sizeof(*c));
         c->output = (char *)calloc(1, 1);
         c->cap = 1;
         if (c->output == NULL) { fails++; break; }
-        length = cases[i].length + 2;
+        styles = cases[i].multiple ? 2 : !cases[i].disable_spooling;
+        length = cases[i].length + (cases[i].multiple ? 4 : 2);
         memset(input, 'x', length);
         memcpy(input, "https://", 8);
-        memcpy(input + MDF_WORD_MEMORY_DEFAULT, "*x*", 3);
+        if (cases[i].multiple) memcpy(input + 9, "*x*x*x*", 7);
+        else memcpy(input + MDF_WORD_MEMORY_DEFAULT, "*x*", 3);
         mdf_options_init(&opts);
         opts.ansi_mode = MDF_ANSI_ON;
         opts.osc8 = 0;
@@ -1003,18 +1010,18 @@ static int attached_url_storage(void)
             if (count > cases[i].fragment) count = cases[i].fragment;
             st = r->feed(r, input + off, count);
         }
-        fails += check(st == MDF_OK && c->writes == 0 && c->traces == 0,
-                       "attached URL stays pending across its style boundaries");
+        fails += check(st == MDF_OK && c->writes == (size_t)cases[i].multiple && c->traces == c->writes,
+                       "only a completed URL span emits before the word boundary");
         if (st == MDF_OK) st = r->feed(r, following, sizeof(following) - 1);
         if (st == MDF_OK) st = r->finish_document(r);
         fails += check(st == MDF_OK && !c->bad && !c->nul_output && c->writes == c->traces,
                        "attached URL finishes within the default emission limit with exact traces");
         fails += check(c->xs == cases[i].retained - 8 &&
                        c->len == cases[i].retained + sizeof(following) - 1 +
-                                 (cases[i].disable_spooling ? 0 : sizeof(span) - 2),
+                                 styles * (sizeof(span) - 2),
                        "the plain prefix, emphasized byte and URL tail share one storage quota");
         if (st == MDF_OK) {
-            fails += check((strstr(c->output, span) != NULL) == !cases[i].disable_spooling,
+            fails += check((strstr(c->output, span) != NULL) == (styles != 0),
                            "retained URL bytes preserve the style boundary");
             fails += check(c->len >= sizeof(following) - 1 &&
                            strchr(c->output, ' ') == c->output + c->len - (sizeof(following) - 1) &&

@@ -280,6 +280,7 @@ typedef struct mdf_impl {
     int inline_emph_close_count;
     int inline_emph_pending;
     size_t inline_emph_url_suffix_start; /* One-based offset. Zero means no pending suffix. */
+    size_t inline_emph_url_emitted; /* Visible bytes already charged to this URL. */
     int inline_emph_after_word;
     int inline_emph_parenthesized;
     int inline_emph_streaming;

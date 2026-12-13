@@ -56,7 +56,8 @@ int ansi_inline_append(mdf_impl *impl, char **buf, size_t *len, size_t *cap, con
     }
     if (buf == &impl->emph_word.data) {
         if (impl->inline_emph_after_word)
-            return mdf_word_append_after(impl, &impl->emph_word, impl->word.len, src, n);
+            return mdf_word_append_after(impl, &impl->emph_word,
+                                         impl->inline_emph_url_emitted + impl->word.len, src, n);
         return mdf_word_append(impl, &impl->emph_word, src, n);
     }
     if (n > ((size_t)-1) - *len - 1) {
@@ -429,17 +430,18 @@ static int ansi_source_is_url_like(mdf_impl *impl, mdf_text_view text)
     return ansi_source_has_url_scheme(impl, text) || ansi_source_has_url_prefix(impl, text);
 }
 
-/* inline_emph_after_word can refer to a prefix already emitted as a URL. */
-enum { ANSI_EMPH_AFTER_URL = 2 };
-
 static int ansi_attached_word_is_terminal_url(mdf_impl *impl, mdf_text_view first, mdf_text_view second)
 {
     mdf_text_view joined;
 
-    return ansi_terminal_link_wrap(impl) &&
-           (impl->inline_emph_after_word == ANSI_EMPH_AFTER_URL ||
-            ansi_source_is_url_like(impl, first) || ansi_source_is_url_like(impl, second) ||
-            (mdf_text_join(&joined, first, second) == 0 && ansi_source_is_url_like(impl, joined)));
+    if (!ansi_terminal_link_wrap(impl)) return 0;
+    if (impl->inline_emph_url_emitted != 0 || ansi_source_is_url_like(impl, first) ||
+        ansi_source_is_url_like(impl, second)) return 1;
+    if (mdf_text_join(&joined, first, second) != 0) return 0;
+    /* A final slash can itself be the path separator after a styled host. */
+    return ansi_source_is_url_like(impl, joined) ||
+           (joined.len > 0 && ansi_source_byte(impl, joined, joined.len - 1) == '/' &&
+            ansi_source_contains_byte(impl, joined, '.'));
 }
 
 static int ansi_word_is_url_like(const char *s, size_t len)
@@ -3935,7 +3937,8 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
 
     if (impl->inline_emph_pending && impl->inline_emph_after_word &&
         ansi_inline_boundary_ready(impl)) {
-        return ansi_inline_emit_pending_emphasis(impl, sink, 0) == 0 ? 1 : -1;
+        if (ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
+        return ansi_flush_word(impl, sink) == 0 ? 1 : -1;
     }
     if (!ansi_space_boundary_ready(impl)) {
         return 0;
@@ -4196,19 +4199,12 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
     return 0;
 }
 
-static int ansi_begin_attached_url_suffix(mdf_impl *impl, char next)
+static int ansi_begin_attached_url_suffix(mdf_impl *impl)
 {
-    mdf_text_view first;
-    mdf_text_view second;
-
-    if (impl->inline_emph_url_suffix_start != 0) return 1;
     if (!ansi_terminal_link_wrap(impl)) return 0;
-    first = mdf_text_word(&impl->word);
-    second = mdf_text_word(&impl->emph_word);
-    if (!ansi_attached_word_is_terminal_url(impl, first, second) &&
-        !(next == '/' && (ansi_source_contains_byte(impl, first, '.') ||
-                          ansi_source_contains_byte(impl, second, '.')))) return 0;
-    impl->inline_emph_url_suffix_start = impl->emph_word.len + 1;
+    /* A dot and path separator can both arrive after the styled span. */
+    if (impl->inline_emph_url_suffix_start == 0)
+        impl->inline_emph_url_suffix_start = impl->emph_word.len + 1;
     return 1;
 }
 
@@ -8071,6 +8067,7 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
     const char *continuation_prefix;
     mdf_text_view text;
     mdf_text_view suffix;
+    mdf_text_view plain_tail;
     size_t text_len;
     size_t first_word_cols;
     size_t first_word_reserve;
@@ -8084,11 +8081,16 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
     wrap_attached_word = 0;
     consumed_trailing_suffix = 0;
     text = mdf_text_word(&impl->emph_word);
+    plain_tail = mdf_text_memory(NULL, 0);
     if (impl->inline_emph_url_suffix_start != 0) {
         size_t start;
 
         start = impl->inline_emph_url_suffix_start - 1;
         suffix = mdf_text_slice(text, start, text.len - start);
+        if (!ansi_attached_word_is_terminal_url(impl, mdf_text_word(&impl->word), text)) {
+            plain_tail = suffix;
+            suffix = mdf_text_memory(NULL, 0);
+        }
         text = mdf_text_slice(text, 0, start);
         impl->inline_emph_url_suffix_start = 0;
     } else {
@@ -8119,7 +8121,7 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
         continuation_prefix = ansi_heading_inline_suffix(impl, prefix);
     }
     if (impl->inline_emph_after_word &&
-        (impl->word.len > 0 || impl->inline_emph_after_word == ANSI_EMPH_AFTER_URL) &&
+        (impl->word.len > 0 || impl->inline_emph_url_emitted != 0) &&
         !ansi_source_contains_space(impl, text)) {
         size_t total_cols;
         int margin_due;
@@ -8151,14 +8153,7 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
             }
             impl->ansi_active_inline_style = NULL;
             impl->ansi_pending_inline_style = NULL;
-            impl->inline_mode = 0;
-            mdf_word_clear(&impl->emph_word);
-            impl->inline_emph_count = 0;
-            impl->inline_emph_close_count = 0;
-            impl->inline_emph_pending = 0;
-            impl->inline_emph_after_word = 0;
-            impl->ansi_pending_attached_style = NULL;
-            return 0;
+            goto finish_emphasis;
         }
         wrap_attached_word = impl->opts.margin_left > 0 || impl->opts.margin_right > 0;
     }
@@ -8296,6 +8291,9 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
     if (impl->heading_open) {
         impl->heading_style_suspended = 1;
     }
+finish_emphasis:
+    if (plain_tail.len > 0 && ansi_write_visible_source(impl, sink, plain_tail) != 0) return -1;
+    impl->inline_emph_url_emitted = 0;
     impl->inline_mode = 0;
     mdf_word_clear(&impl->emph_word);
     impl->inline_emph_count = 0;
@@ -8360,6 +8358,7 @@ void ansi_inline_clear_emphasis_state(mdf_impl *impl)
     impl->inline_emph_close_count = 0;
     impl->inline_emph_pending = 0;
     impl->inline_emph_url_suffix_start = 0;
+    impl->inline_emph_url_emitted = 0;
     impl->inline_emph_after_word = 0;
     impl->inline_emph_streaming = 0;
     impl->inline_emph_skip_spaces = 0;
@@ -8409,7 +8408,7 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
     prefix = ansi_inline_emphasis_prefix(impl, closing ? 1 : 0, heading_style_buf, sizeof(heading_style_buf));
     active_prefix = ansi_inline_emphasis_prefix(impl, 1, NULL, 0);
     if (impl->inline_emph_after_word &&
-        (impl->word.len > 0 || impl->inline_emph_after_word == ANSI_EMPH_AFTER_URL) &&
+        (impl->word.len > 0 || impl->inline_emph_url_emitted != 0) &&
         impl->emph_word.len > 0 &&
         !ansi_source_contains_space(impl, mdf_text_word(&impl->emph_word))) {
         size_t total_cols;
@@ -9112,6 +9111,7 @@ static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim)
     impl->inline_emph_close_count = 0;
     mdf_word_clear(&impl->emph_word);
     impl->inline_emph_after_word = impl->word.len > 0;
+    impl->inline_emph_url_emitted = 0;
     impl->inline_emph_parenthesized = 0;
     impl->inline_emph_streaming = 0;
     impl->inline_emph_nested_delim = 0;
@@ -9470,17 +9470,22 @@ reprocess_inline_char:
                 if (impl->inline_emph_after_word && c != ' ' && c != '\t' && c != '\n' &&
                     c != '\r' && c != '[' && c != '`' && c != '*' && c != '<' &&
                     (c != '_' || ascii_is_alnum_char(impl->ansi_prev_char) || impl->ansi_literal_underscore_run) &&
-                    ansi_begin_attached_url_suffix(impl, c)) {
+                    ansi_begin_attached_url_suffix(impl)) {
                     if (c != '\\' && c != '&' && c != '(') {
                         if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
                         impl->ansi_literal_underscore_run = c == '_';
                         continue;
                     }
                 } else if (impl->inline_emph_after_word && (c == '*' || c == '_') &&
-                           ansi_begin_attached_url_suffix(impl, c)) {
+                           ansi_attached_word_is_terminal_url(impl, mdf_text_word(&impl->word),
+                                                              mdf_text_word(&impl->emph_word))) {
+                    size_t emitted;
+
+                    emitted = impl->inline_emph_url_emitted + impl->word.len + impl->emph_word.len;
                     if (ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
                     ansi_begin_inline_emphasis(impl, c);
-                    impl->inline_emph_after_word = ANSI_EMPH_AFTER_URL;
+                    impl->inline_emph_after_word = 1;
+                    impl->inline_emph_url_emitted = emitted;
                     continue;
                 } else if (!impl->inline_emph_after_word && c != ' ' && c != '\n' &&
                            c != '[' && c != '`' && c != '*' && c != '_') {

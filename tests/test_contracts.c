@@ -1496,6 +1496,11 @@ static int test_punctuation_and_attached_wrapping(void)
     } cases[] = {
         {"example.com?next=/a/long/path\n", 15, 2, {"example.com?next=/a/long/path", "\n"}},
         {"example.*com*/long/path\n", 8, 2, {"example.\033[3m\033[34mcom\033[0m/long/path", "\n"}},
+        {"example.*com*/\n", 8, 2, {"example.\033[3m\033[34mcom\033[0m/", "\n"}},
+        {"exa*mple*.com/abcdefghijklmnop\n", 8, 2,
+         {"exa\033[3m\033[34mmple\033[0m.com/abcdefghijklmnop", "\n"}},
+        {"ex*am*ple.com/path\n", 8, 2, {"ex\033[3m\033[34mam\033[0mple.com/path", "\n"}},
+        {"exa*mple*.com\n", 8, 5, {"exa\033[3m\033[34mmple", "\033[0m", "\n", ".com", "\n"}},
         {"https://x*y*/z**a**/b\n", 14, 3,
          {"https://x\033[3m\033[34my\033[0m/z", "\033[1m\033[1;37ma\033[0m/b", "\n"}},
         {"example.com!next=/a/long/path\n", 15, 2, {"example.com!next=/a/long/path", "\n"}},
