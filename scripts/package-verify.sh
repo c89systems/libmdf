@@ -86,6 +86,18 @@ for artifact in "${artifacts[@]}"; do
     otool=$("$root/scripts/discover_target_tools.sh" --target "$target" --preset "$target-release" otool)
     "$otool" -hv "$binary" > "$dir/header"
     grep -Eq 'ARM64|arm64' "$dir/header"
+    if [[ -n ${MACOSX_DEPLOYMENT_TARGET:-} ]]; then
+      "$otool" -l "$binary" > "$dir/load-commands"
+      minimum=$(awk '$1 == "minos" {print $2; exit}' "$dir/load-commands")
+      requested=$MACOSX_DEPLOYMENT_TARGET
+      while [[ $minimum == *.0 ]]; do minimum=${minimum%.0}; done
+      while [[ $requested == *.0 ]]; do requested=${requested%.0}; done
+      if [[ $minimum != "$requested" ]]; then
+        printf 'Darwin minimum version %s differs from requested %s in %s\n' \
+          "$minimum" "$MACOSX_DEPLOYMENT_TARGET" "$artifact" >&2
+        exit 1
+      fi
+    fi
     "$otool" -L "$binary" > "$dir/dynamic"
     if [[ $kind == sdk ]]; then
       grep -Fq "@rpath/libmdf.$abi.dylib" "$dir/dynamic"

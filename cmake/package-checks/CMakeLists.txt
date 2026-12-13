@@ -22,6 +22,8 @@ if(LIBMDF_ARTIFACT_SCOPE STREQUAL "lua")
     "${LIBMDF_DIST_DIR}/libmdf-${version}-1.src.rock" "${LIBMDF_DIST_DIR}/libmdf-${version}-x86_64-linux-gnu.tar.gz"
     "${LIBMDF_SOURCE_DIR}/build/debug/lua-runtime/bin/lua")
 else()
+  set(LIBMDF_TEST_DARWIN_MINIMUM "$ENV{MACOSX_DEPLOYMENT_TARGET}" CACHE STRING "Expected macOS deployment target" FORCE)
+  list(APPEND environment "MACOSX_DEPLOYMENT_TARGET=${LIBMDF_TEST_DARWIN_MINIMUM}")
   execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${environment}
     "${LIBMDF_SOURCE_DIR}/scripts/release_artifacts.sh" "${LIBMDF_ARTIFACT_SCOPE}"
     RESULT_VARIABLE result OUTPUT_VARIABLE names OUTPUT_STRIP_TRAILING_WHITESPACE)
