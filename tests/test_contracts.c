@@ -1726,9 +1726,9 @@ static int test_attached_urls_in_quotes(void)
     return fails;
 }
 
-static int test_attached_urls_in_headings(void)
+static int test_attached_word_storage_decisions(void)
 {
-    static const char markdown[] = "# https://*a*/b next\n";
+    static const char heading[] = "# https://*a*/b next\n";
     static const char *const memory_writes[] = {
         "\033[1;32m#", " ", "\033[0m",
         "\033[1;32mhttps://\033[1;32m\033[3m\033[34ma\033[0m\033[1;32m/b",
@@ -1739,8 +1739,37 @@ static int test_attached_urls_in_headings(void)
         "\033[1;32mhttps://", "\033[1;32m\033[3m\033[34ma", "\033[0m\033[1;32m/b",
         " ", "next", "\033[0m", "\n"
     };
-    static const size_t limits[] = {4096, 7};
-    static const size_t fragments[] = {1, 7, sizeof(markdown) - 1};
+    static const char adjacent[] = "https://x*y***z**/end\n";
+    static const char *const adjacent_memory[] = {
+        "https://x\033[3m\033[34my", "\033[0m\033[1m\033[1;37mz\033[0m/end", "\n"
+    };
+    static const char *const adjacent_file[] = {
+        "https://x", "\033[3m\033[34my", "\033[0m\033[1m\033[1;37mz", "\033[0m/end", "\n"
+    };
+    static const char *const punctuation[] = {"xy", "foo!", "\n", "bar", "\n"};
+    static const char *const styled_tail[] = {"x\033[3m\033[34my", "\033[0mfoo!", "\n", "bar", "\n"};
+    static const char *const quoted_tail[] = {"xy", "\n", "foo!", "\"bar", "\n"};
+    static const char *const colon_tail[] = {"xy", "foo:", "\n", "bar", "\n"};
+    static const struct {
+        const char *markdown;
+        size_t limit;
+        int width;
+        int styled;
+        const char *const *writes;
+        size_t count;
+    } cases[] = {
+        {heading, 4096, 80, 1, memory_writes, 8},
+        {heading, 7, 80, 1, file_writes, 10},
+        {adjacent, 4096, 80, 1, adjacent_memory, 3},
+        {adjacent, 4, 80, 1, adjacent_file, 5},
+        {"x*y*foo!bar\n", 4096, 7, 0, punctuation, 5},
+        {"x*y*foo!bar\n", 4, 7, 0, punctuation, 5},
+        {"x*y*foo!bar\n", 4096, 7, 1, styled_tail, 5},
+        {"x*y*foo!&quot;bar\n", 4, 8, 0, quoted_tail, 5},
+        {"x*y*foo:bar\n", 4, 7, 0, colon_tail, 5}
+    };
+    static const size_t fragments[] = {1, 7, 4096};
+    size_t length;
     mdf_options opts;
     mdf *renderer;
     mdf_sink sink;
@@ -1753,38 +1782,32 @@ static int test_attached_urls_in_headings(void)
     int fails;
 
     fails = 0;
-    for (i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        length = strlen(cases[i].markdown);
         for (j = 0; j < sizeof(fragments) / sizeof(fragments[0]); j++) {
             memset(&cap, 0, sizeof(cap));
             mdf_options_init(&opts);
-            opts.ansi_mode = MDF_ANSI_ON;
+            opts.ansi_mode = cases[i].styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
             opts.osc8 = 0;
-            opts.width = 80;
+            opts.width = cases[i].width;
             opts.write_trace.userdata = &cap;
             opts.write_trace.emit = capture_trace;
             sink.userdata = &cap;
             sink.write = capture_write;
             renderer = NULL;
             st = mdf_create(MDF_FORMAT_ANSI, &opts, &renderer);
-            if (st == MDF_OK) st = mdf_set_word_buffer(renderer, limits[i], 0);
-            for (offset = 0; st == MDF_OK && offset < sizeof(markdown) - 1; offset += count) {
-                count = sizeof(markdown) - 1 - offset;
+            if (st == MDF_OK) st = mdf_set_word_buffer(renderer, cases[i].limit, 0);
+            for (offset = 0; st == MDF_OK && offset < length; offset += count) {
+                count = length - offset;
                 if (count > fragments[j]) count = fragments[j];
-                st = mdf_feed(renderer, markdown + offset, count, &sink);
+                st = mdf_feed(renderer, cases[i].markdown + offset, count, &sink);
                 if (st == MDF_OK) st = mdf_flush(renderer, &sink);
             }
             if (st == MDF_OK) st = mdf_finish_document(renderer, &sink);
-            fails += expect(st == MDF_OK && !cap.failed, "attached URL renders inside a heading");
-            if (i == 0) {
-                fails += expect_write_sequence(&cap, memory_writes,
-                                                sizeof(memory_writes) / sizeof(memory_writes[0]),
-                                                "heading style surrounds emphasis in the URL decision");
-            } else {
-                fails += expect_write_sequence(&cap, file_writes,
-                                                sizeof(file_writes) / sizeof(file_writes[0]),
-                                                "heading style surrounds emphasis in file-backed URL writes");
-            }
-            fails += expect_trace_matches_writes(&cap, "heading URL traces match sink writes");
+            fails += expect(st == MDF_OK && !cap.failed, "attached word renders across storage modes");
+            fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count,
+                                            "attached word preserves style and punctuation boundaries");
+            fails += expect_trace_matches_writes(&cap, "attached word traces match sink writes");
             if (renderer != NULL) renderer->destroy(renderer);
             capture_free(&cap);
         }
@@ -8379,7 +8402,7 @@ int main(int argc, char **argv)
         fails += test_attached_emphasis_left_margin();
         fails += test_attached_url_decisions();
         fails += test_attached_urls_in_quotes();
-        fails += test_attached_urls_in_headings();
+        fails += test_attached_word_storage_decisions();
         fails += test_quoted_list_attached_emphasis();
         fails += test_nbsp_list_margins();
         fails += test_table_stream_decisions();
@@ -8419,7 +8442,7 @@ int main(int argc, char **argv)
     fails += test_attached_emphasis_left_margin();
     fails += test_attached_url_decisions();
     fails += test_attached_urls_in_quotes();
-    fails += test_attached_urls_in_headings();
+    fails += test_attached_word_storage_decisions();
     fails += test_quoted_list_attached_emphasis();
     fails += test_nbsp_list_margins();
     fails += test_table_stream_decisions();
