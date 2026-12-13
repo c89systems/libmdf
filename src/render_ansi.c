@@ -8946,49 +8946,43 @@ static const char *ansi_inline_nested_emphasis_style(mdf_impl *impl, int nested_
     return style;
 }
 
+static const struct {
+    const char *source;
+    const char *visible;
+} ansi_entities[] = {
+    {"&amp;", "&"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""},
+    {"&nbsp;", " "}, {"&#160;", " "}, {"&#xa0;", " "}, {"&#xA0;", " "}
+};
+
 static int ansi_inline_emit_entity(mdf_impl *impl, mdf_sink *sink)
 {
     const char *decoded;
+    size_t i;
     int nbsp_entity;
     int quote_entity;
 
     decoded = NULL;
-    quote_entity = impl->inline_entity_len == 4 && memcmp(impl->inline_entity, "quot", 4) == 0;
-    nbsp_entity = (impl->inline_entity_len == 4 && memcmp(impl->inline_entity, "nbsp", 4) == 0) ||
-                  (impl->inline_entity_len == 4 && memcmp(impl->inline_entity, "#160", 4) == 0) ||
-                  (impl->inline_entity_len == 4 &&
-                   impl->inline_entity[0] == '#' &&
-                   impl->inline_entity[1] == 'x' &&
-                   (impl->inline_entity[2] == 'a' || impl->inline_entity[2] == 'A') &&
-                   impl->inline_entity[3] == '0');
+    for (i = 0; i < sizeof(ansi_entities) / sizeof(ansi_entities[0]); i++) {
+        if (impl->inline_entity_len + 2 == strlen(ansi_entities[i].source) &&
+            memcmp(impl->inline_entity, ansi_entities[i].source + 1, impl->inline_entity_len) == 0) {
+            decoded = ansi_entities[i].visible;
+            break;
+        }
+    }
+    quote_entity = decoded != NULL && *decoded == '"';
+    nbsp_entity = decoded != NULL && *decoded == ' ';
     if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE) {
         impl->ansi_punct_pending = ANSI_PUNCT_NONE;
         if (!nbsp_entity && !quote_entity && ansi_flush_word(impl, sink) != 0) return -1;
     }
-    if (impl->format == MDF_FORMAT_HTML &&
-        ((impl->inline_entity_len == 4 && memcmp(impl->inline_entity, "#160", 4) == 0) ||
-         (impl->inline_entity_len == 4 && memcmp(impl->inline_entity, "nbsp", 4) == 0) ||
-         (impl->inline_entity_len == 4 &&
-          impl->inline_entity[0] == '#' &&
-          impl->inline_entity[1] == 'x' &&
-          (impl->inline_entity[2] == 'a' || impl->inline_entity[2] == 'A') &&
-          impl->inline_entity[3] == '0'))) {
+    if (nbsp_entity && impl->format == MDF_FORMAT_HTML) {
         impl->inline_html_nbsp_pending = 1;
         impl->inline_html_nbsp_prev_digit = ascii_is_digit_char(impl->ansi_prev_char);
     } else if (nbsp_entity) {
         if (ansi_write_visible_nbsp(impl, sink) != 0) return -1;
-    } else if (impl->inline_entity_len == 3 && memcmp(impl->inline_entity, "amp", 3) == 0) {
-        decoded = "&";
-    } else if (impl->inline_entity_len == 2 && memcmp(impl->inline_entity, "lt", 2) == 0) {
-        decoded = "<";
-    } else if (impl->inline_entity_len == 2 && memcmp(impl->inline_entity, "gt", 2) == 0) {
-        decoded = ">";
-    } else if (quote_entity) {
-        decoded = "\"";
-    }
-    if (decoded != NULL) {
+    } else if (decoded != NULL) {
         if (ansi_write_visible_cstr(impl, sink, decoded) != 0) return -1;
-    } else if (!nbsp_entity) {
+    } else {
         if (ansi_write_visible_cstr(impl, sink, "&") != 0) return -1;
         if (impl->inline_entity_len > 0 && ansi_write_visible(impl, sink, impl->inline_entity, impl->inline_entity_len) != 0) return -1;
         if (ansi_write_visible_cstr(impl, sink, ";") != 0) return -1;
@@ -9279,9 +9273,76 @@ static int ansi_resolve_pending_punctuation(mdf_impl *impl, mdf_sink *sink, char
     return 0;
 }
 
-/* Keep source syntax until a path proves this is a URL or a boundary
- * rules it out. Replay through the normal inline parser exactly once, so
- * escapes, entities and subsequent style changes retain their meaning. */
+/* One byte per decoded token. A tagged byte identifies an entity by
+ * table index or an escaped ASCII punctuation character. Untagged bytes
+ * are always literal source, including arbitrary UTF-8 input. */
+static int ansi_probe_append(mdf_impl *impl, char c, int tagged)
+{
+    mdf_word_storage *probe;
+    size_t pos;
+
+    probe = &impl->url_probe;
+    pos = probe->len;
+    if (mdf_word_append_after(impl, probe, impl->word.len + impl->emph_word.len, &c, 1) != 0) return -1;
+    if (probe->truncated) return 0;
+    if (tagged) impl->url_probe_bits |= 1u << (pos % 8);
+    if (pos % 8 == 7) {
+        if (impl->url_probe_bits != 0 || impl->url_probe_tags.len != 0) {
+            if (impl->url_probe_tags.len == 0) impl->url_probe_tag_start = pos / 8;
+            if (mdf_word_append(impl, &impl->url_probe_tags, (const char *)&impl->url_probe_bits, 1) != 0)
+                return -1;
+        }
+        impl->url_probe_bits = 0;
+    }
+    return 0;
+}
+
+static int ansi_probe_literal_prefix(mdf_impl *impl)
+{
+    size_t i;
+
+    for (i = 0; i < impl->url_probe_pending_len; i++) {
+        if (ansi_probe_append(impl, impl->url_probe_pending[i], 0) != 0) return -1;
+    }
+    impl->url_probe_pending_len = 0;
+    return 0;
+}
+
+static int ansi_replay_probe_chunk(mdf_impl *impl, mdf_sink *sink, size_t off,
+                                    const char *data, size_t count)
+{
+    size_t start;
+    size_t i;
+    size_t group;
+    unsigned int bits;
+    unsigned char token;
+    const char *source;
+
+    if (impl->url_probe_tags.len == 0 && impl->url_probe_bits == 0)
+        return ansi_process_text(impl, sink, data, count);
+    start = 0;
+    bits = 0;
+    for (i = 0; i < count; i++) {
+        if (i == 0 || (off + i) % 8 == 0) {
+            group = (off + i) / 8;
+            if (group == impl->url_probe.len / 8) bits = impl->url_probe_bits;
+            else if (group < impl->url_probe_tag_start) bits = 0;
+            else bits = mdf_word_byte(impl, &impl->url_probe_tags, group - impl->url_probe_tag_start);
+            if (impl->url_probe_tags.status != MDF_OK) return -1;
+        }
+        if (!(bits & (1u << ((off + i) % 8)))) continue;
+        if (i > start && ansi_process_text(impl, sink, data + start, i - start) != 0) return -1;
+        token = (unsigned char)data[i];
+        if (token < sizeof(ansi_entities) / sizeof(ansi_entities[0])) {
+            source = ansi_entities[token].source;
+            if (ansi_process_text(impl, sink, source, strlen(source)) != 0) return -1;
+        } else if (ansi_process_text(impl, sink, "\\", 1) != 0 ||
+                   ansi_process_text(impl, sink, data + i, 1) != 0) return -1;
+        start = i + 1;
+    }
+    return start == count ? 0 : ansi_process_text(impl, sink, data + start, count - start);
+}
+
 static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
 {
     mdf_word_storage *probe;
@@ -9292,6 +9353,7 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
 
     probe = &impl->url_probe;
     if (impl->url_probe_replay) return 0;
+    if (ansi_probe_literal_prefix(impl) != 0) return -1;
     if (probe->len == 0) {
         probe->truncated = 0;
         return 0;
@@ -9305,9 +9367,11 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
             rc = -1;
             break;
         }
-        rc = ansi_process_text(impl, sink, data, count);
+        rc = ansi_replay_probe_chunk(impl, sink, off, data, count);
     }
     impl->url_probe_replay = 0;
+    impl->url_probe_bits = 0;
+    mdf_word_clear(&impl->url_probe_tags);
     mdf_word_clear(probe);
     return rc;
 }
@@ -9315,16 +9379,43 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
 static int ansi_probe_attached_url(mdf_impl *impl, mdf_sink *sink, char c)
 {
     mdf_word_storage *probe;
+    size_t n;
+    size_t i;
     int dot;
     int slash;
+    int escaped;
 
     probe = &impl->url_probe;
-    if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '[' || c == '`' || c == '<')
+    n = impl->url_probe_pending_len;
+    escaped = n == 1 && impl->url_probe_pending[0] == '\\' && mdf_markdown_escapable_char(c);
+    if (!escaped && (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '[' || c == '`' || c == '<'))
         return ansi_finish_url_probe(impl, sink, 0);
     if (probe->truncated) return 1;
-    if (probe->len == 0 && ansi_attached_word_is_terminal_url(impl, mdf_text_word(&impl->word),
-                                                             mdf_text_word(&impl->emph_word))) return 0;
-    if (mdf_word_append_after(impl, probe, impl->word.len + impl->emph_word.len, &c, 1) != 0) return -1;
+    if (probe->len == 0 && n == 0 && ansi_attached_word_is_terminal_url(impl, mdf_text_word(&impl->word),
+                                                                      mdf_text_word(&impl->emph_word))) return 0;
+    if (escaped) {
+        impl->url_probe_pending_len = 0;
+    } else {
+        if (n > 0 && impl->url_probe_pending[0] == '&' && n < sizeof(impl->url_probe_pending)) {
+            impl->url_probe_pending[n] = c;
+            for (i = 0; i < sizeof(ansi_entities) / sizeof(ansi_entities[0]); i++) {
+                if (strncmp(impl->url_probe_pending, ansi_entities[i].source, n + 1) != 0) continue;
+                if (c != ';') {
+                    impl->url_probe_pending_len++;
+                    return 1;
+                }
+                impl->url_probe_pending_len = 0;
+                return ansi_probe_append(impl, (char)i, 1) == 0 ? 1 : -1;
+            }
+        }
+        if (ansi_probe_literal_prefix(impl) != 0) return -1;
+        if (c == '&' || c == '\\') {
+            impl->url_probe_pending[0] = c;
+            impl->url_probe_pending_len = 1;
+            return 1;
+        }
+    }
+    if (ansi_probe_append(impl, c, escaped) != 0) return -1;
     if (probe->truncated) return 1;
     dot = impl->word.has_dot || impl->word.tail[3] == '.' || impl->emph_word.has_dot ||
           impl->emph_word.tail[3] == '.' || probe->has_dot || c == '.';
@@ -9521,7 +9612,9 @@ reprocess_inline_char:
             if (impl->inline_emph_pending) {
                 if (impl->inline_emph_after_word && c != ' ' && c != '\t' && c != '\n' &&
                     c != '\r' && c != '[' && c != '`' && c != '*' && c != '<' &&
-                    (c != '_' || ascii_is_alnum_char(impl->ansi_prev_char) || impl->ansi_literal_underscore_run) &&
+                    (c != '_' || ascii_is_alnum_char(impl->emph_word.len != 0 ?
+                        (char)impl->emph_word.tail[3] : impl->ansi_prev_char) ||
+                     impl->ansi_literal_underscore_run) &&
                     ansi_begin_attached_url_suffix(impl)) {
                     if (c != '\\' && c != '&' && c != '(') {
                         if (ansi_write_visible_char(impl, sink, c) != 0) return -1;

@@ -276,11 +276,16 @@ typedef struct mdf_impl {
     int ansi_pending_code_heading_style_pending_prefix;
     mdf_word_storage emph_word;
     mdf_word_storage url_probe; /* Undecided Markdown after an attached span. */
+    mdf_word_storage url_probe_tags; /* One syntax bit per retained suffix byte. */
     char inline_emph_delim;
     int inline_emph_count;
     int inline_emph_close_count;
     int inline_emph_pending;
     int url_probe_replay;
+    char url_probe_pending[6]; /* Longest supported entity, including delimiters. */
+    size_t url_probe_pending_len;
+    size_t url_probe_tag_start;
+    unsigned char url_probe_bits;
     size_t inline_emph_url_suffix_start; /* One-based offset. Zero means no pending suffix. */
     size_t inline_emph_url_emitted; /* Visible bytes already charged to this URL. */
     int inline_emph_after_word;

@@ -946,6 +946,65 @@ static int nested_replay_styles(int token_input)
     return fails;
 }
 
+static int decoded_probe_storage(void)
+{
+    static const struct {
+        size_t memory;
+        int disable;
+        size_t padding;
+        const char *tail;
+        const char *expected;
+    } cases[] = {
+        {12, 1, 6, "&amp;Y", "&Y after\n"},
+        {12, 1, 6, "\\!Y", "!Y after\n"},
+        {12, 1, 6, "&amp;&amp;&amp;&amp;Z", "&&&& after\n"},
+        {12, 1, 6, "&amp;.yz/extra", "&.yz after\n"},
+        {12, 1, 6, "&amp;.y/z", "&.y/ after\n"},
+        {46, 1, 40, "&amp;z\\!Y", "&z!Y after\n"},
+        {4, 0, 0, "&amp;12345678901234567890123456789012345678\\!",
+         "&12345678901234567890123456789012345678! after\n"},
+        {0, 0, MDF_WORD_FILE_MAX - 6, "&amp;Y", "&Y after\n"}
+    };
+    render_capture *c;
+    mdf_sink sink;
+    mdf *r;
+    mdf_status st;
+    size_t i;
+    size_t n;
+    const char *p;
+    int fails;
+
+    c = (render_capture *)calloc(1, sizeof(*c));
+    if (c == NULL) return 1;
+    fails = 0;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if (memory_checks && cases[i].padding > MDF_WORD_MEMORY_DEFAULT) continue;
+        memset(c, 0, sizeof(*c));
+        c->output = (char *)calloc(1, 1);
+        c->cap = 1;
+        if (c->output == NULL) { fails++; break; }
+        r = render_create(c, &sink, 80, 0, 0, cases[i].memory, cases[i].disable);
+        if (r == NULL) { free(c->output); fails++; break; }
+        st = r->feed(r, "a*b*", 4);
+        for (n = 0; st == MDF_OK && n < cases[i].padding; n++)
+            st = r->feed(r, "z", 1);
+        for (p = cases[i].tail; st == MDF_OK && *p; p++) st = r->feed(r, p, 1);
+        fails += check(st == MDF_OK && c->writes == 0 && c->traces == 0,
+                       "undecided encoded suffix remains pending");
+        if (st == MDF_OK) st = r->feed(r, " after", 6);
+        if (st == MDF_OK) st = r->finish_document(r);
+        n = strlen(cases[i].expected);
+        fails += check(st == MDF_OK && !c->bad && c->writes == c->traces && c->len >= n &&
+                       strcmp(c->output + c->len - n, cases[i].expected) == 0,
+                       "probe charges decoded bytes and resumes after the word limit");
+        r->destroy(r);
+        free(c->cuts);
+        free(c->output);
+    }
+    free(c);
+    return fails;
+}
+
 static int attached_url_storage(void)
 {
     static const struct {
@@ -1049,6 +1108,7 @@ static void *worker(void *unused)
     fails += html_asset_worker();
     fails += nested_replay_styles(0);
     fails += nested_replay_styles(1);
+    fails += decoded_probe_storage();
     fails += attached_url_storage();
     fails += osc8_suffix_read_failure();
     if (!memory_checks) fails += compare_layout();
