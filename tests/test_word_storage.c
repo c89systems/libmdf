@@ -946,6 +946,62 @@ static int nested_replay_styles(int token_input)
     return fails;
 }
 
+static int attached_cutoffs(void)
+{
+    static const struct {
+        const char *markdown;
+        const char *visible;
+    } cases[] = {
+        {"a*b*cdefgh*ij*", "abcdefghij"},
+        {"a*b*cdefgh**ij**kl", "abcdefghijkl"},
+        {"a*b*cdefgh*ij**kl*mn", "abcdefghijklmn"},
+        {"a*b*cdefgh*ij*&amp;kl", "abcdefghij&kl"},
+        {"https://x/z(*a*bc)/xyz", "https://x/z(abc)/xyz"},
+        {"https://x*y*/z(*abc*)/xyz", "https://xy/z(abc)/xyz"},
+        {"https://x*y*/z(_abc_)/xyz", "https://xy/z(abc)/xyz"}
+    };
+    render_capture *c;
+    mdf_sink sink;
+    mdf *r;
+    mdf_status st;
+    size_t i;
+    size_t limit;
+    const char *p;
+    int fails;
+
+    c = (render_capture *)calloc(1, sizeof(*c));
+    if (c == NULL) return 1;
+    fails = 0;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (limit = 5; limit <= strlen(cases[i].visible); limit++) {
+            memset(c, 0, sizeof(*c));
+            c->output = (char *)calloc(1, 1);
+            c->cap = 1;
+            if (c->output == NULL) { fails++; break; }
+            r = render_create(c, &sink, 80, 0, 0, limit, 1);
+            if (r == NULL) { free(c->output); fails++; break; }
+            st = MDF_OK;
+            for (p = cases[i].markdown; st == MDF_OK && *p; p++) st = r->feed(r, p, 1);
+            if (st == MDF_OK) st = r->feed(r, " ", 1);
+            if (st == MDF_OK && (c->len != limit + 2 || memcmp(c->output + 2, cases[i].visible, limit))) {
+                fprintf(stderr, "cutoff %lu for %s at space got [%s]\n",
+                        (unsigned long)limit, cases[i].markdown, c->output);
+                fails++;
+            }
+            if (st == MDF_OK) st = r->feed(r, "after", 5);
+            if (st == MDF_OK) st = r->finish_document(r);
+            fails += check(st == MDF_OK && !c->bad && c->writes == c->traces &&
+                           c->len == limit + 9 && strcmp(c->output + limit + 2, " after\n") == 0,
+                           "cutoff preserves the next separator, word and traces");
+            r->destroy(r);
+            free(c->cuts);
+            free(c->output);
+        }
+    }
+    free(c);
+    return fails;
+}
+
 static int decoded_probe_storage(void)
 {
     static const struct {
@@ -1124,6 +1180,7 @@ static void *worker(void *unused)
     fails += html_asset_worker();
     fails += nested_replay_styles(0);
     fails += nested_replay_styles(1);
+    fails += attached_cutoffs();
     fails += decoded_probe_storage();
     fails += attached_url_storage();
     fails += osc8_suffix_read_failure();

@@ -71,12 +71,10 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     mdf_impl_reset_emit_buffer(impl);
     MDF_ZERO_IMPL_SPAN(impl, in_paragraph, html_footer_needs_newline);
     MDF_ZERO_IMPL_SPAN(impl, quote_open, heading_style_pending_prefix);
-    MDF_ZERO_IMPL_SPAN(impl, pending_breaks, ansi_prev_char);
+    MDF_ZERO_IMPL_SPAN(impl, pending_breaks, ansi_literal_underscore_run);
     mdf_word_clear(&impl->word);
     impl->ansi_word_cols = 0;
     impl->ansi_flushing_word = 0;
-    impl->ansi_escape_pending = 0;
-    impl->ansi_literal_underscore_run = 0;
     impl->pre_code_len = 0;
     MDF_ZERO_IMPL_SPAN(impl, pre_code_prefix_state, pre_code_wrap_indent);
     MDF_ZERO_IMPL_SPAN(impl, table_cell_mode, inline_mode);
@@ -110,7 +108,7 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     mdf_word_clear(&impl->emph_word);
     mdf_word_clear(&impl->url_probe);
     mdf_word_clear(&impl->url_probe_tags);
-    MDF_ZERO_IMPL_SPAN(impl, inline_emph_count, inline_emph_after_word);
+    MDF_ZERO_IMPL_SPAN(impl, inline_emph_delim, inline_emph_after_word);
     impl->inline_emph_parenthesized = 0;
     impl->inline_emph_streaming = 0;
     impl->inline_emph_skip_spaces = 0;

@@ -1578,6 +1578,157 @@ static int test_punctuation_before_styled_url(void)
     return fails;
 }
 
+static int test_interrupted_inline_decisions(void)
+{
+    static const char *const prefixes[] = {
+        "hello!\342", "hello!\342\200", "hello?\302", "https:", "https:/",
+        "a*b*cdefgh*ij*&am", "a*b*cdefgh**", "https://x*y*/z("
+    };
+    static const char *const writes[] = {"next", "\n"};
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    memset(&cap, 0, sizeof(cap));
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+    fails += expect(mdf_set_word_buffer(inst, 4, 0) == MDF_OK, "interrupt file-backed decisions");
+    for (i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+        fails += feed_bytewise(inst, &sink, &cap, prefixes[i]);
+        fails += expect(mdf_reset(inst) == MDF_OK, "reset interrupts an undecided word");
+        fails += expect(cap.write_count == 0 && cap.trace_count == 0, "reset discards interrupted input");
+        fails += feed_bytewise(inst, &sink, &cap, "next ");
+        fails += expect_write_sequence(&cap, writes, 1, "new word emits at its space after reset");
+        fails += expect_trace_matches_writes(&cap, "reset preserves first decision trace");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "fresh document finishes");
+        fails += expect_write_sequence(&cap, writes, 2, "no deferred source crosses reset");
+        fails += expect_trace_matches_writes(&cap, "fresh document traces match writes");
+        fails += expect(mdf_reset(inst) == MDF_OK, "reuse finished renderer");
+        capture_free(&cap);
+        memset(&cap, 0, sizeof(cap));
+    }
+    inst->destroy(inst);
+    return fails;
+}
+
+static int test_url_transition_decisions(void)
+{
+    static const struct {
+        const char *pending;
+        const char *decision;
+        const char *tail;
+        const char *writes[3];
+    } cases[] = {
+        {"https*:*//localhost/path", " ", "", {"https://localhost/path", "\n"}},
+        {"htt*ps:/*/localhost/path", " ", "", {"https://localhost/path", "\n"}},
+        {"https:*/*/localhost/path", " ", "", {"https://localhost/path", "\n"}},
+        {"https:/*/*localhost/path", " ", "", {"https://localhost/path", "\n"}},
+        {"https*:*/*", "/", "*localhost/path", {"https:/", "/localhost/path", "\n"}},
+        {"https://x/z(", "*", "a*bc)/xyz", {"https://x/z(", "abc)/xyz", "\n"}},
+        {"https://x*y*/z(", "*", "abc*)/xyz", {"https://xy/z(", "abc)/xyz", "\n"}},
+        {"https://x*y*/z(", "_", "abc_)/xyz", {"https://xy/z(", "abc)/xyz", "\n"}},
+        {"https://x*y*(", "*", "*abc**)/xyz", {"https://xy(", "abc)/xyz", "\n"}}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.width = 6;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].pending);
+        fails += expect(cap.write_count == 0 && cap.trace_count == 0, cases[i].pending);
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].decision);
+        fails += expect_write_sequence(&cap, cases[i].writes, 1, cases[i].pending);
+        fails += expect_trace_matches_writes(&cap, "first URL decision matches trace");
+        if (*cases[i].tail) {
+            fails += feed_bytewise(inst, &sink, &cap, cases[i].tail);
+            fails += expect_write_sequence(&cap, cases[i].writes, 1, "URL continuation remains pending");
+            fails += feed_bytewise(inst, &sink, &cap, " ");
+            fails += expect_write_sequence(&cap, cases[i].writes, 2, "space commits continued URL");
+            fails += expect_trace_matches_writes(&cap, "URL tail decision matches trace");
+        }
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "URL transition finishes");
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].writes[2] ? 3 : 2, cases[i].pending);
+        fails += expect_trace_matches_writes(&cap, "URL transition writes match trace");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
+/* Move the style boundary across each part of the scheme, host and path.
+ * The visible URL and the actual writes must survive input fragmentation. */
+static int test_url_span_placements(void)
+{
+    static const char *const urls[] = {
+        "https://localhost/path", "https://x/z(abc)/xyz", "example.com/abc/xyz"
+    };
+    mdf_options opts;
+    capture whole;
+    capture split;
+    char markdown[64];
+    size_t i;
+    size_t start;
+    size_t end;
+    size_t len;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.width = 6;
+    for (i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
+        len = strlen(urls[i]);
+        if (len + 4 > sizeof(markdown)) return 1;
+        for (start = 1; start < len; start++) {
+            for (end = start + 1; end <= len; end++) {
+                memcpy(markdown, urls[i], start);
+                markdown[start] = '*';
+                memcpy(markdown + start + 1, urls[i] + start, end - start);
+                markdown[end + 1] = '*';
+                memcpy(markdown + end + 2, urls[i] + end, len - end);
+                markdown[len + 2] = '\n';
+                markdown[len + 3] = '\0';
+                fails += expect(incremental_capture(&opts, markdown, len + 3, &whole) == MDF_OK &&
+                                !whole.failed && whole.out_len == len + 1 &&
+                                memcmp(whole.out, urls[i], len) == 0 && whole.out[len] == '\n', markdown);
+                fails += expect(incremental_capture(&opts, markdown, 1, &split) == MDF_OK &&
+                                !split.failed, markdown);
+                fails += expect_trace_matches_writes(&whole, markdown);
+                fails += expect_trace_matches_writes(&split, markdown);
+                fails += expect_capture_writes_equal(&split, &whole, markdown);
+                capture_free(&whole);
+                capture_free(&split);
+            }
+        }
+    }
+    return fails;
+}
+
 static int test_attached_url_decisions(void)
 {
     static const char *const writes[] = {"https://xy/z", "a/b", " ", "next", "\n"};
@@ -8487,6 +8638,8 @@ int main(int argc, char **argv)
         fails += test_punctuation_and_attached_wrapping();
         fails += test_punctuation_before_styled_url();
         fails += test_attached_emphasis_left_margin();
+        fails += test_interrupted_inline_decisions();
+        fails += test_url_transition_decisions();
         fails += test_attached_url_decisions();
         fails += test_attached_urls_in_quotes();
         fails += test_attached_word_storage_decisions();
@@ -8527,6 +8680,9 @@ int main(int argc, char **argv)
     fails += test_punctuation_and_attached_wrapping();
     fails += test_punctuation_before_styled_url();
     fails += test_attached_emphasis_left_margin();
+    fails += test_interrupted_inline_decisions();
+    fails += test_url_transition_decisions();
+    fails += test_url_span_placements();
     fails += test_attached_url_decisions();
     fails += test_attached_urls_in_quotes();
     fails += test_attached_word_storage_decisions();
