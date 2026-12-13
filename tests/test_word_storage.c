@@ -951,19 +951,29 @@ static int decoded_probe_storage(void)
     static const struct {
         size_t memory;
         int disable;
+        const char *prefix;
         size_t padding;
         const char *tail;
         const char *expected;
     } cases[] = {
-        {12, 1, 6, "&amp;Y", "&Y after\n"},
-        {12, 1, 6, "\\!Y", "!Y after\n"},
-        {12, 1, 6, "&amp;&amp;&amp;&amp;Z", "&&&& after\n"},
-        {12, 1, 6, "&amp;.yz/extra", "&.yz after\n"},
-        {12, 1, 6, "&amp;.y/z", "&.y/ after\n"},
-        {46, 1, 40, "&amp;z\\!Y", "&z!Y after\n"},
-        {4, 0, 0, "&amp;12345678901234567890123456789012345678\\!",
+        {12, 1, "a*b*d*c*", 6, "XY!", "  abdczzzzzzXY after\n"},
+        {12, 1, "a*b*d**c**", 6, "XY", "  abdczzzzzzXY after\n"},
+        {12, 1, "a*b*d***c***", 6, "XY", "  abdczzzzzzXY after\n"},
+        {12, 1, "a*b*:_c_", 6, "XY", "  ab:czzzzzzXY after\n"},
+        {12, 1, "a*b*d_c_", 4, "XYZ", "  abd_c_zzzzXY after\n"},
+        {12, 1, "a*b*d*c**e*", 5, "XYZ", "  abdcezzzzzXY after\n"},
+        {4, 0, "a*b*d*c*z*e*", 4, "XY", "  abdczezzzzXY after\n"},
+        {12, 1, "a*b*d*c*", 0, ".io/path!", "  abdc.io/path after\n"},
+        {12, 1, "a*b*", 6, "&amp;Y", "&Y after\n"},
+        {12, 1, "a*b*", 6, "\\!Y", "!Y after\n"},
+        {12, 1, "a*b*", 6, "&amp;&amp;&amp;&amp;Z", "&&&& after\n"},
+        {12, 1, "a*b*", 6, "&amp;.yz/extra", "&.yz after\n"},
+        {12, 1, "a*b*", 6, "&amp;.y/z", "&.y/ after\n"},
+        {46, 1, "a*b*", 40, "&amp;z\\!Y", "&z!Y after\n"},
+        {4, 0, "a*b*", 0, "&amp;12345678901234567890123456789012345678\\!",
          "&12345678901234567890123456789012345678! after\n"},
-        {0, 0, MDF_WORD_FILE_MAX - 6, "&amp;Y", "&Y after\n"}
+        {0, 0, "a*b*d*c*", MDF_WORD_FILE_MAX - 6, "XY", "XY after\n"},
+        {0, 0, "a*b*", MDF_WORD_FILE_MAX - 6, "&amp;Y", "&Y after\n"}
     };
     render_capture *c;
     mdf_sink sink;
@@ -985,12 +995,18 @@ static int decoded_probe_storage(void)
         if (c->output == NULL) { fails++; break; }
         r = render_create(c, &sink, 80, 0, 0, cases[i].memory, cases[i].disable);
         if (r == NULL) { free(c->output); fails++; break; }
-        st = r->feed(r, "a*b*", 4);
+        st = r->feed(r, cases[i].prefix, strlen(cases[i].prefix));
         for (n = 0; st == MDF_OK && n < cases[i].padding; n++)
             st = r->feed(r, "z", 1);
         for (p = cases[i].tail; st == MDF_OK && *p; p++) st = r->feed(r, p, 1);
-        fails += check(st == MDF_OK && c->writes == 0 && c->traces == 0,
-                       "undecided encoded suffix remains pending");
+        if (cases[i].tail[0] == '.') {
+            fails += check(st == MDF_OK && c->writes == 2 && c->traces == 2 &&
+                           c->cuts[0] == 2 && c->cuts[1] == 3 && strcmp(c->output, "  abd") == 0,
+                           "confirmed URL emits the margin and first span before the boundary");
+        } else {
+            fails += check(st == MDF_OK && c->writes == 0 && c->traces == 0,
+                           "undecided encoded suffix remains pending");
+        }
         if (st == MDF_OK) st = r->feed(r, " after", 6);
         if (st == MDF_OK) st = r->finish_document(r);
         n = strlen(cases[i].expected);

@@ -1802,6 +1802,8 @@ static int test_attached_word_storage_decisions(void)
     static const char *const escaped_file[] = {"foox", "abc\\", "bold", "\n"};
     static const char *const underscore[] = {"https://x/y_1", "\n"};
     static const char *const underscore_run[] = {"https://x/\033[3m\033[34my\033[0m__1", "\n"};
+    static const char *const rejected_escape[] = {"foox", ":y", "*", "end", "\n"};
+    static const char *const rejected_entity[] = {"foox", ":y", "&", "end", "\n"};
     static const char *const late_url[] = {"abcdefghi", "jkl.com/path", "\n"};
     static const char *const late_url_file[] = {"abc", "def", "ghi", "jkl", ".com/path", "\n"};
     static const char *const late_url_styled[] = {
@@ -1818,6 +1820,10 @@ static int test_attached_word_storage_decisions(void)
         size_t count;
     } cases[] = {
         {heading, 4096, 80, 1, memory_writes, 8},
+        {"foo*x*:*y*\\*end\n", 4096, 80, 0, rejected_escape, 5},
+        {"foo*x*:*y*&amp;end\n", 4096, 80, 0, rejected_entity, 5},
+        {"foo*x*:*y*\\*end\n", 4, 80, 0, rejected_escape, 5},
+        {"foo*x*:*y*&amp;end\n", 4, 80, 0, rejected_entity, 5},
         {"https://x/*y*_1\n", 4096, 80, 0, underscore, 2},
         {"https://x/*y*__1\n", 4096, 80, 1, underscore_run, 2},
         {"abc*def*ghi*jkl*.com/path\n", 4096, 6, 0, late_url, 3},

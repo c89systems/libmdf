@@ -9273,28 +9273,42 @@ static int ansi_resolve_pending_punctuation(mdf_impl *impl, mdf_sink *sink, char
     return 0;
 }
 
-/* One byte per decoded token. A tagged byte identifies an entity by
- * table index or an escaped ASCII punctuation character. Untagged bytes
- * are always literal source, including arbitrary UTF-8 input. */
-static int ansi_probe_append(mdf_impl *impl, char c, int tagged)
+/* Syntax travels separately from the visible word. A tag holds the run
+ * before one byte (up to a triple closer and a triple opener), plus an
+ * escape/entity flag. Plain stretches cost one tag per 127 bytes at most
+ * and a trailing plain stretch needs no tag. */
+enum {
+    ANSI_PROBE_UNDERSCORE = 1,
+    ANSI_PROBE_MARKER = 2,
+    ANSI_PROBE_MAX_RUN = 6,
+    ANSI_PROBE_ENCODED = 64,
+    ANSI_PROBE_PLAIN = 128
+};
+
+static int ansi_probe_append(mdf_impl *impl, char c, int encoded)
 {
     mdf_word_storage *probe;
-    size_t pos;
+    unsigned char tag;
+    size_t run;
 
     probe = &impl->url_probe;
-    pos = probe->len;
     if (mdf_word_append_after(impl, probe, impl->word.len + impl->emph_word.len, &c, 1) != 0) return -1;
     if (probe->truncated) return 0;
-    if (tagged) impl->url_probe_bits |= 1u << (pos % 8);
-    if (pos % 8 == 7) {
-        if (impl->url_probe_bits != 0 || impl->url_probe_tags.len != 0) {
-            if (impl->url_probe_tags.len == 0) impl->url_probe_tag_start = pos / 8;
-            if (mdf_word_append(impl, &impl->url_probe_tags, (const char *)&impl->url_probe_bits, 1) != 0)
-                return -1;
-        }
-        impl->url_probe_bits = 0;
+    if (!encoded && !impl->url_probe_markers) {
+        impl->url_probe_plain++;
+        return 0;
     }
-    return 0;
+    while (impl->url_probe_plain) {
+        run = impl->url_probe_plain < 127 ? impl->url_probe_plain : 127;
+        tag = (unsigned char)(ANSI_PROBE_PLAIN | run);
+        if (mdf_word_append(impl, &impl->url_probe_tags, (const char *)&tag, 1) != 0) return -1;
+        impl->url_probe_plain -= run;
+    }
+    if (impl->url_probe_markers & ANSI_PROBE_UNDERSCORE)
+        impl->url_probe_underscore = !impl->url_probe_underscore;
+    tag = impl->url_probe_markers | (encoded ? ANSI_PROBE_ENCODED : 0);
+    impl->url_probe_markers = 0;
+    return mdf_word_append(impl, &impl->url_probe_tags, (const char *)&tag, 1);
 }
 
 static int ansi_probe_literal_prefix(mdf_impl *impl)
@@ -9308,69 +9322,81 @@ static int ansi_probe_literal_prefix(mdf_impl *impl)
     return 0;
 }
 
-static int ansi_replay_probe_chunk(mdf_impl *impl, mdf_sink *sink, size_t off,
-                                    const char *data, size_t count)
+static int ansi_replay_probe_markers(mdf_impl *impl, mdf_sink *sink, unsigned int markers)
 {
-    size_t start;
-    size_t i;
-    size_t group;
-    unsigned int bits;
-    unsigned char token;
+    const char *delim;
+    size_t count;
+
+    delim = (markers & ANSI_PROBE_UNDERSCORE) ? "_" : "*";
+    count = markers / ANSI_PROBE_MARKER;
+    while (count > 0) {
+        if (ansi_process_text(impl, sink, delim, 1) != 0) return -1;
+        count--;
+    }
+    return 0;
+}
+
+/* Replay the same bytewise decisions as the streaming parser. A storage
+ * read boundary must never supply lookahead to a punctuation decision. */
+static int ansi_replay_probe(mdf_impl *impl, mdf_sink *sink)
+{
+    size_t pos;
+    size_t index;
+    size_t plain;
+    int tag;
+    int token;
+    char c;
     const char *source;
 
-    if (impl->url_probe_tags.len == 0 && impl->url_probe_bits == 0)
-        return ansi_process_text(impl, sink, data, count);
-    start = 0;
-    bits = 0;
-    for (i = 0; i < count; i++) {
-        if (i == 0 || (off + i) % 8 == 0) {
-            group = (off + i) / 8;
-            if (group == impl->url_probe.len / 8) bits = impl->url_probe_bits;
-            else if (group < impl->url_probe_tag_start) bits = 0;
-            else bits = mdf_word_byte(impl, &impl->url_probe_tags, group - impl->url_probe_tag_start);
+    index = 0;
+    plain = 0;
+    for (pos = 0; pos < impl->url_probe.len; pos++) {
+        tag = 0;
+        if (!plain && index < impl->url_probe_tags.len) {
+            tag = mdf_word_byte(impl, &impl->url_probe_tags, index++);
             if (impl->url_probe_tags.status != MDF_OK) return -1;
+            if (tag & ANSI_PROBE_PLAIN) {
+                plain = tag & (ANSI_PROBE_PLAIN - 1);
+                tag = 0;
+            }
         }
-        if (!(bits & (1u << ((off + i) % 8)))) continue;
-        if (i > start && ansi_process_text(impl, sink, data + start, i - start) != 0) return -1;
-        token = (unsigned char)data[i];
-        if (token < sizeof(ansi_entities) / sizeof(ansi_entities[0])) {
-            source = ansi_entities[token].source;
-            if (ansi_process_text(impl, sink, source, strlen(source)) != 0) return -1;
-        } else if (ansi_process_text(impl, sink, "\\", 1) != 0 ||
-                   ansi_process_text(impl, sink, data + i, 1) != 0) return -1;
-        start = i + 1;
+        if (plain) plain--;
+        if (tag && ansi_replay_probe_markers(impl, sink, tag & (ANSI_PROBE_ENCODED - 1)) != 0) return -1;
+        token = mdf_word_byte(impl, &impl->url_probe, pos);
+        if (impl->url_probe.status != MDF_OK) return -1;
+        if (tag & ANSI_PROBE_ENCODED) {
+            if ((size_t)token < sizeof(ansi_entities) / sizeof(ansi_entities[0])) {
+                source = ansi_entities[token].source;
+                if (ansi_process_text(impl, sink, source, strlen(source)) != 0) return -1;
+                continue;
+            }
+            if (ansi_process_text(impl, sink, "\\", 1) != 0) return -1;
+        }
+        c = (char)token;
+        if (ansi_process_text(impl, sink, &c, 1) != 0) return -1;
     }
-    return start == count ? 0 : ansi_process_text(impl, sink, data + start, count - start);
+    return ansi_replay_probe_markers(impl, sink, impl->url_probe_markers);
 }
 
 static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
 {
     mdf_word_storage *probe;
-    size_t off;
-    size_t count;
-    const char *data;
     int rc;
 
     probe = &impl->url_probe;
     if (impl->url_probe_replay) return 0;
     if (ansi_probe_literal_prefix(impl) != 0) return -1;
-    if (probe->len == 0) {
+    if (probe->len == 0 && !impl->url_probe_markers) {
         probe->truncated = 0;
         return 0;
     }
     impl->url_probe_replay = confirmed ? ANSI_REPLAY_URL : ANSI_REPLAY_PLAIN;
     rc = confirmed ? 0 : ansi_inline_emit_pending_emphasis(impl, sink, 0);
-    for (off = 0; rc == 0 && off < probe->len; off += count) {
-        count = probe->len - off;
-        data = mdf_word_read(impl, probe, off, &count);
-        if (count == 0) {
-            rc = -1;
-            break;
-        }
-        rc = ansi_replay_probe_chunk(impl, sink, off, data, count);
-    }
+    if (rc == 0) rc = ansi_replay_probe(impl, sink);
     impl->url_probe_replay = 0;
-    impl->url_probe_bits = 0;
+    impl->url_probe_plain = 0;
+    impl->url_probe_markers = 0;
+    impl->url_probe_underscore = 0;
     mdf_word_clear(&impl->url_probe_tags);
     mdf_word_clear(probe);
     return rc;
@@ -9412,6 +9438,24 @@ static int ansi_probe_attached_url(mdf_impl *impl, mdf_sink *sink, char c)
         if (c == '&' || c == '\\') {
             impl->url_probe_pending[0] = c;
             impl->url_probe_pending_len = 1;
+            return 1;
+        }
+    }
+    if (!escaped && (c == '*' || c == '_')) {
+        unsigned int markers;
+        int previous;
+
+        markers = impl->url_probe_markers;
+        previous = probe->len ? probe->tail[3] : impl->emph_word.tail[3];
+        /* Intraword underscores are visible unless closing an open span. */
+        if (markers == 0 && (c == '*' || impl->url_probe_underscore ||
+                             (!ascii_is_alnum_char(previous) && previous != '_'))) {
+            impl->url_probe_markers = (unsigned char)(ANSI_PROBE_MARKER + (c == '_'));
+            return 1;
+        }
+        if (markers && (markers & ANSI_PROBE_UNDERSCORE) == (unsigned int)(c == '_') &&
+            markers / ANSI_PROBE_MARKER < ANSI_PROBE_MAX_RUN) {
+            impl->url_probe_markers += ANSI_PROBE_MARKER;
             return 1;
         }
     }
