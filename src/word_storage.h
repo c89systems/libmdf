@@ -21,7 +21,6 @@ typedef struct mdf_word_storage {
     mdf_status status;
     unsigned char head[4];
     unsigned char tail[4];
-    size_t units;
     size_t question;
     size_t numeric_colon;
     int non_ascii;

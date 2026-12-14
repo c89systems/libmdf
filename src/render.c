@@ -19,6 +19,10 @@ mdf_status mdf_renderer_fail_from_impl(mdf_renderer *self, mdf_impl *impl, const
 {
     char msg[sizeof(impl->error)];
 
+    if (impl->ansi_construct_overflow) {
+        return mdf_renderer_fail_session(self, MDF_ERROR_PARSE,
+                                         "pending ANSI construct exceeds the 1 MiB retention limit");
+    }
     if (impl->error[0] != '\0') {
         strncpy(msg, impl->error, sizeof(msg) - 1);
         msg[sizeof(msg) - 1] = '\0';

@@ -36,7 +36,6 @@ static int word_reserve(mdf_impl *impl, mdf_word_storage *word, size_t need)
 static void word_note(mdf_word_storage *word, unsigned char byte, size_t offset)
 {
     if (offset < sizeof(word->head)) word->head[offset] = byte;
-    if ((byte & 0xc0) != 0x80) word->units++;
     if (byte >= 0x80) word->non_ascii = 1;
     if (offset > 0) {
         if (word->tail[3] == '.') word->has_dot = 1;
@@ -181,7 +180,6 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
 
     memset(word->head, 0, sizeof(word->head));
     memset(word->tail, 0, sizeof(word->tail));
-    word->units = 0;
     word->question = 0;
     word->numeric_colon = 0;
     word->non_ascii = 0;

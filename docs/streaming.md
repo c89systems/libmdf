@@ -101,6 +101,33 @@ HTML decks accept synchronous source rendering, with one slide buffered at a
 time; manual tokens and incremental feeds are unsupported. See the
 [deck guide](html-slide-deck-mode.md).
 
+## How long can a decision wait?
+
+For ANSI output, measure progress at the sink during feeding. The mixed-stream
+contract test feeds 2,048 repetitions of a heading, a list with bold, italic
+and a link, and a paragraph, one byte at a time. It checks every input offset
+and every write against the trace. In this 178,176-byte example, 79,870 writes
+occur before EOF. The longest interval between writes is 16 input bytes,
+through the closing parenthesis of the link.
+
+That interval depends on the input. A single word can continue indefinitely
+even after storage fills. The renderer discards excess word bytes until it
+reaches a real boundary. A run of blank lines can also require no output.
+Neither case requires retaining the incoming stream.
+
+A fenced code line that fits the configured width emits as a unit. Once it
+overflows, delimiters resolve individual segments. When a segment itself
+overflows, the renderer emits its shortened form and skips the hidden tail
+through the next delimiter.
+
+An unresolved ANSI link label and destination together, an inline code span,
+or pending preformatted text awaiting a wrap decision can each retain up to
+**1 MiB** of syntax payload in memory. Crossing that limit reports `MDF_ERROR_PARSE`.
+Already emitted bytes remain committed. This limit applies to both callback
+and incremental input. It is independent of word storage, which has its own
+overflow policy below. These per-decision limits do not bound total renderer
+memory or the number of source bytes between writes.
+
 ## Pending words
 
 An undecided ordinary or emphasis word retains up to **4 KiB in memory** by

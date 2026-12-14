@@ -10,6 +10,7 @@
 
 #define MDF_MAX_FRONTMATTER_PROBE 65536
 #define MDF_MAX_RETAINED_CONSTRUCT_BYTES 65536
+#define MDF_ANSI_SYNTAX_MAX_BYTES 1048576u
 
 typedef struct html_segment {
     char *text;

@@ -1486,6 +1486,238 @@ static int test_attached_emphasis_separator(void)
     return fails;
 }
 
+static int test_long_mixed_stream(void)
+{
+    /* Zero-based deciding byte and cumulative writes in the first block.
+     * Each subsequent heading also resolves two pending line breaks. */
+    static const size_t decisions[][2] = {
+        {1, 3}, {6, 4}, {10, 8}, {14, 11}, {17, 13}, {27, 15}, {34, 17}, {50, 18},
+        {52, 21}, {58, 24}, {59, 26}, {61, 28}, {69, 32}, {74, 33}, {79, 35}, {86, 37}
+    };
+    static const char block[] = "# Plan now\n\n- Try **bold** *soft* [docs](https://x) here\n- Go again\n\nPlain text ends.\n\n";
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    size_t j;
+    size_t gap;
+    size_t peak;
+    size_t total;
+    int fails;
+
+    fails = 0;
+    memset(&cap, 0, sizeof(cap));
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_ON;
+    opts.osc8 = 1;
+    opts.width = 80;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+    gap = peak = total = 0;
+    for (i = 0; i < 2048 && !fails; i++) {
+        size_t step;
+        size_t expected;
+
+        step = expected = 0;
+        for (j = 0; j < sizeof(block) - 1; j++) {
+            size_t before;
+
+            before = cap.write_count;
+            fails += feed_checked_byte(inst, &sink, &cap, block + j);
+            gap++;
+            if (gap > peak) peak = gap;
+            if (step < sizeof(decisions) / sizeof(decisions[0]) && j == decisions[step][0]) {
+                expected = decisions[step++][1] + (i ? 2 : 0);
+            }
+            if (cap.write_count != expected) {
+                fprintf(stderr, "mixed block %lu byte %lu\n", (unsigned long)i, (unsigned long)j);
+            }
+            if (cap.write_count > before) gap = 0;
+            fails += expect(cap.write_count == expected && cap.trace_count == expected,
+                            "mixed stream emits exactly at each deciding byte");
+        }
+        fails += expect_trace_matches_writes(&cap, "long mixed stream preserves each sink write");
+        total += cap.write_count;
+        capture_free(&cap);
+    }
+    fails += expect(peak == 16 && total == 79870, "bounded mixed stream progress before EOF");
+    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "long mixed stream finishes");
+    fails += expect_trace_matches_writes(&cap, "long mixed stream EOF preserves sink writes");
+    inst->destroy(inst);
+    capture_free(&cap);
+    return fails;
+}
+
+static int test_stream_overlong_code(void)
+{
+    static const char *const writes[] = {"a", "b", "c", "d", "…", "\n", "x", "y", ".", "z", "\n", "next", "\n"};
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    int fails;
+
+    memset(&cap, 0, sizeof(cap));
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.width = 5;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+    fails = feed_bytewise(inst, &sink, &cap, "```text\nabcd\347\225");
+    fails += expect(cap.write_count == 0, "partial UTF-8 cannot decide a code overflow");
+    fails += feed_checked_byte(inst, &sink, &cap, "\214");
+    fails += expect_write_sequence(&cap, writes, 5, "wide rune resolves ellipsis before a delimiter or newline");
+    for (i = 0; i < 65537 && !fails; i++) {
+        fails += expect(mdf_feed(inst, "abcdefghijklmnop", 16, &sink) == MDF_OK &&
+                        cap.write_count == 5 && cap.trace_count == 5, "elided tail consumes no decision storage");
+    }
+    fails += feed_bytewise(inst, &sink, &cap, "/xy.");
+    fails += expect_write_sequence(&cap, writes, 9, "first complete segment after ellipsis emits at delimiter");
+    fails += feed_bytewise(inst, &sink, &cap, "z\nnext\n```\n");
+    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "long fenced line finishes");
+    fails += expect_write_sequence(&cap, writes, 13, "normal code decisions resume on the next line");
+    fails += expect_trace_matches_writes(&cap, "overlong code writes match trace");
+    inst->destroy(inst);
+    capture_free(&cap);
+    return fails;
+}
+
+static int test_syntax_retention(void)
+{
+    enum { limit = 1048576 };
+    static const char *const open[] = {"ready [", "ready [abc](", "ready `"};
+    mdf_options opts;
+    capture cap;
+    capture whole;
+    char *source;
+    size_t i;
+    size_t len;
+    int fails;
+    mdf_sink sink;
+    mdf *inst;
+
+    source = (char *)malloc(limit + 64);
+    if (!source) return 1;
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.width = 80;
+    for (i = 0; i < sizeof(open) / sizeof(open[0]); i++) {
+        len = strlen(open[i]);
+        memcpy(source, open[i], len);
+        /* The label and destination share the budget. */
+        memset(source + len, 'a', limit + 1);
+        source[len + limit + 1 - (i == 1 ? 3 : 0)] = '\0';
+        memset(&cap, 0, sizeof(cap));
+        opts.write_trace.userdata = &cap;
+        opts.write_trace.emit = capture_trace;
+        sink.userdata = &cap;
+        sink.write = capture_write;
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) {
+            free(source);
+            return 1;
+        }
+        len = strlen(source) - 1;
+        source[len] = '\0';
+        fails += feed_bytewise(inst, &sink, &cap, source);
+        source[len] = 'a';
+        fails += expect(mdf_feed(inst, source + len, 1, &sink) == MDF_ERROR_PARSE &&
+                        strstr(inst->error(inst), "retention limit") != NULL,
+                        "one byte beyond the syntax budget fails explicitly");
+        fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, source, 4096, &whole) == MDF_ERROR_PARSE,
+                        "source callbacks enforce the same syntax bound");
+        fails += expect(cap.write_count == 1, "only prior decisions reach the sink");
+        fails += expect_trace_matches_writes(&cap, "retention failure preserves sink and trace");
+        fails += expect_trace_matches_writes(&whole, "source failure preserves sink and trace");
+        fails += expect_capture_writes_equal(&cap, &whole, "retention failure is independent of fragmentation");
+        capture_free(&cap);
+        capture_free(&whole);
+        fails += expect(mdf_reset(inst) == MDF_OK, "reset after retention failure");
+        fails += feed_bytewise(inst, &sink, &cap, "next ");
+        fails += expect_output_equals(&cap, "next", "new document emits immediately after failure");
+        fails += expect_trace_matches_writes(&cap, "reset restores trace contract");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    free(source);
+    return fails;
+}
+
+static int test_punctuation_display_columns(void)
+{
+    static const struct {
+        const char *before;
+        const char *after;
+        int left;
+        int right;
+        size_t initial;
+        size_t resolved;
+        size_t count;
+        const char *writes[21];
+    } cases[] = {
+        {"A x?", "abcdefghi ", 2, 0, 2, 4, 20,
+         {"  ", "A", " ", "x?", "\n", "  ", "a", "b", "c", "d", "e", "f", "g", "h",
+          "\n", "  ", "i", " ", "end", "\n"}},
+        {"Hello 文!", "abcdefghijk ", 0, 2, 1, 3, 19,
+         {"Hello", "\n", "文!", "\n", "a", "b", "c", "d", "e", "f", "g", "h",
+          "\n", "i", "j", "k", " ", "end", "\n"}},
+        {"Hello e\314\201!", "abc ", 0, 2, 1, 3, 8,
+         {"Hello", " ", "e\314\201!", "\n", "abc", " ", "end", "\n"}},
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    size_t j;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.width = 10;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        opts.margin_left = cases[i].left;
+        opts.margin_right = cases[i].right;
+        for (j = 0; j < 2; j++) {
+            const char *p;
+
+            memset(&cap, 0, sizeof(cap));
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+            if (j) fails += expect(mdf_set_word_buffer(inst, 5, 0) == MDF_OK, "force long suffixes to file");
+            fails += feed_bytewise(inst, &sink, &cap, cases[i].before);
+            fails += expect_write_sequence(&cap, cases[i].writes, cases[i].initial, "punctuation awaits lookahead");
+            for (p = cases[i].after; *p; p++) {
+                fails += feed_checked_byte(inst, &sink, &cap, p);
+                if (*p != ' ') {
+                    fails += expect(cap.write_count == cases[i].resolved, "first suffix byte resolves punctuation");
+                }
+            }
+            fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count - 3, "space resolves the suffix");
+            fails += feed_bytewise(inst, &sink, &cap, "end");
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "display width stream finishes");
+            fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count, "display columns govern layout");
+            fails += expect_trace_matches_writes(&cap, "display width decisions match actual writes");
+            inst->destroy(inst);
+            capture_free(&cap);
+        }
+    }
+    return fails;
+}
+
 static int test_punctuation_and_attached_wrapping(void)
 {
     static const struct {
@@ -8872,6 +9104,7 @@ int main(int argc, char **argv)
         fails += test_list_stream_decisions();
         fails += test_list_punctuation_decisions();
         fails += test_attached_emphasis_separator();
+        fails += test_punctuation_display_columns();
         fails += test_punctuation_and_attached_wrapping();
         fails += test_punctuation_before_styled_url();
         fails += test_attached_emphasis_left_margin();
@@ -8912,10 +9145,14 @@ int main(int argc, char **argv)
         return fails == 0 ? 0 : 1;
     }
     fails += test_stream_trace_contract();
+    fails += test_long_mixed_stream();
+    fails += test_syntax_retention();
+    fails += test_stream_overlong_code();
     fails += test_mixed_markdown_stream_decisions();
     fails += test_list_stream_decisions();
     fails += test_list_punctuation_decisions();
     fails += test_attached_emphasis_separator();
+    fails += test_punctuation_display_columns();
     fails += test_punctuation_and_attached_wrapping();
     fails += test_punctuation_before_styled_url();
     fails += test_attached_emphasis_left_margin();

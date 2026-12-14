@@ -356,8 +356,8 @@
     # Raw HTML
 
     <p
-    data-deck-fixture="raw-html">Raw
-    inline HTML is escaped and
+    data-deck-fixture="raw-html">R
+    aw inline HTML is escaped and
     rendered as text according to
     existing HTML renderer
     rules.</p>

@@ -176,7 +176,6 @@ typedef struct mdf_impl {
     int ansi_pending_final_emph_suffix;
     int ansi_pending_final_emph_word_suffix;
     size_t ansi_pending_final_emph_base_len;
-    size_t ansi_pending_final_emph_base_cols;
     const char *ansi_active_inline_style;
     const char *ansi_pending_inline_style;
     char ansi_owned_inline_style[160];
@@ -199,14 +198,18 @@ typedef struct mdf_impl {
     char ansi_scheme_markup[10]; /* Triple opener, slash, closer and next opener. */
     size_t ansi_scheme_markup_len;
     int ansi_escape_pending;
+    int ansi_construct_overflow;
     int ansi_literal_underscore_run;
     mdf_word_storage word;
-    size_t ansi_word_cols;
     int ansi_flushing_word;
     char *pre_code_buf;
     size_t pre_code_len;
     size_t pre_code_cap;
     int pre_code_prefix_state;
+    size_t pre_code_scanned;
+    size_t pre_code_columns;
+    int pre_code_overlong;
+    int pre_code_elided;
     int pre_code_leading_cols;
     char pre_code_marker[16];
     size_t pre_code_marker_len;
