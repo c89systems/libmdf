@@ -288,7 +288,8 @@ typedef struct mdf_impl {
     size_t url_probe_pending_len;
     size_t url_probe_plain;
     unsigned char url_probe_markers;
-    int url_probe_underscore;
+    unsigned char url_probe_open;
+    char url_probe_previous;
     size_t inline_emph_url_suffix_start; /* One-based offset. Zero means no pending suffix. */
     size_t inline_emph_url_emitted; /* Visible bytes already charged to this URL. */
     int inline_emph_after_word;

@@ -3962,11 +3962,15 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
 {
     int consumed;
     int attached;
+    int probing;
 
     /* Replay can leave the last span pending after emitting its prefix. */
     attached = impl->inline_emph_after_word;
+    probing = impl->url_probe.len != 0;
     if (ansi_finish_url_probe(impl, sink, 0) != 0 ||
         ansi_finish_scheme_markup(impl, sink, 0) != 0) return -1;
+    if (probing && impl->inline_mode == 5 && impl->emph_word.len && !impl->ansi_escape_pending)
+        return ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) == 0 ? 1 : -1;
     if (impl->inline_emph_pending && attached && ansi_inline_boundary_ready(impl)) {
         if (ansi_inline_emit_pending_emphasis(impl, sink,
                 impl->inline_emph_after_word ? 0 : impl->ansi_word_cols) != 0) return -1;
@@ -8101,6 +8105,7 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
     const char *continuation_prefix;
     mdf_text_view text;
     mdf_text_view suffix;
+    size_t deferred_suffix;
     size_t text_len;
     size_t first_word_cols;
     size_t first_word_reserve;
@@ -8111,6 +8116,7 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
     char heading_style_buf[160];
 
     impl->inline_emph_pending = 0;
+    deferred_suffix = 0;
     wrap_attached_word = 0;
     consumed_trailing_suffix = 0;
     text = mdf_text_word(&impl->emph_word);
@@ -8118,7 +8124,14 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
         size_t start;
 
         start = impl->inline_emph_url_suffix_start - 1;
-        suffix = mdf_text_slice(text, start, text.len - start);
+        /* A new right margin makes the suffix an ordinary pending word.
+         * Decide the styled prefix alone, as in a fresh hard-wrapped render. */
+        if (ansi_terminal_link_wrap(impl)) {
+            suffix = mdf_text_slice(text, start, text.len - start);
+        } else {
+            deferred_suffix = text.len - start;
+            suffix = mdf_text_memory(NULL, 0);
+        }
         text = mdf_text_slice(text, 0, start);
         impl->inline_emph_url_suffix_start = 0;
     } else {
@@ -8309,17 +8322,23 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
     if (MDF_ANSI_STYLED(impl) && !consumed_trailing_suffix) {
         impl->ansi_pending_style_reset = 1;
     }
-    if (suffix.len > 0) {
-        /* A geometry change can give a pending URL a right margin. */
-        if (impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
-            (size_t)impl->ansi_col + ansi_source_columns(impl, suffix) > (size_t)impl->opts.width &&
-            ansi_emit_newline(impl, sink) != 0) return -1;
-        if (ansi_write_split_source_full_width(impl, sink, suffix) != 0) return -1;
-    }
     if (impl->heading_open) {
         impl->heading_style_suspended = 1;
     }
 finish_emphasis:
+    if (deferred_suffix) {
+        mdf_word_storage empty;
+
+        /* Keep the decoded tail pending in its existing storage, including
+         * its backing file and escape state. Later input can extend it. */
+        if (mdf_word_erase(impl, &impl->emph_word, 0,
+                           impl->emph_word.len - deferred_suffix) != 0) return -1;
+        empty = impl->word;
+        impl->word = impl->emph_word;
+        impl->emph_word = empty;
+        impl->ansi_word_cols = impl->word.units;
+        impl->ansi_prev_char = (char)impl->word.tail[3];
+    }
     impl->ansi_pending_attached_style = NULL;
     impl->inline_emph_url_emitted = 0;
     impl->inline_mode = 0;
@@ -9327,6 +9346,24 @@ enum {
     ANSI_PROBE_PLAIN = 128
 };
 
+/* Keep tracking delimiter runs after the byte limit. A run can close
+ * the current span and open the next one without any intervening text. */
+static void ansi_probe_note_markers(mdf_impl *impl)
+{
+    unsigned int markers;
+    unsigned int open;
+
+    markers = impl->url_probe_markers;
+    open = impl->url_probe_open;
+    if (!markers) return;
+    if (open) {
+        if ((markers & ANSI_PROBE_UNDERSCORE) != (open & ANSI_PROBE_UNDERSCORE) ||
+            markers < open) return;
+        markers -= open & ~ANSI_PROBE_UNDERSCORE;
+    }
+    impl->url_probe_open = markers >= ANSI_PROBE_MARKER ? (unsigned char)markers : 0;
+}
+
 static int ansi_probe_append(mdf_impl *impl, char c, int encoded)
 {
     mdf_word_storage *probe;
@@ -9334,6 +9371,8 @@ static int ansi_probe_append(mdf_impl *impl, char c, int encoded)
     size_t run;
 
     probe = &impl->url_probe;
+    ansi_probe_note_markers(impl);
+    impl->url_probe_previous = c;
     if (mdf_word_append_after(impl, probe, impl->word.len + impl->emph_word.len, &c, 1) != 0) return -1;
     if (probe->truncated) {
         /* Markers belong to the following byte, which was discarded. */
@@ -9350,8 +9389,6 @@ static int ansi_probe_append(mdf_impl *impl, char c, int encoded)
         if (mdf_word_append(impl, &impl->url_probe_tags, (const char *)&tag, 1) != 0) return -1;
         impl->url_probe_plain -= run;
     }
-    if (impl->url_probe_markers & ANSI_PROBE_UNDERSCORE)
-        impl->url_probe_underscore = !impl->url_probe_underscore;
     tag = impl->url_probe_markers | (encoded ? ANSI_PROBE_ENCODED : 0);
     impl->url_probe_markers = 0;
     return mdf_word_append(impl, &impl->url_probe_tags, (const char *)&tag, 1);
@@ -9421,10 +9458,23 @@ static int ansi_replay_probe(mdf_impl *impl, mdf_sink *sink)
         c = (char)token;
         if (ansi_process_text(impl, sink, &c, 1) != 0) return -1;
     }
-    /* Truncation can also discard the closer of a retained styled prefix.
-     * End that span here, before the next word's separator is processed. */
-    if (impl->url_probe.truncated && impl->inline_mode == 5)
-        return ansi_inline_close_streamed_emphasis(impl, sink);
+    if (impl->url_probe.truncated) {
+        /* Only a real discarded closer ends a retained emphasis span. */
+        if (impl->url_probe_open) ansi_probe_note_markers(impl);
+        if (impl->inline_mode == 5 && !impl->url_probe_open)
+            return ansi_inline_close_streamed_emphasis(impl, sink);
+        if (impl->inline_mode == 0 && impl->url_probe_open) {
+            /* The opener and its first visible byte were both discarded.
+             * Carry the style forward without reintroducing that byte. */
+            if (impl->inline_emph_pending &&
+                ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
+            if (ansi_flush_word(impl, sink) != 0) return -1;
+            ansi_begin_inline_emphasis(impl, (impl->url_probe_open & ANSI_PROBE_UNDERSCORE) ? '_' : '*');
+            impl->inline_emph_count = impl->url_probe_open / ANSI_PROBE_MARKER;
+            impl->inline_emph_streaming = 1;
+        }
+        return 0;
+    }
     return ansi_replay_probe_markers(impl, sink, impl->url_probe_markers);
 }
 
@@ -9436,8 +9486,7 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
     probe = &impl->url_probe;
     if (impl->url_probe_replay) return 0;
     if (ansi_probe_literal_prefix(impl) != 0) return -1;
-    if (probe->len == 0 && !impl->url_probe_markers) {
-        probe->truncated = 0;
+    if (probe->len == 0 && !impl->url_probe_markers && !probe->truncated) {
         return 0;
     }
     impl->url_probe_replay = confirmed ? ANSI_REPLAY_URL : ANSI_REPLAY_PLAIN;
@@ -9446,7 +9495,8 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
     impl->url_probe_replay = 0;
     impl->url_probe_plain = 0;
     impl->url_probe_markers = 0;
-    impl->url_probe_underscore = 0;
+    impl->url_probe_open = 0;
+    impl->url_probe_previous = 0;
     mdf_word_clear(&impl->url_probe_tags);
     mdf_word_clear(probe);
     return rc;
@@ -9502,9 +9552,9 @@ static int ansi_probe_attached_url(mdf_impl *impl, mdf_sink *sink, char c)
     escaped = n == 1 && impl->url_probe_pending[0] == '\\' && mdf_markdown_escapable_char(c);
     if (!escaped && (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '[' || c == '`' || c == '<'))
         return ansi_finish_url_probe(impl, sink, 0);
-    if (probe->truncated) return 1;
-    if (probe->len == 0 && n == 0 && ansi_attached_word_is_terminal_url(impl, mdf_text_word(&impl->word),
-                                                                      mdf_text_word(&impl->emph_word))) return 0;
+    if (!probe->truncated && probe->len == 0 && n == 0 &&
+        ansi_attached_word_is_terminal_url(impl, mdf_text_word(&impl->word),
+                                           mdf_text_word(&impl->emph_word))) return 0;
     if (escaped) {
         impl->url_probe_pending_len = 0;
     } else {
@@ -9532,9 +9582,9 @@ static int ansi_probe_attached_url(mdf_impl *impl, mdf_sink *sink, char c)
         int previous;
 
         markers = impl->url_probe_markers;
-        previous = probe->len ? probe->tail[3] : impl->emph_word.tail[3];
+        previous = (probe->len || probe->truncated) ? impl->url_probe_previous : impl->emph_word.tail[3];
         /* Intraword underscores are visible unless closing an open span. */
-        if (markers == 0 && (c == '*' || impl->url_probe_underscore ||
+        if (markers == 0 && (c == '*' || (impl->url_probe_open & ANSI_PROBE_UNDERSCORE) ||
                              (!ascii_is_alnum_char(previous) && previous != '_'))) {
             impl->url_probe_markers = (unsigned char)(ANSI_PROBE_MARKER + (c == '_'));
             return 1;
@@ -9593,12 +9643,24 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
             if (consumed < 0) return -1;
             if (consumed) continue;
         }
-        if (impl->inline_emph_pending && impl->inline_emph_after_word &&
-            !impl->url_probe_replay && !impl->inline_emph_url_suffix_start &&
-            !impl->inline_emph_url_emitted && impl->inline_mode == 0 && ansi_terminal_link_wrap(impl)) {
-            consumed = ansi_probe_attached_url(impl, sink, c);
-            if (consumed < 0) return -1;
-            if (consumed) continue;
+        if (impl->inline_emph_pending && impl->inline_emph_after_word && !impl->url_probe_replay) {
+            /* A resize cannot restart an exhausted word budget. Continue
+             * scanning discarded syntax until its ordinary boundary. */
+            if (!impl->url_probe.truncated && !ansi_terminal_link_wrap(impl)) {
+                /* Resolve retained input before accepting the next byte. */
+                if (impl->inline_emph_url_suffix_start) {
+                    int mode;
+
+                    mode = impl->inline_mode;
+                    if (ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
+                    impl->inline_mode = mode;
+                } else if (ansi_finish_url_probe(impl, sink, 0) != 0) return -1;
+            } else if (!impl->inline_emph_url_suffix_start && !impl->inline_emph_url_emitted &&
+                       impl->inline_mode == 0) {
+                consumed = ansi_probe_attached_url(impl, sink, c);
+                if (consumed < 0) return -1;
+                if (consumed) continue;
+            }
         }
         consumed = ansi_resolve_pending_punctuation(impl, sink, c);
         if (consumed < 0) return -1;

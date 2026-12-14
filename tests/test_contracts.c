@@ -6834,6 +6834,155 @@ static int test_runtime_geometry_stream_contract(void)
     return fails;
 }
 
+static int test_attached_geometry_contract(void)
+{
+    static const struct {
+        const char *before;
+        const char *after;
+        int width;
+        int right;
+    } cases[] = {
+        {"a*b*cde", "XYZ ", 80, 1},
+        {"a*b*cde", "XYZ ", 8, 2},
+        {"a*b*cde&am", "p;XYZ ", 80, 1},
+        {"a*b*cde\\", "*XYZ ", 80, 1},
+        {"a*b*cde*", "x*YZ ", 80, 1},
+        {"https://x*y*/abcdefghijk", "", 8, 2},
+        {"https://x*y*/abc", "defghijk ", 8, 2},
+        {"https://x*y*/abc", "defghijk ", 80, 1},
+        {"https://x*y*/abc&am", "p;defgh ", 8, 2},
+        {"https://x*y*/abc", "defghijk ", 8, 0}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    capture baseline;
+    mdf_sink base_sink;
+    mdf *base;
+    const char *p;
+    size_t i;
+    int variant;
+    int fails;
+
+    fails = 0;
+    for (variant = 0; variant < 4; variant++) {
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            memset(&cap, 0, sizeof(cap));
+            mdf_options_init(&opts);
+            opts.width = 80;
+            opts.ansi_mode = (variant & 1) ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            opts.osc8 = 0;
+            opts.write_trace.userdata = &cap;
+            opts.write_trace.emit = capture_trace;
+            sink.userdata = &cap;
+            sink.write = capture_write;
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+            memset(&baseline, 0, sizeof(baseline));
+            base_sink = sink;
+            base_sink.userdata = &baseline;
+            opts.write_trace.userdata = &baseline;
+            opts.width = cases[i].width;
+            opts.margin_right = cases[i].right;
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &base) != MDF_OK) {
+                inst->destroy(inst);
+                return fails + 1;
+            }
+            if (variant & 2) {
+                fails += expect(mdf_set_word_buffer(inst, 4, 0) == MDF_OK &&
+                                mdf_set_word_buffer(base, 4, 0) == MDF_OK, "force file-backed resize");
+            }
+            fails += feed_bytewise(base, &base_sink, &baseline, cases[i].before);
+            fails += feed_bytewise(inst, &sink, &cap, cases[i].before);
+            fails += expect(!cap.write_count && !cap.trace_count, "attached word remains undecided");
+            fails += expect(mdf_set_geometry(inst, cases[i].width, 0, cases[i].right) == MDF_OK &&
+                            !cap.write_count && !cap.trace_count, "geometry setter emits nothing");
+            for (p = cases[i].after; *p; p++) {
+                fails += feed_checked_byte(base, &base_sink, &baseline, p);
+                fails += feed_checked_byte(inst, &sink, &cap, p);
+                fails += expect_capture_writes_equal(&cap, &baseline, cases[i].before);
+            }
+            if (*cases[i].after)
+                fails += expect(cap.write_count > 0, "space commits pending text after resize");
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "resized attached word finishes");
+            fails += expect_trace_matches_writes(&cap, cases[i].before);
+            inst->destroy(inst);
+            fails += expect(mdf_finish_document(base, &base_sink) == MDF_OK, "control finishes");
+            fails += expect_trace_matches_writes(&baseline, cases[i].before);
+            fails += expect_capture_writes_equal(&cap, &baseline, cases[i].before);
+            base->destroy(base);
+            capture_free(&cap);
+            capture_free(&baseline);
+        }
+    }
+    return fails;
+}
+
+static int test_truncated_emphasis_contract(void)
+{
+    static const struct {
+        const char *source;
+        const char *retained;
+        size_t resize_at;
+    } cases[] = {
+        {"abc*de*fgh*ij there* ok", "abc*de*fgh *there* ok", 0},
+        {"abc*de*fg*hijkl there* ok", "abc*de*fg*h there* ok", 12},
+        {"abc*de*fg*hi there* ok", "abc*de*fg*h there* ok", 0},
+        {"abc*de*fg***hi there*** ok", "abc*de*fg***h there*** ok", 0},
+        {"abc*de*fg**hi there** ok", "abc*de*fg**h there** ok", 0},
+        {"abc*de*fg*hi\\* there* ok", "abc*de*fg*h there* ok", 0},
+        {"abc*de*fg*hi* there ok", "abc*de*fg*h* there ok", 0},
+        {"abc*de*fg**hi** there ok", "abc*de*fg**h** there ok", 0},
+        {"abc*de*fg*hi*extra there ok", "abc*de*fg*h* there ok", 0}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    capture baseline;
+    size_t i;
+    const char *p;
+    int styled;
+    int fails;
+
+    fails = 0;
+    for (styled = 0; styled <= 1; styled++) {
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            memset(&cap, 0, sizeof(cap));
+            mdf_options_init(&opts);
+            opts.width = 80;
+            opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            opts.osc8 = 0;
+            opts.write_trace.userdata = &cap;
+            opts.write_trace.emit = capture_trace;
+            sink.userdata = &cap;
+            sink.write = capture_write;
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+            fails += expect(mdf_set_word_buffer(inst, 8, 1) == MDF_OK, "bound attached word");
+            for (p = cases[i].source; *p != ' '; p++) {
+                if (cases[i].resize_at && (size_t)(p - cases[i].source) == cases[i].resize_at)
+                    fails += expect(mdf_set_geometry(inst, 80, 0, 1) == MDF_OK, "resize a truncated probe");
+                fails += feed_checked_byte(inst, &sink, &cap, p);
+            }
+            fails += expect(!cap.write_count && !cap.trace_count, "truncation does not force output");
+            fails += feed_checked_byte(inst, &sink, &cap, p++);
+            if (!styled) fails += expect_output_equals(&cap, "abcdefgh", cases[i].source);
+            fails += expect_trace_matches_writes(&cap, cases[i].source);
+            fails += feed_bytewise(inst, &sink, &cap, p);
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "truncated emphasis finishes");
+            fails += expect_trace_matches_writes(&cap, cases[i].source);
+            inst->destroy(inst);
+            fails += expect(incremental_capture(&opts, cases[i].retained, 1, &baseline) == MDF_OK, cases[i].retained);
+            fails += expect_trace_matches_writes(&baseline, cases[i].retained);
+            fails += expect_capture_writes_equal(&cap, &baseline, cases[i].source);
+            if (!styled) fails += expect_output_equals(&cap, "abcdefgh there ok\n", cases[i].source);
+            capture_free(&cap);
+            capture_free(&baseline);
+        }
+    }
+    return fails;
+}
+
 static int test_runtime_geometry_pending_contract(void)
 {
     static const char *const pending[] = {
@@ -8756,6 +8905,8 @@ int main(int argc, char **argv)
         fails += test_osc8_split_link_buffer_contract();
         fails += test_osc8_manual_finish_failure_contract();
         fails += test_osc8_emission_capacity_contract();
+        fails += test_attached_geometry_contract();
+        fails += test_truncated_emphasis_contract();
         fails += test_runtime_geometry_pending_contract();
         fails += test_runtime_geometry_row_table_contract();
         return fails == 0 ? 0 : 1;
@@ -8829,6 +8980,8 @@ int main(int argc, char **argv)
     fails += test_runtime_width_code_margin_contract();
     fails += test_runtime_width_list_prefix_progress_contract();
     fails += test_runtime_geometry_stream_contract();
+    fails += test_attached_geometry_contract();
+    fails += test_truncated_emphasis_contract();
     fails += test_runtime_geometry_pending_contract();
     fails += test_runtime_geometry_midline_contract();
     fails += test_runtime_geometry_zero_margin_after_newline_contract();
