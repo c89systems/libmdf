@@ -1726,6 +1726,10 @@ static int test_punctuation_and_attached_wrapping(void)
         size_t count;
         const char *writes[9];
     } cases[] = {
+        {"abc/d?efgh.\n", 8, 4, {"abc/d?", "\n", "efgh.", "\n"}},
+        {"abc/d?efgh\n", 8, 4, {"abc/d?", "\n", "efgh", "\n"}},
+        {"abc/d!efgh\n", 8, 4, {"abc/d!", "\n", "efgh", "\n"}},
+        {"abc/d?efgh\n", 80, 3, {"abc/d?", "efgh", "\n"}},
         {"example.com?next=/a/long/path\n", 15, 2, {"example.com?next=/a/long/path", "\n"}},
         {"example.*com*/long/path\n", 8, 2, {"example.\033[3m\033[34mcom\033[0m/long/path", "\n"}},
         {"example.*com*/\n", 8, 2, {"example.\033[3m\033[34mcom\033[0m/", "\n"}},
@@ -1814,6 +1818,7 @@ static int test_interrupted_inline_decisions(void)
 {
     static const char *const prefixes[] = {
         "hello!\342", "hello!\342\200", "hello?\302", "https:", "https:/", "https:*", "https:**/**",
+        "localhost/path?file=test", "p/th?no", "localhost/path?file=test&am",
         "a*b*cdefgh*ij*&am", "a*b*cdefgh**", "https://x*y*/z("
     };
     static const char *const writes[] = {"next", "\n"};
@@ -1994,13 +1999,61 @@ static int test_url_transition_decisions(void)
     return fails;
 }
 
+static int test_url_query_decisions(void)
+{
+    static const char *const urls[] = {
+        "localhost/path?file=test.txt", "localhost/path!file=test.txt",
+        "example.com?next=/a/long/path", "example.com!next=/a/long/path",
+        "localhost/path?file=foo:bar.txt", "localhost/path?file=foo,bar.txt",
+        "localhost/path?file=foo;bar.txt", "localhost/path?a=b&file=test.txt",
+        "localhost/path?a=b&amp;file=test.txt"
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    capture cap;
+    mdf *inst;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 8;
+    opts.ansi_mode = MDF_ANSI_ON;
+    opts.boring = 1;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
+        const char *writes[2];
+
+        writes[0] = strstr(urls[i], "&amp;") ? "localhost/path?a=b&file=test.txt" : urls[i];
+        writes[1] = "\n";
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+        fails += feed_bytewise(inst, &sink, &cap, urls[i]);
+        fails += expect(cap.write_count == 0 && cap.trace_count == 0, "no premature break at URL punctuation");
+        fails += feed_checked_byte(inst, &sink, &cap, " ");
+        fails += expect_write_sequence(&cap, writes, 1, "URL emits intact at its first word boundary");
+        fails += expect_trace_matches_writes(&cap, "live URL trace matches sink");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "URL finishes");
+        fails += expect_write_sequence(&cap, writes, 2, "EOF emits only the newline after a decided URL");
+        fails += expect_trace_matches_writes(&cap, "URL trace matches sink");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
 /* Move the style boundary across each part of the scheme, host and path.
  * The visible URL and the actual writes must survive input fragmentation. */
 static int test_url_span_placements(void)
 {
     static const char *const urls[] = {
         "https://localhost/path", "https://x/z(abc)/xyz", "example.com/abc/xyz",
-        "www.example.com", "//localhost"
+        "www.example.com", "//localhost", "localhost/path?file=test.txt", "localhost/path!file=test.txt",
+        "localhost/a?b&c=d.xyz"
     };
     mdf_options opts;
     capture whole;
@@ -9159,6 +9212,7 @@ int main(int argc, char **argv)
     fails += test_interrupted_inline_decisions();
     fails += test_rejected_styled_schemes();
     fails += test_url_transition_decisions();
+    fails += test_url_query_decisions();
     fails += test_url_span_placements();
     fails += test_attached_url_decisions();
     fails += test_attached_urls_in_quotes();

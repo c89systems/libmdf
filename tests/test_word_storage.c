@@ -1012,6 +1012,9 @@ static int decoded_probe_storage(void)
         const char *tail;
         const char *expected;
     } cases[] = {
+        {12, 1, "a/b?", 4, "q.xyZ", "  a/b?zzzzq.xy after\n"},
+        {4, 0, "a/b!", 8, "q.xyz", "  a/b!zzzzzzzzq.xyz after\n"},
+        {4, 0, "a/b?", 8, "q", "  a/b?zzzzzzzzq after\n"},
         {12, 1, "a*b*d*c*", 6, "XY!", "  abdczzzzzzXY after\n"},
         {12, 1, "a*b*d**c**", 6, "XY", "  abdczzzzzzXY after\n"},
         {12, 1, "a*b*d***c***", 6, "XY", "  abdczzzzzzXY after\n"},
