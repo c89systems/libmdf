@@ -3953,6 +3953,8 @@ static int ansi_inline_boundary_ready(const mdf_impl *impl)
            !impl->ansi_pending_fallback_emit_valid &&
            !impl->ansi_link_tail_pending &&
            !impl->ansi_escape_pending &&
+           impl->ansi_punct_pending != ANSI_PUNCT_URL_CANDIDATE &&
+           ansi_punct_prefix(impl->ansi_punct_pending) == NULL &&
            impl->ansi_uri_scheme_pending == 0;
 }
 
@@ -3990,6 +3992,14 @@ static int ansi_finish_scheme_markup(mdf_impl *impl, mdf_sink *sink, int confirm
     return ansi_process_text(impl, sink, impl->ansi_scheme_markup, len);
 }
 
+/* Resolve retained text in source order before a structural boundary can
+ * flush the word or change the inline context used to interpret it. */
+int ansi_resolve_inline_probes(mdf_impl *impl, mdf_sink *sink)
+{
+    if (ansi_finish_url_probe(impl, sink, 0) != 0) return -1;
+    return ansi_finish_scheme_markup(impl, sink, 0);
+}
+
 int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
 {
     int consumed;
@@ -3999,11 +4009,10 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
     /* Replay can leave the last span pending after emitting its prefix. */
     attached = impl->inline_emph_after_word;
     probing = impl->url_probe.len != 0;
-    if (ansi_finish_url_probe(impl, sink, 0) != 0 ||
-        ansi_finish_scheme_markup(impl, sink, 0) != 0) return -1;
+    if (ansi_resolve_inline_probes(impl, sink) != 0) return -1;
     if (probing && impl->inline_mode == 5 && impl->emph_word.len && !impl->ansi_escape_pending)
         return ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) == 0 ? 1 : -1;
-    if (impl->inline_emph_pending && attached && ansi_inline_boundary_ready(impl)) {
+    if (impl->inline_emph_pending && (attached || probing) && ansi_inline_boundary_ready(impl)) {
         if (ansi_inline_emit_pending_emphasis(impl, sink,
                 impl->inline_emph_after_word ? 0 : ansi_pending_word_columns(impl)) != 0) return -1;
         return ansi_flush_word(impl, sink) == 0 ? 1 : -1;
@@ -5228,10 +5237,20 @@ static int ansi_feed_pre_code(mdf_impl *impl, mdf_sink *sink, const char *text, 
     return 0;
 }
 
-int ansi_inline_flush_literal(mdf_impl *impl, mdf_sink *sink)
+static int ansi_finish_streamed_emphasis(mdf_impl *impl, mdf_sink *sink)
 {
-    if (ansi_finish_url_probe(impl, sink, 0) != 0 ||
-        ansi_finish_scheme_markup(impl, sink, 0) != 0) return -1;
+    if (impl->inline_emph_streaming) {
+        if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
+        if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 1) != 0) return -1;
+        if (MDF_ANSI_STYLED(impl)) impl->ansi_pending_style_reset = 1;
+    }
+    ansi_inline_clear_emphasis_state(impl);
+    return 0;
+}
+
+static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
+{
+    if (ansi_resolve_inline_probes(impl, sink) != 0) return -1;
     if (impl->ansi_escape_pending) {
         impl->ansi_escape_pending = 0;
         if (ansi_process_escaped_char(impl, sink, '\\') != 0) return -1;
@@ -5286,15 +5305,15 @@ int ansi_inline_flush_literal(mdf_impl *impl, mdf_sink *sink)
     if (impl->inline_mode == 5) {
         int i;
 
-        if (impl->inline_emph_streaming) {
-            if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
-            if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 1) != 0) return -1;
-            if (MDF_ANSI_STYLED(impl)) {
-                impl->ansi_pending_style_reset = 1;
-            }
+        /* A delimiter run immediately after a streamed span's final
+         * word belongs to its closer until new span content arrives.
+         * Do not restore an opener after earlier words were emitted. */
+        if (!impl->inline_emph_streaming && impl->ansi_pending_final_emph_style != NULL) {
+            if (ansi_flush_word(impl, sink) != 0) return -1;
             ansi_inline_clear_emphasis_state(impl);
             return 0;
         }
+        if (impl->inline_emph_streaming) return ansi_finish_streamed_emphasis(impl, sink);
         for (i = 0; i < impl->inline_emph_count; i++) {
             if (ansi_write_visible_char(impl, sink, impl->inline_emph_delim) != 0) return -1;
         }
@@ -5372,6 +5391,15 @@ int ansi_inline_flush_literal(mdf_impl *impl, mdf_sink *sink)
     impl->inline_emph_nested_close_count = 0;
     impl->inline_emph_nested_saw_space = 0;
     impl->inline_entity_len = 0;
+    return 0;
+}
+
+int ansi_inline_flush_literal(mdf_impl *impl, mdf_sink *sink)
+{
+    if (ansi_recover_inline_literal(impl, sink) != 0) return -1;
+    /* A rejected link resumes its enclosing emphasis. At a structural
+     * boundary finish that span now, including any nested delimiters. */
+    if (impl->inline_mode == 5) return ansi_finish_streamed_emphasis(impl, sink);
     return 0;
 }
 
@@ -9214,7 +9242,7 @@ static void ansi_begin_inline_autolink(mdf_impl *impl)
 
 int ansi_inline_flush_literal_char(mdf_impl *impl, mdf_sink *sink, char c)
 {
-    if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
+    if (ansi_recover_inline_literal(impl, sink) != 0) return -1;
     return ansi_write_visible_char(impl, sink, c);
 }
 
@@ -9372,20 +9400,20 @@ enum {
 
 /* Keep tracking delimiter runs after the byte limit. A run can close
  * the current span and open the next one without any intervening text. */
-static void ansi_probe_note_markers(mdf_impl *impl)
+static unsigned char ansi_probe_next_span(const mdf_impl *impl)
 {
     unsigned int markers;
     unsigned int open;
 
     markers = impl->url_probe_markers;
     open = impl->url_probe_open;
-    if (!markers) return;
+    if (!markers) return (unsigned char)open;
     if (open) {
         if ((markers & ANSI_PROBE_UNDERSCORE) != (open & ANSI_PROBE_UNDERSCORE) ||
-            markers < open) return;
+            markers < open) return (unsigned char)open;
         markers -= open & ~ANSI_PROBE_UNDERSCORE;
     }
-    impl->url_probe_open = markers >= ANSI_PROBE_MARKER ? (unsigned char)markers : 0;
+    return markers >= ANSI_PROBE_MARKER ? (unsigned char)markers : 0;
 }
 
 static int ansi_probe_append(mdf_impl *impl, char c, int encoded)
@@ -9395,7 +9423,7 @@ static int ansi_probe_append(mdf_impl *impl, char c, int encoded)
     size_t run;
 
     probe = &impl->url_probe;
-    ansi_probe_note_markers(impl);
+    impl->url_probe_open = ansi_probe_next_span(impl);
     impl->url_probe_previous = c;
     if (mdf_word_append_after(impl, probe, impl->word.len + impl->emph_word.len, &c, 1) != 0) return -1;
     if (probe->truncated) {
@@ -9488,7 +9516,7 @@ static int ansi_replay_probe(mdf_impl *impl, mdf_sink *sink)
     }
     if (impl->url_probe.truncated) {
         /* Only a real discarded closer ends a retained emphasis span. */
-        if (impl->url_probe_open) ansi_probe_note_markers(impl);
+        if (impl->url_probe_open) impl->url_probe_open = ansi_probe_next_span(impl);
         if (impl->inline_mode == 5 && !impl->url_probe_open)
             return ansi_inline_close_streamed_emphasis(impl, sink);
         if (impl->inline_mode == 0 && impl->url_probe_open) {
@@ -9601,7 +9629,9 @@ static int ansi_probe_url_continuation(mdf_impl *impl, mdf_sink *sink, char c)
             }
         }
         if (ansi_probe_literal_prefix(impl) != 0) return -1;
-        if (c == '&' || c == '\\') {
+        /* Emphasis keeps entity spelling literal. Account for the span
+         * after any pending delimiters before charging visible bytes. */
+        if (c == '\\' || (c == '&' && !ansi_probe_next_span(impl))) {
             impl->url_probe_pending[0] = c;
             impl->url_probe_pending_len = 1;
             return 1;
@@ -11920,12 +11950,14 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
             return ansi_process_literal_text(self, sink, token->text, token->len);
         return ansi_process_text(impl, sink, token->text, token->len);
     case MDF_TOKEN_NEWLINE:
-        if (ansi_finish_scheme_markup(impl, sink, 0) != 0) return -1;
         if (ansi_flush_pending_list_marker_if_any(impl, sink) != 0) return -1;
         if (token->level < 0 && impl->list_item_open && !impl->in_pre) {
             return 0;
         }
-        if (impl->inline_mode == 5 && !impl->in_pre) {
+        /* Only a span with content can continue across a newline. A
+         * dangling opening run must precede the line break literally. */
+        if (impl->inline_mode == 5 && !impl->in_pre &&
+            (impl->inline_emph_streaming || impl->ansi_escape_pending)) {
             return ansi_handle_token_newline(impl, sink);
         }
         if (ansi_flush_pre_code_if_active(impl, sink) != 0) return -1;
@@ -12222,24 +12254,6 @@ mdf_status mdf_renderer_begin_internal(mdf_renderer *self, mdf_sink *sink)
     }
     if (impl->format == MDF_FORMAT_HTML && !impl->html_open && html_start(self, sink) != 0) {
         return mdf_renderer_fail_from_impl(self, impl, "sink write failed");
-    }
-    return MDF_OK;
-}
-
-mdf_status ansi_renderer_finish(mdf_renderer *self, mdf_impl *impl, mdf_sink *sink)
-{
-    if (impl->opts.ansi_mode == MDF_ANSI_OFF && ansi_finish_plain_tokens(self, sink) != 0) {
-        return mdf_renderer_fail_from_impl(self, impl, "sink write failed");
-    }
-    if ((impl->ansi_escape_pending || impl->inline_emph_pending) &&
-        ansi_inline_flush_literal(impl, sink) != 0) {
-        return mdf_renderer_fail_from_impl(self, impl, "sink write failed");
-    }
-    if (impl->ansi_col > 0 || impl->ansi_pending_space || impl->word.len > 0 ||
-        impl->ansi_link_tail_pending) {
-        if (ansi_write_newline(impl, sink) != 0) {
-            return mdf_renderer_fail_from_impl(self, impl, "sink write failed");
-        }
     }
     return MDF_OK;
 }

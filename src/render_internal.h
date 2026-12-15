@@ -106,6 +106,7 @@ void mdf_impl_mark_oom(mdf_impl *impl);
 int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink);
 int ansi_flush_word(mdf_impl *impl, mdf_sink *sink);
 int ansi_flush_ready(const mdf_impl *impl);
+int ansi_resolve_inline_probes(mdf_impl *impl, mdf_sink *sink);
 int ansi_space_boundary_ready(const mdf_impl *impl);
 /* Returns 1 when the real space proves and emits the preceding word, 0 when
  * the word remains undecided, and -1 when emission fails.  The separator
@@ -199,7 +200,6 @@ int html_write_default_css(mdf_renderer *self, mdf_sink *sink);
 size_t utf8_decode_codepoint(const char *s, size_t len, unsigned long *cp);
 size_t utf8_display_width(unsigned long cp);
 
-mdf_status ansi_renderer_finish(mdf_renderer *self, mdf_impl *impl, mdf_sink *sink);
 mdf_status html_renderer_finish(mdf_renderer *self, mdf_impl *impl, mdf_sink *sink);
 
 const char *mdf_theme_heading(const mdf_impl *impl, int level);

@@ -888,6 +888,7 @@ static int test_stream_trace_contract(void)
         st = render_capture(MDF_FORMAT_ANSI, &opts, markdown, 1, &baseline);
         fails += expect(st == MDF_OK && baseline.failed == 0,
                         "baseline unresolved inline render succeeds");
+        fails += expect_output_equals(&baseline, "hello *[\n", "preserve the unresolved nested opener");
         fails += expect_trace_matches_writes(&baseline,
                                              "baseline unresolved inline writes match traces");
         mdf_options_init(&opts);
@@ -4795,6 +4796,160 @@ static int test_osc8_split_link_buffer_contract(void)
                 capture_free(&whole);
             }
         }
+    }
+    return fails;
+}
+
+static int test_probe_entity_limits(void)
+{
+    static const struct {
+        const char *markdown;
+        const char *visible;
+    } cases[] = {
+        {"a*b*c*d&amp;*foo", "abcd&amp;foo"},
+        {"a*b*c*&amp;*foo", "abc&amp;foo"},
+        {"a*b*c*d*&amp;foo", "abcd&foo"},
+        {"a*b*c**d&amp;**foo", "abcd&amp;foo"},
+        {"a*b*c*d&nbsp;*foo", "abcd&nbsp;foo"},
+        {"a*b*:_d&amp;_foo", "ab:d&amp;foo"},
+        {"a/b?c*d&amp;*foo", "a/b?cd&amp;foo"},
+        {"a*b*c*d&amp;*foo&amp;bar", "abcd&amp;foo&bar"}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    size_t limit;
+    size_t keep;
+    int bytewise;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 80;
+    opts.osc8 = 0;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        /* Four bytes forces file backing. Higher limits cut the word at
+         * every visible byte while still allowing the next word to fit. */
+        for (limit = 4; limit <= strlen(cases[i].visible); limit++) {
+            keep = limit == 4 ? strlen(cases[i].visible) : limit;
+            for (bytewise = 0; bytewise <= 1; bytewise++) {
+                memset(&cap, 0, sizeof(cap));
+                if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+                fails += expect(mdf_set_word_buffer(inst, limit, limit != 4) == MDF_OK, "set probe limit");
+                if (bytewise) fails += feed_bytewise(inst, &sink, &cap, cases[i].markdown);
+                else fails += expect(mdf_feed(inst, cases[i].markdown, strlen(cases[i].markdown), &sink) == MDF_OK,
+                                     cases[i].markdown);
+                fails += expect(cap.write_count == 0 && cap.trace_count == 0, "probe remains undecided");
+                fails += feed_checked_byte(inst, &sink, &cap, " ");
+                fails += expect(cap.out_len == keep && memcmp(cap.out, cases[i].visible, keep) == 0,
+                                cases[i].markdown);
+                fails += feed_bytewise(inst, &sink, &cap, "after");
+                fails += expect(mdf_finish_document(inst, &sink) == MDF_OK &&
+                                cap.out_len == keep + 7 && memcmp(cap.out + keep, " after\n", 7) == 0,
+                                "truncation preserves the separator and next word");
+                fails += expect_trace_matches_writes(&cap, cases[i].markdown);
+                inst->destroy(inst);
+                capture_free(&cap);
+            }
+        }
+    }
+    return fails;
+}
+
+static int test_manual_inline_boundaries(int styled)
+{
+    static const char *const pending[] = {
+        "example.com?next=xyz", "abc/d?efgh", "abc/d?ef&am", "abc/d?ef\\",
+        "abc/d?ef*", "a*b*cde", "foo:*", "foo:**", "foo:/*", "foo:/",
+        "[unfinished", "word&am", "(", "hello!\342\200", "*[broken", "**<broken",
+        "*hello world**"
+    };
+    static const char *const query_writes[][3] = {
+        {"example.com?", "next=xyz", "\n"},
+        {"abc/d?", "efgh", "\n"}
+    };
+    static const mdf_token_type boundaries[] = {
+        MDF_TOKEN_DOCUMENT_END, MDF_TOKEN_NEWLINE, MDF_TOKEN_PARAGRAPH_END
+    };
+    const size_t implicit_end = sizeof(boundaries) / sizeof(boundaries[0]);
+    mdf_options opts;
+    mdf_token token;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    capture baseline;
+    size_t i;
+    size_t end;
+    size_t off;
+    size_t count;
+    int streamed;
+    int bytewise;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 80;
+    opts.osc8 = 0;
+    opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(pending) / sizeof(pending[0]); i++) {
+        /* A surplus closer cannot restore a marker after a word has streamed. */
+        streamed = strcmp(pending[i], "*hello world**") == 0;
+        fails += expect(incremental_capture(&opts, streamed ? "*hello world*" : pending[i], 1,
+                                             &baseline) == MDF_OK, pending[i]);
+        fails += expect_trace_matches_writes(&baseline, "incremental EOF traces match writes");
+        if (i < 2) fails += expect_write_sequence(&baseline, query_writes[i], 3, pending[i]);
+        for (bytewise = 0; bytewise <= 1; bytewise++) {
+            /* The last iteration uses implicit EOF through finish alone. */
+            for (end = 0; end <= implicit_end; end++) {
+                memset(&cap, 0, sizeof(cap));
+                opts.write_trace.userdata = &cap;
+                opts.write_trace.emit = capture_trace;
+                if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+                memset(&token, 0, sizeof(token));
+                token.type = MDF_TOKEN_TEXT;
+                token.len = bytewise ? 1 : strlen(pending[i]);
+                for (off = 0; pending[i][off]; off += token.len) {
+                    token.text = pending[i] + off;
+                    fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, pending[i]);
+                }
+                count = cap.write_count;
+                fails += expect((streamed ? count > 0 : count == 0) && cap.trace_count == count, pending[i]);
+                if (end < implicit_end && boundaries[end] == MDF_TOKEN_NEWLINE) {
+                    fails += expect(mdf_write_literal(inst, NULL, 0, &sink) == MDF_OK &&
+                                    mdf_write_literal(inst, "!", 1, &sink) == MDF_ERROR_INVALID &&
+                                    cap.write_count == count && cap.trace_count == count,
+                                    "literal input cannot overtake pending Markdown");
+                }
+                if (end < implicit_end) {
+                    memset(&token, 0, sizeof(token));
+                    token.type = boundaries[end];
+                    fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, pending[i]);
+                    if (i < 2) {
+                        count = token.type == MDF_TOKEN_PARAGRAPH_END ? 2 : 3;
+                        fails += expect_write_sequence(&cap, query_writes[i], count, pending[i]);
+                        fails += expect_trace_matches_writes(&cap, "emit immediately at the deciding token");
+                    }
+                }
+                fails += expect(mdf_finish(inst, &sink) == MDF_OK, "manual inline finish succeeds");
+                fails += expect_capture_writes_equal(&cap, &baseline, pending[i]);
+                count = cap.write_count;
+                fails += expect(mdf_finish(inst, &sink) == MDF_OK && cap.write_count == count,
+                                "repeated finish cannot emit the same bytes twice");
+                fails += expect_trace_matches_writes(&cap, "manual inline traces match writes");
+                inst->destroy(inst);
+                capture_free(&cap);
+            }
+        }
+        capture_free(&baseline);
     }
     return fails;
 }
@@ -9269,6 +9424,9 @@ int main(int argc, char **argv)
     fails += test_osc8_link_wrapping_contract();
     fails += test_osc8_link_allocation_contract();
     fails += test_osc8_split_link_buffer_contract();
+    fails += test_probe_entity_limits();
+    fails += test_manual_inline_boundaries(0);
+    fails += test_manual_inline_boundaries(1);
     fails += test_osc8_manual_finish_contract();
     fails += test_osc8_manual_finish_failure_contract();
     fails += test_osc8_emission_capacity_contract();

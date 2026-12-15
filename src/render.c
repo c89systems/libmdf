@@ -220,7 +220,13 @@ mdf_status mdf_renderer_finish_internal(mdf_renderer *self, mdf_sink *sink)
     if (impl->format == MDF_FORMAT_HTML) {
         st = html_renderer_finish(self, impl, sink);
     } else {
-        st = ansi_renderer_finish(self, impl, sink);
+        mdf_token end;
+
+        /* Manual streams may omit DOCUMENT_END. Both forms of EOF must
+         * resolve the same pending input before resetting the renderer. */
+        memset(&end, 0, sizeof(end));
+        end.type = MDF_TOKEN_DOCUMENT_END;
+        st = mdf_renderer_write_token_internal(self, &end, sink);
     }
     if (st != MDF_OK) {
         return st;

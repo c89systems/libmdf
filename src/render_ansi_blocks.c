@@ -362,6 +362,10 @@ int ansi_finish_document_end(mdf_impl *impl, mdf_sink *sink)
         return ansi_write_newline(impl, sink);
     }
     impl->quote_prefix_indent = 0;
+    if (impl->ansi_col > 0 || impl->ansi_pending_space || impl->word.len > 0 ||
+        impl->ansi_link_tail_pending) {
+        return ansi_write_newline(impl, sink);
+    }
     return 0;
 }
 
@@ -406,11 +410,12 @@ static int ansi_token_starts_inline_text(mdf_token_type type)
 
 int ansi_prepare_for_token(mdf_impl *impl, mdf_sink *sink, const mdf_token *token)
 {
-    if (!ansi_token_starts_inline_text(token->type) && impl->pending_wrapped_link_fallback) {
-        if (ansi_flush_pending_wrapped_link_fallback(impl, sink) != 0) return -1;
-    }
-    if (!ansi_token_starts_inline_text(token->type) && impl->pending_wrapped_link_punct_valid) {
-        if (ansi_flush_pending_wrapped_link_punct(impl, sink) != 0) return -1;
+    if (!ansi_token_starts_inline_text(token->type)) {
+        if (ansi_resolve_inline_probes(impl, sink) != 0) return -1;
+        if (impl->pending_wrapped_link_fallback &&
+            ansi_flush_pending_wrapped_link_fallback(impl, sink) != 0) return -1;
+        if (impl->pending_wrapped_link_punct_valid &&
+            ansi_flush_pending_wrapped_link_punct(impl, sink) != 0) return -1;
     }
     if (impl->pending_quote_reopen_prefix &&
         token->type != MDF_TOKEN_BLOCKQUOTE_END &&
