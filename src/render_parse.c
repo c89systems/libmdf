@@ -4143,7 +4143,7 @@ static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *o
     } else if (spaces >= 4) {
         size_t indent;
 
-        indent = impl->list_visual_continuation_indent;
+        indent = impl->fence_list_indent;
         if (spaces < indent && i == ps->prefix_len) return 0;
         if (spaces < indent || spaces - indent >= 4) {
             return -1;
@@ -5853,6 +5853,9 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
     if (chart_fence_start_matches(impl, ps)) {
         st = prepare_fenced_block_boundary(ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
+        /* Only a fence opened inside the list inherits its source indent.
+         * The displayed marker width may differ after renumbering. */
+        impl->fence_list_indent = i >= impl->list_continuation_indent ? impl->list_continuation_indent : 0;
         impl->ordered_active = 0;
         impl->list_blank_pending = 0;
         ps->prefix_len = 0;
@@ -6083,18 +6086,6 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
                         ps->list_marker_len,
                         quote_level);
         }
-    }
-    if (chart_fence_start_matches(impl, ps)) {
-        st = prepare_fenced_block_boundary(ps, impl, renderer, sink);
-        if (st != MDF_OK) return st;
-        impl->ordered_active = 0;
-        ps->prefix_len = 0;
-        ps->decided = 1;
-        ps->mode = 7;
-        impl->fence_ticks = 3;
-        impl->fence_info_len = 0;
-        impl->fence_info[0] = '\0';
-        return MDF_OK;
     }
     if (ps->thematic_possible) {
         if (ps->thematic_char == 0 && (c == '-' || c == '*' || c == '_')) {

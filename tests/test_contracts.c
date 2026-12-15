@@ -2694,6 +2694,12 @@ static int test_table_filter_after_fence(void)
          "```text\n| Code |\n| --- |\n| Raw |\n```\n"},
         {"```text\n```not-a-close\n| Code |\n| --- |\n| Raw |\n```\n" TABLE_AFTER_FENCE,
          "```not-a-close\n| Code |\n| --- |\n| Raw |\n"},
+        {"- item\n\n```text\n    ```\n**literal**\n```\n" TABLE_AFTER_FENCE,
+         "    ```\n  **literal**\n"},
+        {"100. item\n\n  ```text\n     ```\n**literal**\n   ```\n" TABLE_AFTER_FENCE,
+         "     ```\n    **literal**\n"},
+        {"- item\n  ```text\n      ```\n**literal**\n     ```\n" TABLE_AFTER_FENCE,
+         "      ```\n  **literal**\n"},
         {"100. item\n     ```text\n     | Code |\n     ```\n" TABLE_AFTER_FENCE,
          "| Code |\n"}
     };
@@ -2739,6 +2745,12 @@ static int test_table_filter_after_fence(void)
             fails += expect_contains(cap.out, cases[j].literal, "only a matching closing fence ends code");
             fails += expect_contains(cap.out, table, "table detection resumes outside the code block");
             fails += expect_trace_matches_writes(&cap, "fence boundary traces match their sink writes");
+            capture_free(&cap);
+            fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, cases[j].markdown, 1, &cap) == MDF_OK &&
+                            !cap.failed, "HTML renders the same fragmented fence boundaries");
+            if (strstr(cases[j].literal, "**literal**"))
+                fails += expect_contains(cap.out, "**literal**", "HTML keeps emphasis markers inside the fence");
+            fails += expect_contains(cap.out, "<table", "HTML resumes table detection after the real closer");
             capture_free(&cap);
         }
     }

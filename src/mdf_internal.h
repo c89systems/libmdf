@@ -352,6 +352,7 @@ typedef struct mdf_parser_impl {
     size_t marker_len;
     int in_chart_block;
     size_t fence_ticks;
+    size_t fence_list_indent;
     FILE *fence_tail;
     char fence_info[64];
     size_t fence_info_len;
