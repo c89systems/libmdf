@@ -2252,6 +2252,81 @@ static int test_url_query_decisions(void)
     return fails;
 }
 
+static int test_url_query_markers(void)
+{
+    static const struct {
+        const char *input;
+        const char *url;
+    } cases[] = {
+        {"https://x.com/?key=1&foo=*", "https://x.com/?key=1&foo=*"},
+        {"https://x.com/?key=1&foo=_", "https://x.com/?key=1&foo=_"},
+        {"https://x.com/?key=1&foo=\\*", "https://x.com/?key=1&foo=*"},
+        {"https://x.com/?key=1&foo=\\_", "https://x.com/?key=1&foo=_"},
+        {"https://x.com/?key=1&foo=**", "https://x.com/?key=1&foo=**"},
+        {"https://x.com/?key=1&foo=\\*abc\\*", "https://x.com/?key=1&foo=*abc*"},
+        {"https://x.com/?foo=*", "https://x.com/?foo=*"},
+        {"https://x.com/?key=1&foo=*bar*", "https://x.com/?key=1&foo=bar"}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf_token token;
+    capture cap;
+    mdf *inst;
+    size_t i;
+    int bytewise;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 80;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    memset(&token, 0, sizeof(token));
+    token.type = MDF_TOKEN_TEXT;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *writes[] = {NULL, " ", "end", "\n"};
+
+        writes[0] = cases[i].url;
+        for (bytewise = 0; bytewise <= 1; bytewise++) {
+            memset(&cap, 0, sizeof(cap));
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+            if (bytewise) fails += feed_bytewise(inst, &sink, &cap, cases[i].input);
+            else fails += expect(mdf_feed(inst, cases[i].input, strlen(cases[i].input), &sink) == MDF_OK,
+                                 cases[i].input);
+            fails += expect(cap.write_count == 0 && cap.trace_count == 0, cases[i].input);
+            fails += feed_checked_byte(inst, &sink, &cap, " ");
+            fails += expect_write_sequence(&cap, writes, 1, cases[i].input);
+            fails += expect_trace_matches_writes(&cap, "query marker resolved at the space");
+            fails += feed_bytewise(inst, &sink, &cap, "end");
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish after query marker");
+            fails += expect_write_sequence(&cap, writes, 4, cases[i].input);
+            fails += expect_trace_matches_writes(&cap, "query marker preserves the next word");
+            inst->destroy(inst);
+            capture_free(&cap);
+        }
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+        token.text = cases[i].input;
+        token.len = strlen(token.text);
+        fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK && !cap.write_count,
+                        "token end cannot decide a query marker");
+        token.text = " end";
+        token.len = 4;
+        fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, "manual query boundary");
+        fails += expect_write_sequence(&cap, writes, 1, cases[i].input);
+        fails += expect(mdf_finish(inst, &sink) == MDF_OK, "finish manual query");
+        fails += expect_write_sequence(&cap, writes, 4, cases[i].input);
+        fails += expect_trace_matches_writes(&cap, "manual URL trace matches sink");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
 /* Move the style boundary across each part of the scheme, host and path.
  * The visible URL and the actual writes must survive input fragmentation. */
 static int test_url_span_placements(void)
@@ -9612,6 +9687,7 @@ int main(int argc, char **argv)
     fails += test_url_transition_decisions();
     fails += test_query_word_budget();
     fails += test_url_query_decisions();
+    fails += test_url_query_markers();
     fails += test_url_span_placements();
     fails += test_attached_url_decisions();
     fails += test_attached_urls_in_quotes();

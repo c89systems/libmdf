@@ -4003,6 +4003,15 @@ int ansi_resolve_inline_probes(mdf_impl *impl, mdf_sink *sink)
     return ansi_finish_scheme_markup(impl, sink, 0);
 }
 
+/* A delimiter immediately followed by whitespace cannot start emphasis.
+ * Both parser-owned spaces and manual text tokens decide it here. */
+static int ansi_literal_url_marker(mdf_impl *impl)
+{
+    return impl->inline_mode == 5 && !impl->inline_emph_streaming &&
+           impl->inline_emph_after_word && !impl->ansi_escape_pending &&
+           ansi_source_is_url_like(impl, mdf_text_word(&impl->word));
+}
+
 int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
 {
     int consumed;
@@ -4015,7 +4024,8 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
     if (ansi_resolve_inline_probes(impl, sink) != 0) return -1;
     /* A real space rejects an incomplete entity, including one cut by
      * the word limit. A geometry change alone cannot make that decision. */
-    if (impl->inline_mode == 6 && ansi_inline_flush_literal(impl, sink) != 0) return -1;
+    if ((impl->inline_mode == 6 || ansi_literal_url_marker(impl)) &&
+        ansi_inline_flush_literal(impl, sink) != 0) return -1;
     if (probing && impl->inline_mode == 5 && impl->emph_word.len && !impl->ansi_escape_pending)
         return ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) == 0 ? 1 : -1;
     if (impl->inline_emph_pending && (attached || probing) && ansi_inline_boundary_ready(impl)) {
@@ -10087,6 +10097,10 @@ reprocess_inline_char:
             }
             break;
         case 5:
+            if ((c == ' ' || c == '\t' || c == '\n') && ansi_literal_url_marker(impl)) {
+                if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
+                break;
+            }
 ansi_case5_reprocess:
             if (impl->inline_emph_nested_delim != 0 &&
                 impl->inline_emph_nested_count == 0 &&
@@ -10434,8 +10448,8 @@ ansi_case5_reprocess:
             }
             break;
         case 6:
-            if (c == '*' || c == '_') {
-                /* A query separator is not an entity opener. */
+            if (c == '*' || c == '_' || c == '\\') {
+                /* Let normal inline parsing handle markers and escapes. */
                 if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
                 goto reprocess_inline_char;
             }
