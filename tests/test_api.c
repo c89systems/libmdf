@@ -3387,7 +3387,7 @@ int main(void)
     st = renderer->render_cstr(renderer, "### Example: *lockd*\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "html heading emphasis render");
     fails += expect(strstr(out, "<span class=\"mdf-heading\" style=\"color:rgb(205,0,205);font-weight:700;font-size:15pt;font-weight:700;--mdf-heading-indent:4ch;\">### Example: lockd</span>") != NULL,
-                    "html headings flatten inline emphasis styling like parityjudge");
+                    "html headings flatten inline emphasis styling");
     renderer->string_free(renderer, out);
     out = NULL;
     st = renderer->render_cstr(renderer, "<https://example.com>\n", &out);
@@ -3433,7 +3433,7 @@ int main(void)
     st = renderer->render_cstr(renderer, "- [ ] task\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "html task list render");
     fails += expect(strstr(out, "<span class=\"mdf-line\"><span class=\"mdf-prefix\"><span style=\"color:rgb(0,205,205);font-size:12pt;font-weight:700;\">-</span><span style=\"color:rgb(220,220,220);\"> [ ] </span></span><span class=\"mdf-content\"><span style=\"color:rgb(220,220,220);\">task</span>\n</main>") != NULL,
-                    "html task list keeps parityjudge final wrapper state");
+                    "html task list closes its final wrapper");
     renderer->string_free(renderer, out);
     out = NULL;
     st = renderer->render_cstr(renderer, "- first\n\n  second\n", &out);
@@ -3453,7 +3453,7 @@ int main(void)
                     strstr(out, "120&amp;#160;000 should not wrap.") != NULL &&
                     strstr(out, "42&amp;#xA0;000 should not wrap.") != NULL &&
                     strstr(out, "A B and C D and E F") != NULL,
-                    "html prose escapes no-break number entities and decodes inline entities like parityjudge");
+                    "html prose escapes no-break number entities and decodes inline entities");
     renderer->string_free(renderer, out);
     out = NULL;
     st = renderer->render_cstr(renderer, "AT&T and AT&amp;T\n", &out);
@@ -3820,7 +3820,7 @@ int main(void)
     fails += expect(st == MDF_OK && out != NULL, "styled narrow bracketed inline code render");
     fails += expect(strstr(out, "(type(scope):\n summary).") != NULL &&
                     strstr(out, "\033[35mtype(scope):") == NULL,
-                    "overlong bracketed inline code follows Go mixed-word plain wrapping");
+                    "overlong bracketed inline code follows mixed-word plain wrapping");
     renderer->string_free(renderer, out);
     out = NULL;
     st = renderer->render_cstr(renderer, "### Example 2: *lingon* -- speed\n", &out);
@@ -3885,8 +3885,10 @@ int main(void)
         fails += expect(st == MDF_OK && grow.buf != NULL, "unicode chunk regression parse");
         if (grow.buf != NULL) {
             strip_ansi_inplace(grow.buf);
-            fails += expect(strstr(grow.buf, "│ 大   │ 関 の     │") != NULL,
-                            "chunk-3 unicode table matches parityjudge v0.7.0 row loss");
+            fails += expect(strstr(grow.buf, "東京") && strstr(grow.buf, "日本") &&
+                            strstr(grow.buf, "首都") && strstr(grow.buf, "大阪") &&
+                            strstr(grow.buf, "関西") && strstr(grow.buf, "都市"),
+                            "three-byte source reads preserve every wide table cell");
         }
         grow_sink_free(&grow);
     }

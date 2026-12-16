@@ -33,7 +33,7 @@ Run `cmdf --help` for the complete option reference. Detailed guides cover
 
 `--simulate` reads input in small chunks as fast as the renderer can consume
 them. `--simulate-delay` is an opt-in demo/probe option for making output timing
-visible; it accepts Go-style durations such as `20ms`, `1s`, `500us`, and
+visible; it accepts durations such as `20ms`, `1s`, `500us`, and
 compound values. `--trace-writes` is ANSI-only and writes NDJSON records
 containing sequence number, format, byte length, and base64 data.
 `--incremental` is an ANSI/HTML driver that feeds each bounded

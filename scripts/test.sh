@@ -10,5 +10,5 @@ if [[ $# == 0 ]]; then
   "$root/scripts/build.sh" "$preset" --target check-native
 else
   "$root/scripts/build.sh" "$preset"
-  ctest --test-dir "$root/build/$preset" --output-on-failure --stop-on-failure --no-tests=error -j1 -LE 'memory|hardening|full-parity|quick-parity' "$@"
+  ctest --test-dir "$root/build/$preset" --output-on-failure --stop-on-failure --no-tests=error -j1 -LE 'memory|hardening' "$@"
 fi

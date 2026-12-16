@@ -47,6 +47,6 @@
     { "name": "arm64-apple-darwin-release", "configurePreset": "arm64-apple-darwin-release" }
   ],
   "testPresets": [
-    { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true }, "filter": { "exclude": { "label": "memory|hardening|full-parity|quick-parity" } }, "execution": { "jobs": 1, "stopOnFailure": true, "noTestsAction": "error" } }
+    { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true }, "filter": { "exclude": { "label": "memory|hardening" } }, "execution": { "jobs": 1, "stopOnFailure": true, "noTestsAction": "error" } }
   ]
 }

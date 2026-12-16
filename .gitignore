@@ -15,4 +15,3 @@ compile_commands.json
 *.gcno
 *.profraw
 *.profdata
-parityjudge/parityjudge

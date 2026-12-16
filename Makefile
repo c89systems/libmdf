@@ -5,7 +5,7 @@ export CMAKE_BUILD_PARALLEL_LEVEL
 .NOTPARALLEL:
 .PHONY: test-release test-musl
 
-.PHONY: help tools-native tools-cross build build-debug build-release install test test-debug check-native check-clean test-all test-hardening valgrind fuzz fuzz-smoke fuzz-long parity parity-quick parity-full parity-ansi parity-ansi-quick parity-html parity-html-quick parity-stream parity-stream-quick parity-ansi-stream parity-ansi-stream-quick parity-lua lua-test lua-rock lua-env benchmark benchmark-cmdf bench-check golden-update golden-test cmdf-golden-update cmdf-golden-test format format-check shell-check package package-source package-checksums package-verify verify-release-privacy verify-release-archives release-lua-artifacts verify-lua-artifacts cross-build release-matrix prerelease prerelease-hardening release lifecycle-version-contract print-release-version finalize-slice test-install-tree example-smoke-local clean clean-dist
+.PHONY: help tools-native tools-cross build build-debug build-release install test test-debug check-native check-clean test-all test-hardening test-corpus valgrind fuzz fuzz-smoke fuzz-long lua-test lua-rock lua-env benchmark benchmark-cmdf bench-check golden-update golden-test cmdf-golden-update cmdf-golden-test format format-check shell-check package package-source package-checksums package-verify verify-release-privacy verify-release-archives release-lua-artifacts verify-lua-artifacts cross-build release-matrix prerelease prerelease-hardening release lifecycle-version-contract print-release-version finalize-slice test-install-tree example-smoke-local clean clean-dist
 
 help:
 	@printf '%s\n' \
@@ -13,7 +13,7 @@ help:
 	  '  make tools-native            Explicitly prepare pinned GNU/musl/AFL++ tooling' \
 	  '  make tools-cross             Explicitly prepare the declared target tools' \
 	  '  make build                   Build the static native musl CLI' \
-	  '  make build-debug             Build native tests, Go parity tools and Lua facade' \
+	  '  make build-debug             Build native tests and Lua facade' \
 	  '  make build-release           Build native Release libraries and static CLI' \
 	  '  make install                 Install static cmdf using PREFIX/BINDIR/DESTDIR' \
 	  '  make test                    Force the native CTest suite' \
@@ -21,12 +21,12 @@ help:
 	  '  make test-musl               Exercise rendering on a default musl worker thread' \
 	  '  make check-native            Reuse unchanged native suite success' \
 	  '  make check-clean             Invalidate local suite success records' \
-	  '  make test-all                Native and musl tests, memory, fuzz and quick parity' \
-	  '  make test-hardening          Native and musl tests, memory, fuzz and full parity' \
+	  '  make test-corpus             Check widths, table layouts and themes' \
+	  '  make test-all                Native corpus, musl, memory and fuzz checks' \
+	  '  make test-hardening          Run test-all, extended corpus and performance gates' \
 	  '  make valgrind                Check the existing native Debug producer' \
 	  '  make fuzz-smoke              Run bounded AFL++ fuzzing on the renderer corpus' \
 	  '  make fuzz / fuzz-long        Run fresh bounded fuzz jobs' \
-	  '  make parity / parity-quick   Full / bounded Go parity CTest suites' \
 	  '  make lua-test / lua-rock     Verify the installed-SDK facade / build a local rock' \
 	  '  make benchmark               Measure C/Lua API ANSI and HTML medians' \
 	  '  make benchmark-cmdf          Measure C/Lua CLI ANSI, HTML and deck medians' \
@@ -81,9 +81,12 @@ check-native:
 check-clean:
 	@scripts/invalidate_checks.sh
 
-test-all: check-native test-musl valgrind fuzz-smoke parity-quick
+test-all: check-native test-musl valgrind fuzz-smoke
 
-test-hardening: check-native test-musl valgrind fuzz-smoke parity
+test-hardening: test-all test-corpus bench-check
+
+test-corpus:
+	@scripts/build.sh debug --target check-corpus
 
 valgrind:
 	@scripts/build.sh debug --target check-memory
@@ -96,29 +99,6 @@ fuzz:
 
 fuzz-long:
 	@scripts/fuzz.sh long
-
-parity parity-full: parity-ansi parity-html parity-stream parity-lua
-parity-quick: parity-ansi-quick parity-html-quick parity-stream-quick
-
-parity-ansi:
-	@scripts/build.sh debug --target check-parity-ansi
-
-parity-html:
-	@scripts/build.sh debug --target check-parity-html
-
-parity-stream parity-ansi-stream:
-	@scripts/build.sh debug --target check-parity-stream
-
-parity-ansi-quick:
-	@scripts/build.sh debug --target check-quick-parity-ansi
-
-parity-html-quick:
-	@scripts/build.sh debug --target check-quick-parity-html
-
-parity-stream-quick parity-ansi-stream-quick:
-	@scripts/build.sh debug --target check-quick-parity-stream
-
-parity-lua: check-native
 
 lua-test:
 	@scripts/lua_test.sh

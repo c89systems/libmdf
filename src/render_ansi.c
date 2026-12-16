@@ -6226,7 +6226,7 @@ static int ansi_flush_link_word(mdf_impl *impl, mdf_sink *sink, int final)
 
         leading_len = impl->ansi_link_tail_leading_space_len;
         /* Label whitespace is a separate pending decision from the separator
-         * before the link. Like Go's pending spaces, it drops on a word wrap. */
+         * before the link. Drop it on a word wrap. */
         if (impl->opts.width > 0 && impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
             impl->ansi_col + (int)cols > impl->opts.width) {
             if (ansi_emit_newline(impl, sink) != 0) return -1;
@@ -7082,9 +7082,7 @@ static int ansi_emit_link_label_remainder(mdf_impl *impl, mdf_sink *sink,
         span_style.style = inline_style;
         if (code_span) {
             /* Inline code owns its foreground, while the surrounding link
-             * remains active through OSC8.  Keep the link style as a parent:
-             * this preserves the clickable, visibly linked code label that
-             * Go mdf currently fails to produce when OSC8 is enabled. */
+             * remains active through OSC8. Keep the link style as a parent. */
             if (ansi_emit_link_label_input_styled_kind(impl, sink, inner, inner_len,
                                                         &span_style, *emitted_segment,
                                                         ANSI_SIM_CODE, word) != 0) return -1;

@@ -212,38 +212,19 @@ for the outer terminal. This is separate from libmdf's zero-right-margin
 byte/layout contract.
 
 Literal U+00A0 NO-BREAK SPACE is preserved in ANSI and HTML, keeping its
-non-breaking meaning in browser layout and copied text. Go replaces this
-character with an ordinary space during final emission, and its oversized-NBSP
-word layout also differs. Parity checks original C output and traces across
-source fragments, then checks a separate input copy with only NBSP changed to
-SPACE for final-output comparison under the existing parity rules. The rest of
-the document stays in that control comparison; original C emissions keep their
-exact trace comparison because Go's emission grouping also differs.
-Native goldens and fragmented-input sink/trace tests assert libmdf's original
-bytes and wrapping; no renderer output or actual trace is normalized.
+non-breaking meaning in browser layout and copied text. Plain intraword
+underscores remain literal, including repeated runs in identifiers and
+math-like text such as `$I_{k,j}(F)$`.
 
-The Go `mdf` implementation is the behavioral reference for ANSI streaming.
-Plain intraword underscores remain literal, including repeated runs in
-identifiers and math-like text such as `$I_{k,j}(F)$`. Go instead changes some
-of these underscores to spaces or interprets them as emphasis. The affected
-named fixtures have exact ANSI/HTML goldens and fragmented sink/trace coverage;
-this does not add a math renderer or change the nested-emphasis recovery rule.
-Zero-right-margin URL layout intentionally differs: native tests pin contiguous
-URI bytes and following cursor layout, while corpus checks compare fragmented
-C output and emissions against whole-source C rendering for URI-bearing ANSI
-documents. The nested-emphasis recovery rule described above also takes
-precedence over Go and is pinned by native sink/trace tests. Other cases retain
-Go as the comparison oracle. The remaining documented exceptions cover narrow
-URI wrapping (libmdf keeps `://` atomic rather than rendering a scheme followed
-by a wrapped `//host`),
-escaped pipes inside table code spans, and correct Markdown link-label handling
-where Go is known to be wrong. The link-label exception
-keeps styled labels inside their OSC8 hyperlink and follows CommonMark for
-unequal emphasis delimiters. These remaining exceptions are listed in
-`testdata/goldens/libmdf/PARITY_EXCLUSIONS.txt` and protected by matching
-libmdf goldens; ANSI/trace entries require styled and boring exact outputs at
-each excluded width, and HTML entries require exact HTML outputs.
+## Checking streaming behavior
 
-HTML output is streamed, but byte-for-byte streaming parity with the Go CLI is
-not a supported contract. HTML tables rely on browser layout rather than ANSI
-alignment.
+Native goldens pin exact output. Contract tests check which input byte makes
+each decision possible and compare each ANSI sink write with its trace event.
+The corpus test compares source-callback rendering with incremental rendering
+using fragments of 1, 2, 3, 7, 31 and 4096 bytes, flushing after each feed.
+It checks both table modes and preserves UTF-8 bytes split between feeds.
+
+Styled link labels stay inside their OSC8 hyperlinks. Unequal emphasis
+delimiters follow CommonMark. A table consumes the pipe escape even in
+inline code, leaving other code backslashes intact. HTML output streams
+to the sink and tables rely on browser layout for alignment.

@@ -10,7 +10,7 @@ RENDER=$1
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 MANIFEST_CMD="$ROOT/scripts/libmdf_golden_manifest.sh"
 GOLDEN_DIR="$ROOT/testdata/goldens/libmdf"
-PARITY_EXCLUSIONS="$GOLDEN_DIR/PARITY_EXCLUSIONS.txt"
+REQUIRED_CASES="$GOLDEN_DIR/REQUIRED_CASES.txt"
 TMP=${TMPDIR:-/tmp}/libmdf-goldens.$$
 seen=
 
@@ -27,46 +27,46 @@ if ! cmp -s "$TMP/MANIFEST.txt" "$GOLDEN_DIR/MANIFEST.txt"; then
   exit 1
 fi
 
-if [ ! -f "$PARITY_EXCLUSIONS" ]; then
-  printf '%s\n' "missing parity exclusions: $PARITY_EXCLUSIONS" >&2
+if [ ! -f "$REQUIRED_CASES" ]; then
+  printf '%s\n' "missing required golden cases: $REQUIRED_CASES" >&2
   exit 1
 fi
-while read -r parity_kind parity_path parity_width extra; do
-  case "$parity_kind" in
+while read -r case_kind case_path case_width extra; do
+  case "$case_kind" in
     ''|'#'*) continue ;;
-    ansi|trace)
-      if [ -n "${extra:-}" ] || ! printf '%s\n' "$parity_width" | grep -Eq '^[1-9][0-9]*$'; then
-        printf '%s\n' "invalid ANSI/trace parity exception: $parity_kind $parity_path $parity_width${extra:+ $extra}" >&2
+    ansi)
+      if [ -n "${extra:-}" ] || ! printf '%s\n' "$case_width" | grep -Eq '^[1-9][0-9]*$'; then
+        printf '%s\n' "invalid ANSI golden case: $case_kind $case_path $case_width${extra:+ $extra}" >&2
         exit 1
       fi
-      golden_count=$(grep -F -c " $parity_path " "$TMP/MANIFEST.txt" || true)
+      golden_count=$(grep -F -c " $case_path --ansi " "$TMP/MANIFEST.txt" || true)
       if [ "$golden_count" -lt 4 ]; then
-        printf '%s\n' "parity exception lacks four ANSI goldens: $parity_path" >&2
+        printf '%s\n' "golden case lacks four ANSI goldens: $case_path" >&2
         exit 1
       fi
-      if ! grep -F " $parity_path --ansi -w $parity_width --margin-left 0 --margin-right 0" "$TMP/MANIFEST.txt" >/dev/null ||
-         ! grep -F " $parity_path --ansi --boring -w $parity_width --margin-left 0 --margin-right 0" "$TMP/MANIFEST.txt" >/dev/null; then
-        printf '%s\n' "parity exception lacks styled and boring goldens at width $parity_width: $parity_path" >&2
+      if ! grep -F " $case_path --ansi -w $case_width --margin-left 0 --margin-right 0" "$TMP/MANIFEST.txt" >/dev/null ||
+         ! grep -F " $case_path --ansi --boring -w $case_width --margin-left 0 --margin-right 0" "$TMP/MANIFEST.txt" >/dev/null; then
+        printf '%s\n' "golden case lacks styled and boring goldens at width $case_width: $case_path" >&2
         exit 1
       fi
       ;;
     html)
-      if [ -n "${parity_width:-}" ] || [ -n "${extra:-}" ]; then
-        printf '%s\n' "invalid HTML parity exception: $parity_kind $parity_path${parity_width:+ $parity_width}${extra:+ $extra}" >&2
+      if [ -n "${case_width:-}" ] || [ -n "${extra:-}" ]; then
+        printf '%s\n' "invalid HTML golden case: $case_kind $case_path${case_width:+ $case_width}${extra:+ $extra}" >&2
         exit 1
       fi
-      golden_count=$(grep -F -c " $parity_path --html" "$TMP/MANIFEST.txt" || true)
+      golden_count=$(grep -F -c " $case_path --html" "$TMP/MANIFEST.txt" || true)
       if [ "$golden_count" -lt 2 ]; then
-        printf '%s\n' "HTML parity exception lacks two HTML goldens: $parity_path" >&2
+        printf '%s\n' "HTML golden case lacks two HTML goldens: $case_path" >&2
         exit 1
       fi
       ;;
     *)
-      printf '%s\n' "invalid parity exception kind: $parity_kind" >&2
+      printf '%s\n' "invalid golden case kind: $case_kind" >&2
       exit 1
       ;;
   esac
-done < "$PARITY_EXCLUSIONS"
+done < "$REQUIRED_CASES"
 
 while read -r name input args; do
   case "$name" in

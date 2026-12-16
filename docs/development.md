@@ -62,9 +62,9 @@ Run commands from the source root. `make help` is the authoritative command list
 | `make valgrind` | Memory ownership, failures, word storage, pager and Lua checks |
 | `make fuzz-smoke` | Bounded AFL++ run against the renderer corpus |
 | `make fuzz` / `make fuzz-long` | Fresh longer fuzz jobs |
-| `make parity-quick` | Bounded Go parity smoke |
-| `make parity` | Full ANSI, HTML and fragmented-stream parity matrices |
-| `make test-hardening` | Native, musl worker, memory, fuzz smoke and complete parity |
+| `make test-corpus` | Extended native rendering checks across widths, themes and table layouts |
+| `make test-all` | Native, musl worker, memory and fuzz smoke |
+| `make test-hardening` | `test-all`, extended rendering corpus and performance gate |
 | `make lua-test` | Installed-SDK Lua facade |
 | `make example-smoke-local` | Basic embedding example |
 
@@ -85,13 +85,19 @@ Ordinary musl Release builds leave the test disabled.
 
 AFL++ uses the pinned Bootlin loader/runtime directly. A saved crash fails the
 gate even if AFL++ reaches its time limit normally. Runs and reproducers remain
-under `build/fuzz/runs/`. Quick parity is an explicit smoke and does not replace
-full parity. Streaming parity is chunk-bound and uses no timing sleeps.
+under `build/fuzz/runs/`.
+
+The native suite runs every Markdown corpus input through source callbacks
+and incremental feeds, with a flush after each fragment. It covers ANSI
+and HTML in both table modes. Isolated PTYs exercise OSC8 on, off and auto
+with supported and unsupported terminal profiles. `make test-corpus` also exercises widths
+20, 40, 80, 100 and 120 with each ANSI table wire style. It tests every
+built-in theme and plain output independently of the layout matrix.
 
 ## Reusing proof
 
 `make test` forces the native suite. `make check-native`, `make valgrind`,
-`make fuzz-smoke` and the parity targets reuse suite success only when their native
+`make fuzz-smoke` and `make test-corpus` reuse suite success only when their native
 CMake prerequisites are unchanged. Records live under `build/*/checks/`; failed
 runs remove their record and preserve CTest diagnostics. CMake does not cache
 individual CTest cases. Keep the checkout, configured tools and execution modes
@@ -117,9 +123,10 @@ artifact verification rejects missing, stale or unexpected guide files. Use
 
 `make golden-test` and `make cmdf-golden-test` compare the library/CLI outputs
 against the checked-in snapshots. Regenerate with `make golden-update` or
-`make cmdf-golden-update` only for an intentional behavior change. Parity
-exceptions in `testdata/goldens/libmdf/PARITY_EXCLUSIONS.txt` require matching
-native output and sink/trace proof.
+`make cmdf-golden-update` only for an intentional behavior change. The coverage list in
+`testdata/goldens/libmdf/REQUIRED_CASES.txt` pins the inputs and widths
+that must retain snapshots. ANSI cases require both styled and plain output
+and run through the incremental sink/trace checks.
 
 `make build-debug` also creates `build/debug/cmdf.sh`, a development wrapper
 for the generated Lua CLI, local module tree and pinned interpreter. It can run
@@ -128,12 +135,16 @@ paths.
 
 ## Benchmarks
 
-`make benchmark` measures C and Lua API ANSI/HTML paths; `make benchmark-cmdf`
+`make benchmark` measures C and Lua API ANSI/HTML paths. `make benchmark-cmdf`
 measures C/Lua CLI ANSI, HTML and deck output. Pass options through `BENCH_ARGS`.
-`make bench-check` compares against `testdata/benchmarks/libmdf-baseline.json`;
-use `BENCH_CHECK_ARGS` for its options. The baseline records its reference and
-measurement settings. Compare reference and candidate on the same host and
-toolchain before attributing a timing difference to the code.
+`make bench-check` runs fresh measurements of the Debug C and Lua APIs
+against `testdata/benchmarks/libmdf-baseline.json`. The same check runs
+during hardening, prerelease and release. For each of the four paths,
+the fastest of three medians must meet or beat the recorded libmdf time.
+Each attempt uses 10 warmups and 50 samples of 32 renders. The default
+allowance is zero. Timing varies by machine and load. Investigate misses
+with the same input, host and toolchain before changing code or baselines.
+Use `BENCH_CHECK_ARGS` for local diagnostics only.
 
 ## ABI and releases
 

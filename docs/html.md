@@ -93,7 +93,7 @@ immediately after the doctype:
 
 ## Escaping and links
 
-The renderer supports the Markdown constructs covered by the parity corpus:
+The renderer supports the Markdown constructs covered by the rendering corpus:
 headings, emphasis, links, autolinks, blockquotes, lists, task lists, fenced and
 indented code, front matter, thematic breaks, entities, tables, and inline HTML
 handling used by `cmdf`.

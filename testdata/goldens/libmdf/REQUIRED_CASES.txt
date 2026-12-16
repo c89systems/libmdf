@@ -1,0 +1,38 @@
+# Required golden coverage. ANSI cases need both styles at the given width.
+ansi testdata/centaur-post.md 20
+ansi testdata/frontmatter2.md 20
+ansi testdata/future/linkify.md 100
+ansi testdata/future/linkify.md 120
+ansi testdata/future/linkify.md 20
+ansi testdata/future/linkify.md 40
+ansi testdata/future/linkify.md 80
+ansi testdata/future/reflinks.md 100
+ansi testdata/future/reflinks.md 120
+ansi testdata/future/reflinks.md 20
+ansi testdata/future/reflinks.md 40
+ansi testdata/future/reflinks.md 80
+ansi testdata/parity-regressions/intraword-underscores.md 100
+ansi testdata/parity-regressions/intraword-underscores.md 120
+ansi testdata/parity-regressions/intraword-underscores.md 20
+ansi testdata/parity-regressions/intraword-underscores.md 40
+ansi testdata/parity-regressions/intraword-underscores.md 80
+ansi testdata/parity__nbsp.md 100
+ansi testdata/parity__nbsp.md 120
+ansi testdata/parity__nbsp.md 20
+ansi testdata/parity__nbsp.md 40
+ansi testdata/parity__nbsp.md 80
+ansi testdata/styled-link-labels.md 100
+ansi testdata/styled-link-labels.md 120
+ansi testdata/styled-link-labels.md 20
+ansi testdata/styled-link-labels.md 40
+ansi testdata/styled-link-labels.md 80
+ansi testdata/table-corpus/escaped-code-pipes.md 100
+ansi testdata/table-corpus/escaped-code-pipes.md 120
+ansi testdata/table-corpus/escaped-code-pipes.md 20
+ansi testdata/table-corpus/escaped-code-pipes.md 40
+ansi testdata/table-corpus/escaped-code-pipes.md 80
+html testdata/10x.md
+html testdata/parity-regressions/intraword-underscores.md
+html testdata/parity__nbsp.md
+html testdata/styled-link-labels.md
+html testdata/table-corpus/escaped-code-pipes.md

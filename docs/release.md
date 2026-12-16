@@ -6,7 +6,7 @@ owns producers and CTest owns verification. See the [development guide](developm
 for tool preparation and local checks. All commands below run from the source root.
 
 `make prerelease` performs incremental binary and Lua preparation: format checking,
-native tests, Valgrind, AFL++ smoke, complete parity, binary packaging and final-byte
+native tests, Valgrind, AFL++ smoke, API benchmarks, binary packaging and final-byte
 checks for those artifacts. `make package-source` archives committed source inputs.
 Complete artifact verification extracts that archive and checks its version,
 file inventory, contents and executable modes against the release inputs.

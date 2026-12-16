@@ -20,6 +20,11 @@ if(LIBMDF_BUILD_TESTS)
   target_compile_definitions(benchmark_command PRIVATE _POSIX_C_SOURCE=200809L)
   libmdf_configure_c89_target(benchmark_command)
   libmdf_configure_development_runtime(benchmark_command)
+  add_test(NAME benchmark_gate COMMAND "${CMAKE_COMMAND}"
+    "-DCOMPARATOR=$<TARGET_FILE:benchmark_command>"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_benchmark_gate.cmake")
+  set_tests_properties(benchmark_gate PROPERTIES LABELS "unit;performance" TIMEOUT 10)
+
   add_executable(test_internal_api tests/test_api.c)
   target_include_directories(test_internal_api PRIVATE "${LIBMDF_GENERATED_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/include")
   if(LIBMDF_BUILD_STATIC)
@@ -160,6 +165,16 @@ if(LIBMDF_BUILD_TESTS)
     TIMEOUT 120
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+  file(GLOB_RECURSE render_corpus CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/testdata/*.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/parity-inline-code-regressions/*.md")
+  add_test(NAME render_corpus COMMAND incremental_decision_parity --corpus ${render_corpus})
+  set_tests_properties(render_corpus PROPERTIES LABELS "integration;streaming;api" TIMEOUT 60)
+  if(LIBMDF_BUILD_HOST_TESTS)
+    add_test(NAME render_corpus_extended COMMAND incremental_decision_parity --extended ${render_corpus})
+    set_tests_properties(render_corpus_extended PROPERTIES LABELS "hardening;corpus;streaming" TIMEOUT 480)
+  endif()
+
   add_executable(golden_render tests/golden_render.c)
   libmdf_configure_c89_target(golden_render)
   target_include_directories(golden_render PRIVATE "${LIBMDF_GENERATED_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -178,7 +193,7 @@ if(LIBMDF_BUILD_TESTS)
       COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_narrow_quote_url_streaming.sh
               $<TARGET_FILE:golden_render>
               $<TARGET_FILE:incremental_decision_parity>
-              ${LIBMDF_TEST_CMDF_FILE})
+              ${LIBMDF_TEST_CMDF_FILE} $<TARGET_FILE:test_destination_policy>)
     set_tests_properties(narrow_quote_url_streaming PROPERTIES
       LABELS "integration;streaming;api;cli;golden"
       TIMEOUT 20
@@ -418,25 +433,6 @@ if(LIBMDF_BUILD_TESTS)
     LABELS "host;unit;packaging"
     TIMEOUT 60
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-  if(TARGET mdf_shared)
-  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Parity.cmake")
-  foreach(case_name
-      ansi_table_wire
-      ansi_table_boring
-      ansi_table_row_trace
-      ansi_regressions
-      ansi_inline_code_punctuation
-      html_regressions)
-    add_test(NAME parityjudge_option_${case_name}
-      COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_parityjudge_options.sh ${case_name})
-    set_tests_properties(parityjudge_option_${case_name} PROPERTIES
-      LABELS "host;integration;parity"
-      TIMEOUT 60
-      ENVIRONMENT "LIBMDF_PARITYJUDGE=${LIBMDF_PARITYJUDGE}"
-      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-  endforeach()
-  endif()
   endif()
 endif()
 

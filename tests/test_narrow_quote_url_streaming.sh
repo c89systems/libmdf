@@ -1,14 +1,15 @@
 #!/usr/bin/env sh
 set -eu
 
-if [ "$#" -ne 3 ]; then
-  printf '%s\n' "usage: $0 /path/to/golden_render /path/to/incremental_decision_parity /path/to/cmdf" >&2
+if [ "$#" -ne 4 ]; then
+  printf '%s\n' "usage: $0 /path/to/golden_render /path/to/incremental_decision_parity /path/to/cmdf /path/to/test_destination_policy" >&2
   exit 2
 fi
 
 RENDER=$1
 INCREMENTAL=$2
 CMDF=$3
+PTY=$4
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 INPUT_HEX="$ROOT/tests/golden-fixtures/narrow-quote-url.md.hex"
 EXPECTED_HEX="$ROOT/testdata/goldens/libmdf/narrow-quote-url.ansi.boring.w8.margin-l0-r0.golden.hex"
@@ -41,29 +42,41 @@ decode_hex() {
 decode_hex "$INPUT_HEX" > "$TMP/input.md"
 INPUT="$TMP/input.md"
 
-assert_golden() {
-  tr -d '\n' < "$EXPECTED_HEX" > "$TMP/expected.hex"
-  od -An -tx1 -v "$1" | tr -d ' \n' > "$TMP/actual.hex"
-  cmp "$TMP/expected.hex" "$TMP/actual.hex"
-}
+# With OSC8 the one-column quote continuation must reopen and close
+# the same target around each visible character of the label.
+decode_hex "$EXPECTED_HEX" > "$TMP/off.expected"
+{
+  printf 'hello>\n'
+  for letter in h e l l o; do
+    printf '     > \033]8;;http://example.com\033\\%s\033]8;;\033\\\n' "$letter"
+  done
+} > "$TMP/on.expected"
 
-# This fixture pins progress under an almost-full quote continuation prefix.
-# Go mdf independently establishes the termination requirement. A wrapped URL
-# must consume input without inserting empty continuation lines. The timeout
-# catches repeated prefix emission that makes no progress.
-timeout 5 "$RENDER" --ansi --boring -w 8 --margin-left 0 --margin-right 0 "$INPUT" > "$TMP/libmdf.out"
-assert_golden "$TMP/libmdf.out"
+for mode in off on; do
+  set -- --ansi --boring -w 8 --margin-left 0 --margin-right 0
+  if [ "$mode" = on ]; then set -- "$@" --osc8; fi
+  timeout 5 "$RENDER" "$@" "$INPUT" > "$TMP/libmdf.out"
+  cmp "$TMP/$mode.expected" "$TMP/libmdf.out"
+  timeout 5 "$INCREMENTAL" "$@" "$INPUT"
+done
 
-# The direct public lifecycle must preserve the ordinary renderer's exact
-# decision-emission sequence for all tested feed/flush fragment schedules.
-timeout 5 "$INCREMENTAL" --ansi --boring -w 8 --margin-left 0 --margin-right 0 "$INPUT"
-
-# cmdf exercises both source drivers.  Their output must match the library
-# golden, and the ANSI sink-write trace must remain identical.
-timeout 5 "$CMDF" --ansi on --boring -w 8 --simulate-chunk 1 --trace-writes "$TMP/cmdf.trace" \
-  "$INPUT" > "$TMP/cmdf.out"
-timeout 5 "$CMDF" --ansi on --incremental --boring -w 8 --simulate-chunk 1 \
-  --trace-writes "$TMP/cmdf.incremental.trace" "$INPUT" > "$TMP/cmdf.incremental.out"
-assert_golden "$TMP/cmdf.out"
-cmp "$TMP/cmdf.out" "$TMP/cmdf.incremental.out"
-cmp "$TMP/cmdf.trace" "$TMP/cmdf.incremental.trace"
+# Only the child PTY receives these capability hints. Exercise explicit
+# overrides as well as both auto outcomes with the same bytewise feeds.
+for term in dumb xterm-256color; do
+  for mode in off on auto; do
+    expected=$mode
+    if [ "$mode" = auto ]; then
+      if [ "$term" = dumb ]; then expected=off; else expected=on; fi
+    fi
+    for driver in source incremental; do
+      set -- --osc8 "$mode" --boring -w 8 --simulate-chunk 1
+      if [ "$driver" = incremental ]; then set -- "$@" --incremental; fi
+      TERM="$term" OSC8= DOMTERM= WT_SESSION= TERM_PROGRAM= VTE_VERSION= \
+        timeout 5 "$PTY" "$CMDF" "$TMP" --pty "$@" \
+        --trace-writes "$TMP/$mode.$driver.trace" "$INPUT" > "$TMP/cmdf.out"
+      cmp "$TMP/$expected.expected" "$TMP/cmdf.out"
+      test -s "$TMP/$mode.$driver.trace"
+      cmp "$TMP/$expected.source.trace" "$TMP/$mode.$driver.trace"
+    done
+  done
+done

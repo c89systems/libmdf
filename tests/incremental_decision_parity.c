@@ -171,7 +171,7 @@ static int read_file(const char *path, char **out, size_t *out_len)
     return 0;
 }
 
-static int run_baseline(const mdf_options *base_opts,
+static int run_baseline(mdf_format format, const mdf_options *base_opts,
                         const char *data,
                         size_t len,
                         capture *cap)
@@ -185,7 +185,7 @@ static int run_baseline(const mdf_options *base_opts,
 
     opts = *base_opts;
     opts.write_trace.userdata = cap;
-    opts.write_trace.emit = capture_trace;
+    opts.write_trace.emit = format == MDF_FORMAT_ANSI ? capture_trace : NULL;
     source_data.data = data;
     source_data.len = len;
     source_data.off = 0;
@@ -194,7 +194,8 @@ static int run_baseline(const mdf_options *base_opts,
     sink.userdata = cap;
     sink.write = capture_write;
     renderer = NULL;
-    st = mdf_create(MDF_FORMAT_ANSI, &opts, &renderer);
+    st = mdf_create(format, &opts, &renderer);
+    if (st == MDF_OK && format == MDF_FORMAT_HTML) st = mdf_set_html_title(renderer, "mdf");
     if (st == MDF_OK) {
         st = mdf_render(renderer, &source, &sink);
     }
@@ -204,7 +205,7 @@ static int run_baseline(const mdf_options *base_opts,
     return st == MDF_OK && !cap->writes.failed && !cap->traces.failed ? 0 : -1;
 }
 
-static int run_incremental(const mdf_options *base_opts,
+static int run_incremental(mdf_format format, const mdf_options *base_opts,
                            const char *data,
                            size_t len,
                            size_t fragment_len,
@@ -219,11 +220,12 @@ static int run_incremental(const mdf_options *base_opts,
 
     opts = *base_opts;
     opts.write_trace.userdata = cap;
-    opts.write_trace.emit = capture_trace;
+    opts.write_trace.emit = format == MDF_FORMAT_ANSI ? capture_trace : NULL;
     sink.userdata = cap;
     sink.write = capture_write;
     renderer = NULL;
-    st = mdf_create(MDF_FORMAT_ANSI, &opts, &renderer);
+    st = mdf_create(format, &opts, &renderer);
+    if (st == MDF_OK && format == MDF_FORMAT_HTML) st = mdf_set_html_title(renderer, "mdf");
     off = 0;
     while (st == MDF_OK && off < len) {
         n = len - off;
@@ -298,6 +300,81 @@ static void print_emission(FILE *fp, const emission *item)
     }
 }
 
+static int check_fragments(mdf_format format, const mdf_options *opts,
+                           const char *input, const char *data, size_t len)
+{
+    static const size_t fragments[] = {1, 2, 3, 7, 31, 4096};
+    capture baseline;
+    capture incremental;
+    size_t i;
+    int rc;
+
+    memset(&baseline, 0, sizeof(baseline));
+    rc = run_baseline(format, opts, data, len, &baseline);
+    if (rc == 0 && format == MDF_FORMAT_ANSI)
+        rc = capture_is_self_consistent(&baseline, input, 0);
+    for (i = 0; rc == 0 && i < sizeof(fragments) / sizeof(fragments[0]); i++) {
+        memset(&incremental, 0, sizeof(incremental));
+        rc = run_incremental(format, opts, data, len, fragments[i], &incremental);
+        if (rc == 0 && format == MDF_FORMAT_ANSI)
+            rc = capture_is_self_consistent(&incremental, input, fragments[i]);
+        if (rc == 0)
+            rc = logs_equal(&incremental.writes, &baseline.writes,
+                            "incremental write", "source write", input, fragments[i]);
+        free_capture(&incremental);
+    }
+    free_capture(&baseline);
+    if (rc != 0)
+        fprintf(stderr, "%s: format=%d width=%d theme=%s boring=%d buffer=%d wire=%d\n",
+                input, (int)format, opts->width, opts->theme_name ? opts->theme_name : "default",
+                opts->boring, (int)opts->table_buffer_mode, (int)opts->table_wire_mode);
+    return rc;
+}
+
+static int check_corpus_file(const char *input, int extended)
+{
+    static const int widths[] = {20, 40, 80, 100, 120};
+    static const mdf_table_wire_mode wires[] = {MDF_TABLE_WIRE_LINE, MDF_TABLE_WIRE_ASCII, MDF_TABLE_WIRE_SPACE};
+    mdf_options opts;
+    char *data;
+    size_t len;
+    size_t i;
+    size_t j;
+    int row;
+    int rc;
+
+    if (read_file(input, &data, &len) != 0) return 1;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_ON;
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    rc = 0;
+    for (row = 0; rc == 0 && row < 2; row++) {
+        opts.table_buffer_mode = row ? MDF_TABLE_BUFFER_ROW : MDF_TABLE_BUFFER_FULL;
+        for (i = 0; rc == 0 && i < sizeof(widths) / sizeof(widths[0]); i++) {
+            if (!extended && widths[i] != 80) continue;
+            opts.width = widths[i];
+            for (j = 0; rc == 0 && j < sizeof(wires) / sizeof(wires[0]); j++) {
+                if (!extended && wires[j] != MDF_TABLE_WIRE_LINE) continue;
+                opts.table_wire_mode = wires[j];
+                rc = check_fragments(MDF_FORMAT_ANSI, &opts, input, data, len);
+            }
+        }
+        opts.table_wire_mode = MDF_TABLE_WIRE_LINE;
+        opts.width = 80;
+        if (rc == 0) rc = check_fragments(MDF_FORMAT_HTML, &opts, input, data, len);
+    }
+    /* Exercise themes and plain rendering independently of table layout. */
+    opts.table_buffer_mode = MDF_TABLE_BUFFER_FULL;
+    for (i = 0; extended && rc == 0 && i <= mdf_theme_count(); i++) {
+        opts.boring = i == mdf_theme_count();
+        opts.theme_name = opts.boring ? NULL : mdf_theme_name(i);
+        rc = check_fragments(MDF_FORMAT_ANSI, &opts, input, data, len);
+        if (rc == 0) rc = check_fragments(MDF_FORMAT_HTML, &opts, input, data, len);
+    }
+    free(data);
+    return rc;
+}
+
 static void usage(const char *argv0)
 {
     fprintf(stderr, "usage: %s --ansi [--boring] [--osc8] [-w width] "
@@ -306,10 +383,7 @@ static void usage(const char *argv0)
 
 int main(int argc, char **argv)
 {
-    static const size_t fragments[] = {1, 2, 3, 7, 31, 4096};
     mdf_options opts;
-    capture baseline;
-    capture incremental;
     char *data;
     const char *input;
     size_t len;
@@ -317,6 +391,11 @@ int main(int argc, char **argv)
     int value;
     int rc;
 
+    if (argc > 2 && (strcmp(argv[1], "--corpus") == 0 || strcmp(argv[1], "--extended") == 0)) {
+        for (i = 2; i < (size_t)argc; i++)
+            if (check_corpus_file(argv[i], strcmp(argv[1], "--extended") == 0) != 0) return 1;
+        return 0;
+    }
     mdf_options_init(&opts);
     opts.ansi_mode = MDF_ANSI_ON;
     input = NULL;
@@ -361,25 +440,7 @@ int main(int argc, char **argv)
     if (input == NULL || read_file(input, &data, &len) != 0) {
         return 2;
     }
-    memset(&baseline, 0, sizeof(baseline));
-    rc = run_baseline(&opts, data, len, &baseline);
-    if (rc == 0) {
-        rc = capture_is_self_consistent(&baseline, input, 0);
-    }
-    for (i = 0; rc == 0 && i < sizeof(fragments) / sizeof(fragments[0]); i++) {
-        memset(&incremental, 0, sizeof(incremental));
-        rc = run_incremental(&opts, data, len, fragments[i], &incremental);
-        if (rc == 0) {
-            rc = capture_is_self_consistent(&incremental, input, fragments[i]);
-        }
-        if (rc == 0) {
-            rc = logs_equal(&incremental.traces, &baseline.traces,
-                            "incremental trace", "baseline trace", input,
-                            fragments[i]);
-        }
-        free_capture(&incremental);
-    }
-    free_capture(&baseline);
+    rc = check_fragments(MDF_FORMAT_ANSI, &opts, input, data, len);
     free(data);
     return rc == 0 ? 0 : 1;
 }

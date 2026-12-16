@@ -100,8 +100,7 @@ emit_styled_link_label_fixture() {
   input=$2
 
   emit_fixture "$fixture" "$input"
-  # The parity gate also exercises width 100. Keep zero-margin styled and
-  # boring goldens at that width for the deliberate ANSI/trace exceptions.
+  # Pin both zero-margin styles at the intermediate width of 100.
   emit_case "$fixture.ansi.styled.w100.margin-l0-r0" "$input" \
     --ansi -w 100 --margin-left 0 --margin-right 0
   emit_case "$fixture.ansi.boring.w100.margin-l0-r0" "$input" \
@@ -151,7 +150,7 @@ emit_styled_link_label_fixture styled-link-labels testdata/styled-link-labels.md
 emit_url_wrap_fixture escaped-code-pipes testdata/table-corpus/escaped-code-pipes.md 40 80 100 120
 emit_html_deck escaped-code-pipes testdata/table-corpus/escaped-code-pipes.md
 
-# Preserve literal NBSP bytes independently of Go's final-emission conversion.
+# Preserve literal NBSP bytes through final emission.
 for width in 12 80; do
   emit_case "literal-nbsp.ansi.styled.w$width" testdata/parity-regressions/literal-nbsp.md --ansi -w "$width"
   emit_case "literal-nbsp.ansi.boring.w$width" testdata/parity-regressions/literal-nbsp.md --ansi --boring -w "$width"
@@ -159,7 +158,7 @@ done
 emit_case literal-nbsp.html.default testdata/parity-regressions/literal-nbsp.md --html
 emit_case literal-nbsp.html.boring testdata/parity-regressions/literal-nbsp.md --html --boring
 
-# Literal identifiers and math-like text differ from Go's underscore rewrite.
+# Keep underscores literal in identifiers and math-like text.
 for width in 20 40 80 100 120; do
   emit_case "intraword-underscores.ansi.styled.w$width.margin-l0-r0" testdata/parity-regressions/intraword-underscores.md --ansi -w "$width" --margin-left 0 --margin-right 0
   emit_case "intraword-underscores.ansi.boring.w$width.margin-l0-r0" testdata/parity-regressions/intraword-underscores.md --ansi --boring -w "$width" --margin-left 0 --margin-right 0

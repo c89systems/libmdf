@@ -1,8 +1,7 @@
 # Chart fences
 
-`libmdf` supports chart fences as a libmdf-specific Markdown extension. This is
-not CommonMark and is not currently a Go `mdf` parity feature. Use chart fences
-when the document needs small inspectable numeric summaries that should survive
+`libmdf` supports chart fences as a Markdown extension. Use chart fences when
+the document needs small inspectable numeric summaries that should survive
 plain terminal output, copied text, and printable HTML without external image
 assets.
 

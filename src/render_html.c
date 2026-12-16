@@ -323,12 +323,7 @@ static int html_semantic_heading_level(mdf_impl *impl, int fg, int bold, int ita
 
 static const char *html_heading_span_size(int level)
 {
-    /*
-     * Standalone libmdf/cmdf HTML intentionally uses a stronger document ATX
-     * scale than Go mdf's legacy HTML shell. Deck mode remaps these source
-     * sizes with deck-specific viewport CSS; do not shrink this table to match
-     * Go parity output.
-     */
+    /* Deck mode remaps these document heading sizes with viewport CSS. */
     static const char *const sizes[] = {
         "",
         "font-size:32pt;",

@@ -2,7 +2,7 @@
 
 `cmdf --deck` renders Markdown as a standalone browser presentation. Decks use
 the HTML renderer's themes, fonts, charts and title detection. This is a libmdf
-extension with native tests rather than a Go parity requirement.
+extension covered by native tests.
 
 ## Generate a deck
 

@@ -112,43 +112,40 @@ Required observable assertions:
 * Tables are tested under their configured buffering mode instead of the normal
   word-streaming invariant.
 
-## Parity Strategy
+## Native Rendering Contract
 
-Go `mdf` is the behavioral reference for ANSI streaming. Prefer comparing the C
-hot path against Go's single pending decision buffer model rather than
-accumulating compatibility shims.
-
-When parity and local inferred behavior disagree, parity wins unless the user
-explicitly changes the contract.
+Use libmdf's documented behavior, native API and CLI tests, goldens, and
+fragmented sink/trace checks as the reference. Investigate contradictions
+against text preservation and the streaming invariants before changing a
+golden. Require a focused regression test for every intentional change.
 
 In plain inline text, underscores following ASCII letters/digits, including
 continued underscore runs, stay literal rather than becoming spaces or opening
-emphasis. This includes identifiers and math-like text such as `$I_{k,j}(F)$`;
-it does not introduce math rendering. Go's different handling is covered by
-named, golden-backed parity exceptions and native sink/trace tests.
+emphasis. This includes identifiers and math-like text such as `$I_{k,j}(F)$`.
+This does not introduce math rendering.
 
-Literal U+00A0 NO-BREAK SPACE is preserved in ANSI and HTML output. Go replaces
-it with U+0020 at final emission; that must not change libmdf's bytes or browser
-wrapping. For literal-NBSP inputs, parity compares original C output and traces
-across source fragments, then compares final output for a separate NBSP-to-SPACE
-input control under the existing parity rules. Go's oversized-NBSP-word layout
-and emission grouping also differ.
-Keep the original bytes, styles and decision boundaries pinned by native goldens
-and sink/trace tests; do not exclude the complete document from the control comparison.
+Preserve literal U+00A0 NO-BREAK SPACE in ANSI and HTML, including its
+wrapping behavior. Pin bytes, styles and decision boundaries with native
+goldens and fragmented sink/trace tests. Preserve every UTF-8 character
+when input boundaries split a table cell, in both table modes.
 
 Nested emphasis follows the explicitly authorized word-boundary contract:
 emit decided words without retaining the complete nested span. After a nested
 word has been emitted, an unmatched opening marker is not restored at the outer
 boundary or EOF. An escaped marker remains literal (for example, `\_bar`).
-This recovery rule overrides Go where its output differs. Storage limits apply
-per word, independently of nested-span length and input fragmentation.
+Storage limits apply per word, independently of nested-span length and input fragmentation.
 
-The explicit zero-right-margin URL contract overrides Go's hard wrapping:
-visible terminal URLs remain byte-contiguous and use terminal autowrap,
-regardless of left margin. Native tests pin URI bytes, subsequent cursor layout,
-and real sink/trace parity. Corpus checks for these URI-bearing ANSI documents
-compare fragmented C rendering against whole-source C rendering; other cases
-continue to compare against Go. Do not restore Go's newline insertion in URLs.
+With zero right margin, visible terminal URLs remain byte-contiguous and
+use terminal autowrap regardless of left margin. Pin URI bytes, subsequent
+cursor layout, and real sink/trace identity across input fragments.
+
+## Performance
+
+Keep rendering at least as fast as the checked-in libmdf baseline. Run
+`make bench-check` for hot-path changes. Investigate failures on the same
+host and toolchain. Never raise a timing limit to make a regression pass.
+Performance work must preserve the earliest possible emission and all
+storage limits.
 
 ## Pager Cache Ownership
 

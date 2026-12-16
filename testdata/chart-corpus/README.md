@@ -1,8 +1,7 @@
 # Chart Corpus
 
 This directory contains source fixtures for the `mdf-*chart` fenced-block
-extension. Chart fences are a libmdf-specific Markdown extension, not
-CommonMark and not currently a Go `mdf` parity feature.
+extension supported by libmdf.
 
 Chart fences use a `mdf-*chart` info string, optional comma-separated options,
 and two-column CSV rows:

@@ -7,8 +7,7 @@ also be a standalone slide deck or a C89 Systems branded page.
 
 ANSI rendering streams decided output to a synchronous sink. The interactive
 pager opens Markdown and log files with a bounded cache, search and resize
-support. The project is a C port of [Go mdf](https://github.com/sa6mwa/mdf),
-with native tests and parity checks.
+support. Native tests and benchmarks cover rendering and performance.
 
 ## Use cmdf
 
@@ -107,7 +106,7 @@ make test
 ```
 
 Build once before using clangd so generated headers and the compilation database
-exist. See the development guide for hardening and parity checks, and the release
+exist. See the development guide for hardening and performance checks, and the release
 guide for the signed, tagged release workflow.
 
 ## License

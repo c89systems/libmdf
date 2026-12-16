@@ -1084,7 +1084,7 @@ static int test_stream_trace_contract(void)
         fails += expect_trace_matches_writes(&one_byte,
                                              "one-byte deferred quote writes match traces");
         fails += expect_output_equals(&one_byte, "> hello\n*\nworld\n",
-                                      "one-byte deferred quote matches Go structure");
+                                      "one-byte deferred quote preserves block structure");
         memset(&whole, 0, sizeof(whole));
         mdf_options_init(&opts);
         opts.ansi_mode = MDF_ANSI_ON;
@@ -3097,6 +3097,51 @@ static int test_fenced_diagrams(void)
                             "HTML fenced diagrams render without a table element");
             fails += expect_contains(fed.out, cases[j].html_content, "HTML preserves diagram pipes and escapes arrows");
             capture_free(&fed);
+        }
+    }
+    return fails;
+}
+
+static int test_table_utf8_boundaries(void)
+{
+    static const char markdown[] =
+        "| City | Description |\n| --- | --- |\n"
+        "| 東京 | 日本 の 首都 |\n| 大阪 | 関西 の 都市 |\n";
+    static const size_t fragments[] = {1, 2, 3, 7};
+    static const mdf_format formats[] = {MDF_FORMAT_ANSI, MDF_FORMAT_HTML};
+    mdf_options opts;
+    capture whole;
+    capture split;
+    size_t i;
+    size_t j;
+    int mode;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.width = 80;
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    for (mode = 0; mode < 2; mode++) {
+        opts.table_buffer_mode = mode == 0 ? MDF_TABLE_BUFFER_FULL : MDF_TABLE_BUFFER_ROW;
+        for (i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
+            fails += expect(render_capture(formats[i], &opts, markdown, 4096, &whole) == MDF_OK &&
+                            !whole.failed, "whole Unicode table renders");
+            fails += expect_contains(whole.out, "東京", "Tokyo survives table layout");
+            fails += expect_contains(whole.out, "日本 の 首都", "Tokyo description survives table layout");
+            fails += expect_contains(whole.out, "大阪", "Osaka survives table layout");
+            fails += expect_contains(whole.out, "関西 の 都市", "Osaka description survives table layout");
+            if (formats[i] == MDF_FORMAT_ANSI)
+                fails += expect_trace_matches_writes(&whole, "whole Unicode table trace");
+            for (j = 0; j < sizeof(fragments) / sizeof(fragments[0]); j++) {
+                fails += expect(incremental_capture_format(formats[i], &opts, markdown, fragments[j], &split) == MDF_OK &&
+                                !split.failed, "fragmented Unicode table renders");
+                fails += expect_capture_writes_equal(&split, &whole, "table decisions preserve split UTF-8 bytes");
+                if (formats[i] == MDF_FORMAT_ANSI)
+                    fails += expect_trace_matches_writes(&split, "fragmented Unicode table trace");
+                capture_free(&split);
+            }
+            capture_free(&whole);
         }
     }
     return fails;
@@ -9787,6 +9832,7 @@ int main(int argc, char **argv)
         fails += test_nbsp_list_margins();
         fails += test_table_stream_decisions();
         fails += test_fenced_diagrams();
+        fails += test_table_utf8_boundaries();
         fails += test_table_filter_after_fence();
         fails += test_long_fence_close();
         fails += test_fence_padding_retention_limit();
@@ -9843,6 +9889,7 @@ int main(int argc, char **argv)
     fails += test_nbsp_list_margins();
     fails += test_table_stream_decisions();
     fails += test_fenced_diagrams();
+    fails += test_table_utf8_boundaries();
     fails += test_table_filter_after_fence();
     fails += test_long_fence_close();
     fails += test_fence_padding_retention_limit();

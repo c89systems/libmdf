@@ -408,9 +408,6 @@ typedef struct table_filter {
     char *line;
     size_t line_len;
     size_t line_cap;
-    size_t *line_chunk_offsets;
-    size_t line_chunk_len;
-    size_t line_chunk_cap;
     char *header;
     size_t header_len;
     char *delimiter;
@@ -471,7 +468,6 @@ static void table_filter_destroy(table_filter *tf)
 {
     table_filter_clear_rows(tf);
     mdf_free_mem(tf->allocator, tf->line, tf->line_cap);
-    mdf_free_mem(tf->allocator, tf->line_chunk_offsets, tf->line_chunk_cap * sizeof(tf->line_chunk_offsets[0]));
     mdf_free_mem(tf->allocator, tf->header, tf->header_len + 1);
     mdf_free_mem(tf->allocator, tf->delimiter, tf->delimiter_len + 1);
     mdf_free_mem(tf->allocator, tf->rows, tf->rows_cap * sizeof(tf->rows[0]));
@@ -525,138 +521,7 @@ static int table_filter_append_line(table_filter *tf, const char *src, size_t n)
 static void table_filter_reset_line(table_filter *tf)
 {
     tf->retained_bytes -= tf->line_len;
-    tf->retained_bytes -= tf->line_chunk_len * sizeof(tf->line_chunk_offsets[0]);
     tf->line_len = 0;
-    tf->line_chunk_len = 0;
-}
-
-static int table_filter_note_chunk_offset(table_filter *tf)
-{
-    size_t *next;
-    size_t new_cap;
-
-    if (tf->line_len == 0) {
-        return 0;
-    }
-    if (tf->line_chunk_len > 0 && tf->line_chunk_offsets[tf->line_chunk_len - 1] == tf->line_len) {
-        return 0;
-    }
-    if (sizeof(tf->line_chunk_offsets[0]) > MDF_MAX_RETAINED_CONSTRUCT_BYTES - tf->retained_bytes) {
-        tf->retention_limit_exceeded = 1;
-        return -1;
-    }
-    if (tf->line_chunk_len == tf->line_chunk_cap) {
-        new_cap = tf->line_chunk_cap == 0 ? 8 : tf->line_chunk_cap * 2;
-        next = (size_t *)mdf_realloc_mem(tf->allocator,
-                                         tf->line_chunk_offsets,
-                                         tf->line_chunk_cap * sizeof(tf->line_chunk_offsets[0]),
-                                         new_cap * sizeof(tf->line_chunk_offsets[0]));
-        if (next == NULL) {
-            return -1;
-        }
-        tf->line_chunk_offsets = next;
-        tf->line_chunk_cap = new_cap;
-    }
-    tf->line_chunk_offsets[tf->line_chunk_len++] = tf->line_len;
-    tf->retained_bytes += sizeof(tf->line_chunk_offsets[0]);
-    return 0;
-}
-
-static int table_filter_has_chunk_offset(const table_filter *tf, size_t offset)
-{
-    size_t lo;
-    size_t hi;
-
-    lo = 0;
-    hi = tf->line_chunk_len;
-    while (lo < hi) {
-        size_t mid;
-        size_t value;
-
-        mid = lo + (hi - lo) / 2;
-        value = tf->line_chunk_offsets[mid];
-        if (value == offset) {
-            return 1;
-        }
-        if (value < offset) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    return 0;
-}
-
-/*
- * pkt.systems/mdf v0.7.0 still drops every second contiguous wide rune when
- * adjacent 3-byte UTF-8 runes are split 2+1 across successive chunks inside an
- * active table row. The parity oracle is the Go module, so match that behavior
- * here until upstream changes again.
- */
-static void table_filter_apply_go_chunk_utf8_loss(table_filter *tf)
-{
-    size_t i;
-    size_t input_len;
-    size_t out_len;
-    int prev_split_kind;
-
-    if (tf->line_chunk_len == 0 || tf->line_len == 0) {
-        return;
-    }
-    input_len = tf->line_len;
-    out_len = 0;
-    prev_split_kind = 0;
-    i = 0;
-    while (i < tf->line_len) {
-        unsigned long cp;
-        size_t adv;
-        int start_boundary;
-        int split12;
-        int split21;
-
-        adv = utf8_decode_codepoint(tf->line + i, tf->line_len - i, &cp);
-        if (adv == 0) {
-            adv = 1;
-            start_boundary = 0;
-            split12 = 0;
-            split21 = 0;
-        } else {
-            start_boundary = table_filter_has_chunk_offset(tf, i);
-            split12 = adv == 3 &&
-                      utf8_display_width(cp) == 2 &&
-                      !start_boundary &&
-                      table_filter_has_chunk_offset(tf, i + 1) &&
-                      !table_filter_has_chunk_offset(tf, i + 2);
-            split21 = adv == 3 &&
-                      utf8_display_width(cp) == 2 &&
-                      !start_boundary &&
-                      !table_filter_has_chunk_offset(tf, i + 1) &&
-                      table_filter_has_chunk_offset(tf, i + 2);
-        }
-        if (adv == 3 &&
-            utf8_display_width(cp) == 2 &&
-            ((prev_split_kind == 2 && !start_boundary) ||
-             (prev_split_kind == 1 && !start_boundary && !split12 && !split21))) {
-            prev_split_kind = 0;
-            i += adv;
-            continue;
-        }
-        if (out_len != i) {
-            memmove(tf->line + out_len, tf->line + i, adv);
-        }
-        out_len += adv;
-        if (split21) {
-            prev_split_kind = 2;
-        } else if (split12) {
-            prev_split_kind = 1;
-        } else {
-            prev_split_kind = 0;
-        }
-        i += adv;
-    }
-    tf->retained_bytes -= input_len - out_len;
-    tf->line_len = out_len;
-    tf->line[out_len] = '\0';
 }
 
 static int table_filter_set_copy(table_filter *tf, char **dst, size_t *dst_len, const char *src, size_t n)
@@ -4412,7 +4277,6 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
     size_t content_len;
 
     render_impl = (mdf_impl *)renderer->impl;
-    table_filter_apply_go_chunk_utf8_loss(tf);
 
     if (tf->state == 1) {
         content = tf->line;
@@ -4561,14 +4425,6 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
     for (i = 0; i < n; i++) {
         ch = buf[i];
         if (tf->state != 0) {
-            /* Only UTF-8 boundaries are inspected by the Go parity filter. */
-            if (i == 0 && tf->line_len > 0 &&
-                ((unsigned char)ch >= 0x80 || (unsigned char)tf->line[tf->line_len - 1] >= 0x80)) {
-                st = table_filter_prepare_retention(tf, ps, impl, renderer, sink,
-                                                    sizeof(tf->line_chunk_offsets[0]), 0);
-                if (st != MDF_OK) return st;
-                if (table_filter_note_chunk_offset(tf) != 0) return MDF_ERROR_NOMEM;
-            }
             if (tf->state == TABLE_FILTER_STATE_PREFIX_PRELUDE) {
                 if (ch == '\n') {
                     st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, 1);
@@ -4639,6 +4495,21 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
         st = feed_parse_bytes(ps, impl, renderer, sink, &ch, 1);
         if (st != MDF_OK) return st;
         tf->line_start = ch == '\n';
+        /* The first letter has already resolved any block prefix and space.
+         * Pass subsequent letters directly from this feed to the built-in
+         * inline renderer. Never read across a delimiter or await more input. */
+        if (i + 1 < n && table_is_ascii_letter(ch) && ps->decided &&
+            ps->mode < 6 && ps->mode != 3 && !impl->in_code_block &&
+            !ps->list_task_probe && !ps->pending_task_space && mdf_renderer_is_builtin(renderer)) {
+            size_t start;
+
+            start = i + 1;
+            while (i + 1 < n && table_is_ascii_letter(buf[i + 1])) i++;
+            if (i >= start) {
+                st = render_emit(renderer, sink, MDF_TOKEN_TEXT, buf + start, i - start + 1, 0);
+                if (st != MDF_OK) return st;
+            }
+        }
     }
     return MDF_OK;
 }
