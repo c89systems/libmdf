@@ -8330,7 +8330,10 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
         ansi_inline_clear_emphasis_state(impl);
         return ansi_flush_word(impl, sink);
     }
+    /* URL inner markers were resolved from the full input. A truncated
+     * visible prefix can itself look like a matched pair. */
     if (impl->inline_emph_count == 2 && text_len >= 2 &&
+        !(impl->inline_emph_after_word && ansi_source_is_url_like(impl, mdf_text_word(&impl->word))) &&
         ((((char)ansi_source_byte(impl, text, 0)) == '_' && ((char)ansi_source_byte(impl, text, text_len - 1)) == '_') || (((char)ansi_source_byte(impl, text, 0)) == '*' && ((char)ansi_source_byte(impl, text, text_len - 1)) == '*'))) {
         prefix = mdf_theme_emphasis_strong(impl);
         text = mdf_text_slice(text, 1, text.len - 2);
@@ -8508,6 +8511,7 @@ finish_emphasis:
     }
     impl->ansi_pending_attached_style = NULL;
     impl->inline_emph_url_emitted = 0;
+    impl->inline_emph_url_closers = 0;
     impl->inline_mode = 0;
     mdf_word_clear(&impl->emph_word);
     impl->inline_emph_count = 0;
@@ -8572,6 +8576,7 @@ void ansi_inline_clear_emphasis_state(mdf_impl *impl)
     impl->inline_emph_pending = 0;
     impl->inline_emph_url_suffix_start = 0;
     impl->inline_emph_url_emitted = 0;
+    impl->inline_emph_url_closers = 0;
     impl->inline_emph_after_word = 0;
     impl->inline_emph_streaming = 0;
     impl->inline_emph_skip_spaces = 0;
@@ -8607,6 +8612,7 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
     if (impl->inline_emph_streaming == 1 &&
         impl->inline_emph_nested_delim == 0 &&
         impl->inline_emph_count == 2 &&
+        !(impl->inline_emph_after_word && ansi_source_is_url_like(impl, mdf_text_word(&impl->word))) &&
         impl->emph_word.len > 0 &&
         (((char)mdf_word_byte(impl, &impl->emph_word, 0)) == '_' || ((char)mdf_word_byte(impl, &impl->emph_word, 0)) == '*') &&
         ((char)mdf_word_byte(impl, &impl->emph_word, 0)) != impl->inline_emph_delim) {
@@ -8661,6 +8667,22 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
     return 0;
 }
 
+/* Only an inner pair immediately enclosed by the outer delimiters
+ * changes the URL style. Otherwise the markers belong to the payload. */
+static int ansi_resolve_url_closers(mdf_impl *impl, mdf_sink *sink, int outer)
+{
+    if (outer && impl->inline_emph_url_closers == impl->inline_emph_nested_close_count) {
+        impl->inline_emph_nested_close_count = -1;
+        impl->inline_emph_url_closers = 0;
+    }
+    while (impl->inline_emph_url_closers) {
+        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, impl->inline_emph_nested_delim) != 0)
+            return -1;
+        impl->inline_emph_url_closers--;
+    }
+    return 0;
+}
+
 static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink *sink)
 {
     int i;
@@ -8676,6 +8698,16 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
     if (impl->inline_emph_nested_delim != 0 &&
         impl->inline_emph_nested_count == 0 &&
         impl->inline_emph_nested_close_count > 0) {
+        /* Until the outer span ends these bytes may still be syntax.
+         * Charge only a literal opener against the shared URL budget. */
+        if (impl->inline_emph_after_word && impl->inline_emph_streaming == 1) {
+            if (ansi_resolve_url_closers(impl, sink, 0) != 0) return -1;
+            if (mdf_word_prepend_markers(impl, &impl->emph_word,
+                    impl->inline_emph_url_emitted + impl->word.len,
+                    impl->inline_emph_nested_delim,
+                    (size_t)impl->inline_emph_nested_close_count) != 0) return -1;
+            impl->inline_emph_nested_close_count = 0;
+        }
         while (impl->inline_emph_nested_close_count > 0) {
             if (ansi_write_visible_char(impl, sink, impl->inline_emph_nested_delim) != 0) return -1;
             impl->inline_emph_nested_close_count--;
@@ -8689,9 +8721,8 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
     }
     if (impl->word.len > 0) {
         if (!impl->inline_emph_nested_saw_space) {
-            for (i = 0; i < impl->inline_emph_nested_count; i++) {
-                if (mdf_word_insert(impl, &impl->word, 0, &impl->inline_emph_nested_delim, 1) != 0) return -1;
-            }
+            if (mdf_word_prepend_markers(impl, &impl->word, 0, impl->inline_emph_nested_delim,
+                                         (size_t)impl->inline_emph_nested_count) != 0) return -1;
             for (i = 0; i < impl->inline_emph_nested_close_count; i++) {
                 if (mdf_word_append(impl, &impl->word, &impl->inline_emph_nested_delim, 1) != 0) return -1;
             }
@@ -9300,6 +9331,7 @@ static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim)
     mdf_word_clear(&impl->emph_word);
     impl->inline_emph_after_word = impl->word.len > 0;
     impl->inline_emph_url_emitted = 0;
+    impl->inline_emph_url_closers = 0;
     impl->inline_emph_parenthesized = 0;
     impl->inline_emph_streaming = 0;
     impl->inline_emph_nested_delim = 0;
@@ -10249,11 +10281,16 @@ ansi_case5_reprocess:
                     impl->inline_emph_nested_close_count = 1;
                     break;
                 }
-                if (impl->inline_emph_streaming && c == impl->inline_emph_nested_delim) {
-                    impl->inline_emph_nested_close_count = -1;
+                if (impl->inline_emph_streaming && c == impl->inline_emph_nested_delim &&
+                    impl->inline_emph_nested_close_count > 0) {
+                    if (impl->inline_emph_url_closers == 3 &&
+                        ansi_resolve_url_closers(impl, sink, 0) != 0) return -1;
+                    impl->inline_emph_url_closers++;
                     break;
                 }
             }
+            if (impl->inline_emph_url_closers &&
+                ansi_resolve_url_closers(impl, sink, c == impl->inline_emph_delim) != 0) return -1;
             if (impl->inline_emph_nested_delim != 0 &&
                 impl->inline_emph_nested_count == 0 &&
                 impl->inline_emph_nested_close_count < 0) {
@@ -10279,13 +10316,16 @@ ansi_case5_reprocess:
                     impl->inline_emph_nested_close_count++;
                     break;
                 }
-                if (impl->inline_emph_after_word && !impl->inline_emph_streaming) {
-                    if (c == impl->inline_emph_delim || c == impl->inline_emph_nested_delim) {
+                if (impl->inline_emph_after_word && impl->inline_emph_streaming < 2) {
+                    if (!impl->inline_emph_streaming &&
+                        (c == impl->inline_emph_delim || c == impl->inline_emph_nested_delim)) {
                         if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
                         break;
                     }
-                    impl->inline_emph_nested_close_count = 0;
-                    goto ansi_case5_reprocess;
+                    if (c == impl->inline_emph_delim || c == ' ' || c == '\t' || c == '\n') {
+                        if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
+                    }
+                    goto ansi_case5_content;
                 }
                 if (c == ' ' || c == '\t' || c == '\n') {
                     while (impl->inline_emph_nested_close_count > 0) {
@@ -10318,6 +10358,7 @@ ansi_case5_reprocess:
                 }
                 goto ansi_case5_reprocess;
             }
+ansi_case5_content:
             if (impl->inline_emph_close_count >= impl->inline_emph_count &&
                 c != impl->inline_emph_delim) {
                 if (impl->inline_emph_close_count > impl->inline_emph_count ||

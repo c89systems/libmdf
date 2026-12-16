@@ -2349,6 +2349,12 @@ static int test_url_query_markers(void)
         {"R&D*", "R&D*"},
         {"R&D\\*", "R&D*"},
         {"R&D*lab*", "R&D*lab*"},
+        {"https://example.com/a**_b**", "https://example.com/a_b"},
+        {"https://example.com/a**_b_c**", "https://example.com/a_b_c"},
+        {"https://example.com/a**_b_c_**", "https://example.com/ab_c"},
+        {"https://example.com/a**__b__**", "https://example.com/ab"},
+        {"https://example.com/a**__b**/c", "https://example.com/a__b/c"},
+        {"https://example.com/a**_b_**/c", "https://example.com/ab/c"},
         {"https://x.com/?key=1&foo=*", "https://x.com/?key=1&foo=*"},
         {"https://x.com/?key=1&foo=_", "https://x.com/?key=1&foo=_"},
         {"https://x.com/?key=1&foo=\\*", "https://x.com/?key=1&foo=*"},
@@ -2421,6 +2427,18 @@ static int test_url_query_markers(void)
         fails += expect_trace_matches_writes(&cap, "manual URL trace matches sink");
         inst->destroy(inst);
         capture_free(&cap);
+
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+        fails += expect(mdf_set_word_buffer(inst, 4, 0) == MDF_OK, "exercise file-backed URL spans");
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].input);
+        fails += expect(!cap.write_count, "file backing cannot decide a pending URL");
+        fails += feed_checked_byte(inst, &sink, &cap, " ");
+        fails += expect_output_equals(&cap, cases[i].url, cases[i].input);
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish file-backed URL");
+        fails += expect_trace_matches_writes(&cap, "file-backed URL writes match traces");
+        inst->destroy(inst);
+        capture_free(&cap);
     }
     return fails;
 }
@@ -2485,6 +2503,8 @@ static int test_url_span_placements(void)
     opts.ansi_mode = MDF_ANSI_OFF;
     opts.osc8 = 0;
     opts.width = 6;
+    fails += test_url_span_limits(opts, "www.a**_b**/c", "www.a_b/c");
+    fails += test_url_span_limits(opts, "www.a**_b_**/c", "www.ab/c");
     for (i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
         len = strlen(urls[i]);
         if (len + 4 > sizeof(markdown)) return 1;
@@ -2605,6 +2625,8 @@ static int test_attached_emphasis_left_margin(void)
          {"  ", "https://x\033[3m\033[34my\033[0m/z_1?a&b", " ", "ok", "\n"}},
         {"https://x*y*/z?e=1&x", 13, 3,
          {"  ", "https://x\033[3m\033[34my\033[0m/z?e=1&x", "\n"}},
+        {"https://x**_y**/z\n", 13, 3,
+         {"  ", "https://x\033[1m\033[1;37m_y\033[0m/z", "\n"}},
         {"https://x**_y_**/z\n", 13, 3,
          {"  ", "https://x\033[1m\033[3m\033[1;35my\033[0m/z", "\n"}},
         {"https://x*y*//example.com/(界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界) ok\n", 59, 5,

@@ -61,7 +61,7 @@ const char *mdf_word_read(struct mdf_impl *impl, mdf_word_storage *word, size_t 
 int mdf_word_byte(struct mdf_impl *impl, mdf_word_storage *word, size_t offset);
 int mdf_word_copy(struct mdf_impl *impl, mdf_word_storage *word, size_t offset, char *dst, size_t len);
 int mdf_word_shrink(struct mdf_impl *impl, mdf_word_storage *word, size_t len);
-int mdf_word_insert(struct mdf_impl *impl, mdf_word_storage *word, size_t offset, const char *src, size_t len);
+int mdf_word_prepend_markers(struct mdf_impl *impl, mdf_word_storage *word, size_t prefix_len, char marker, size_t len);
 int mdf_word_erase(struct mdf_impl *impl, mdf_word_storage *word, size_t offset, size_t len);
 void mdf_word_clear(mdf_word_storage *word);
 void mdf_word_destroy(struct mdf_impl *impl, mdf_word_storage *word);

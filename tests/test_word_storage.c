@@ -118,7 +118,7 @@ static int exercise(size_t limit, int disable_spooling, size_t total_input)
                    a.peak <= 2 * (limit + 1),
                    "word storage stays within the configured memory capacity");
     if (expected < maximum) expected++;
-    fails += check(mdf_word_insert(impl, &word, 0, "*", 1) == 0 &&
+    fails += check(mdf_word_prepend_markers(impl, &word, 0, '*', 1) == 0 &&
                    mdf_word_byte(impl, &word, 0) == '*' && word.len == expected,
                    "inline prefix insertion preserves the storage cap");
     fails += check(mdf_word_erase(impl, &word, 0, 1) == 0 && word.len == expected - 1,
@@ -952,6 +952,9 @@ static int attached_cutoffs(void)
         const char *markdown;
         const char *visible;
     } cases[] = {
+        {"www.a**_b_c**/d", "www.a_b_c/d"},
+        {"www.a**_b_c_**/d", "www.ab_c/d"},
+        {"www.a**__bc**/d", "www.a__bc/d"},
         {"a*b*cdefgh*ij*", "abcdefghij"},
         {"a*b*cdefgh**ij**kl", "abcdefghijkl"},
         {"a*b*cdefgh*ij**kl*mn", "abcdefghijklmn"},
