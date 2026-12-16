@@ -2101,6 +2101,68 @@ static int test_url_transition_decisions(void)
     return fails;
 }
 
+static int test_query_word_budget(void)
+{
+    static const struct {
+        const char *input;
+        size_t limit;
+        int width;
+        size_t count;
+        const char *writes[4];
+    } cases[] = {
+        {"a.b?next", 4, 80, 2, {"a.b?", "next"}},
+        {"a.b?nextabcd", 4, 80, 2, {"a.b?", "next"}},
+        {"a/b!next", 4, 80, 2, {"a/b!", "next"}},
+        {"a.b?hi&amp;z", 4, 80, 2, {"a.b?", "hi&z"}},
+        {"a.b?end&amp", 4, 80, 2, {"a.b?", "end&"}},
+        {"abc/d?efg.txt", 8, 5, 1, {"abc/d?ef"}},
+        {"abc/d?efghijklmnop.txt", 8, 5, 1, {"abc/d?ef"}},
+        {"abc/d?efghijklmnop.", 8, 80, 2, {"abc/d?", "efghijkl"}},
+        {"abc.d?efghijklmnop/xyz", 8, 5, 1, {"abc.d?ef"}},
+        {"abc/d?efghijkl.&amp;", 8, 5, 1, {"abc/d?ef"}},
+        {"abc/*d*?efghijklmnop.txt", 8, 5, 1, {"abc/d?ef"}}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    capture cap;
+    mdf *inst;
+    size_t i;
+    int bytewise;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        opts.width = cases[i].width;
+        for (bytewise = 0; bytewise <= 1; bytewise++) {
+            memset(&cap, 0, sizeof(cap));
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+            fails += expect(mdf_set_word_buffer(inst, cases[i].limit, 1) == MDF_OK, "bound query decision");
+            if (bytewise) fails += feed_bytewise(inst, &sink, &cap, cases[i].input);
+            else fails += expect(mdf_feed(inst, cases[i].input, strlen(cases[i].input), &sink) == MDF_OK,
+                                 cases[i].input);
+            fails += expect(!cap.write_count && !cap.trace_count, cases[i].input);
+            fails += feed_checked_byte(inst, &sink, &cap, " ");
+            fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count, cases[i].input);
+            fails += expect_trace_matches_writes(&cap, "query resolves at its first boundary");
+            fails += feed_bytewise(inst, &sink, &cap, "more");
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK && cap.out_len >= 6 &&
+                            memcmp(cap.out + cap.out_len - 6, opts.width == 5 ? "\nmore\n" : " more\n", 6) == 0,
+                            "query budget ends before the next word");
+            fails += expect_trace_matches_writes(&cap, cases[i].input);
+            inst->destroy(inst);
+            capture_free(&cap);
+        }
+    }
+    return fails;
+}
+
 static int test_url_query_decisions(void)
 {
     static const char *const urls[] = {
@@ -4910,15 +4972,17 @@ static int test_probe_entity_limits(void)
     static const struct {
         const char *markdown;
         const char *visible;
+        size_t preceding_word;
     } cases[] = {
-        {"a*b*c*d&amp;*foo", "abcd&amp;foo"},
-        {"a*b*c*&amp;*foo", "abc&amp;foo"},
-        {"a*b*c*d*&amp;foo", "abcd&foo"},
-        {"a*b*c**d&amp;**foo", "abcd&amp;foo"},
-        {"a*b*c*d&nbsp;*foo", "abcd&nbsp;foo"},
-        {"a*b*:_d&amp;_foo", "ab:d&amp;foo"},
-        {"a/b?c*d&amp;*foo", "a/b?cd&amp;foo"},
-        {"a*b*c*d&amp;*foo&amp;bar", "abcd&amp;foo&bar"}
+        {"a*b*c*d&amp;*foo", "abcd&amp;foo", 0},
+        {"a*b*c*&amp;*foo", "abc&amp;foo", 0},
+        {"a*b*c*d*&amp;foo", "abcd&foo", 0},
+        {"a*b*c**d&amp;**foo", "abcd&amp;foo", 0},
+        {"a*b*c*d&nbsp;*foo", "abcd&nbsp;foo", 0},
+        {"a*b*:_d&amp;_foo", "ab:d&amp;foo", 0},
+        {"a/b?c*d&amp;*foo", "a/b?cd&amp;foo", 4},
+        {"a/b?c*d&amp;*foo.io", "a/b?cd&amp;foo.io", 0},
+        {"a*b*c*d&amp;*foo&amp;bar", "abcd&amp;foo&bar", 0}
     };
     mdf_options opts;
     mdf_sink sink;
@@ -4943,7 +5007,9 @@ static int test_probe_entity_limits(void)
         /* Four bytes forces file backing. Higher limits cut the word at
          * every visible byte while still allowing the next word to fit. */
         for (limit = 4; limit <= strlen(cases[i].visible); limit++) {
-            keep = limit == 4 ? strlen(cases[i].visible) : limit;
+            /* Rejected queries split at '?'. Confirmed URLs share one budget. */
+            keep = cases[i].preceding_word + limit;
+            if (limit == 4 || keep > strlen(cases[i].visible)) keep = strlen(cases[i].visible);
             for (bytewise = 0; bytewise <= 1; bytewise++) {
                 memset(&cap, 0, sizeof(cap));
                 if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
@@ -9488,6 +9554,7 @@ int main(int argc, char **argv)
     fails += test_interrupted_inline_decisions();
     fails += test_rejected_styled_schemes();
     fails += test_url_transition_decisions();
+    fails += test_query_word_budget();
     fails += test_url_query_decisions();
     fails += test_url_span_placements();
     fails += test_attached_url_decisions();

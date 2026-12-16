@@ -25,7 +25,7 @@ typedef struct mdf_word_storage {
     char discarded_tail;
     unsigned char discarded_dot;
     unsigned char discarded_slash;
-    unsigned char discarded_scheme;
+    unsigned char confirmed_url;
     size_t question;
     size_t numeric_colon;
     int non_ascii;

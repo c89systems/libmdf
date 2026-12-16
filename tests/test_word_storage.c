@@ -1012,6 +1012,7 @@ static int decoded_probe_storage(void)
         const char *tail;
         const char *expected;
     } cases[] = {
+        {0, 0, "a/b?", MDF_WORD_FILE_MAX, "q.xyz", "zzzz after\n"},
         {12, 1, "a/b?", 4, "q.xyZ", "  a/b?zzzzq.xy after\n"},
         {4, 0, "a/b!", 8, "q.xyz", "  a/b!zzzzzzzzq.xyz after\n"},
         {4, 0, "a/b?", 8, "q", "  a/b?zzzzzzzzq after\n"},
@@ -1068,6 +1069,11 @@ static int decoded_probe_storage(void)
         }
         if (st == MDF_OK) st = r->feed(r, " after", 6);
         if (st == MDF_OK) st = r->finish_document(r);
+        if (cases[i].padding == MDF_WORD_FILE_MAX) {
+            fails += check(c->len == MDF_WORD_FILE_MAX + 9 && memcmp(c->output, "  a/b?", 6) == 0 &&
+                           memchr(c->output, '\n', MDF_WORD_FILE_MAX + 2) == NULL,
+                           "URL evidence after the spool cap preserves one contiguous bounded word");
+        }
         n = strlen(cases[i].expected);
         fails += check(st == MDF_OK && !c->bad && c->writes == c->traces && c->len >= n &&
                        strcmp(c->output + c->len - n, cases[i].expected) == 0,

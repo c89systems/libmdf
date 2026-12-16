@@ -433,7 +433,7 @@ static int ansi_source_has_url_scheme(mdf_impl *impl, mdf_text_view text)
         const mdf_word_storage *word;
 
         word = text.parts[0].word;
-        return word->has_scheme || (word->has_dot && word->has_slash);
+        return word->confirmed_url || word->has_scheme || (word->has_dot && word->has_slash);
     }
     has_dot = 0;
     has_slash = 0;
@@ -4015,6 +4015,9 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
     attached = impl->inline_emph_after_word;
     probing = impl->url_probe.len != 0;
     if (ansi_resolve_inline_probes(impl, sink) != 0) return -1;
+    /* A real space rejects an incomplete entity, including one cut by
+     * the word limit. A geometry change alone cannot make that decision. */
+    if (probing && impl->inline_mode == 6 && ansi_inline_flush_literal(impl, sink) != 0) return -1;
     if (probing && impl->inline_mode == 5 && impl->emph_word.len && !impl->ansi_escape_pending)
         return ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) == 0 ? 1 : -1;
     if (impl->inline_emph_pending && (attached || probing) && ansi_inline_boundary_ready(impl)) {
@@ -9334,7 +9337,7 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
          * The last retained byte is internal once a suffix was discarded. */
         dot = impl->word.has_dot || impl->word.discarded_dot || impl->word.tail[3] == '.';
         slash = impl->word.has_slash || impl->word.discarded_slash || impl->word.tail[3] == '/';
-        if (impl->word.has_scheme || impl->word.discarded_scheme || (dot && slash) ||
+        if (impl->word.confirmed_url || impl->word.has_scheme || (dot && slash) ||
             ansi_source_has_url_prefix(impl, mdf_text_word(&impl->word))) return 0;
         impl->ansi_punct_pending = !impl->url_probe_replay && ansi_terminal_link_wrap(impl) &&
                                    (dot || slash) ? ANSI_PUNCT_URL_CANDIDATE : ANSI_PUNCT_SENTENCE;
@@ -9435,15 +9438,61 @@ static unsigned char ansi_probe_next_span(const mdf_impl *impl)
     return markers >= ANSI_PROBE_MARKER ? (unsigned char)markers : 0;
 }
 
+enum {
+    ANSI_PROBE_DOT = 1,
+    ANSI_PROBE_SLASH = 2,
+    ANSI_PROBE_COLON = 4,
+    ANSI_PROBE_COLON_SLASH = 8,
+    ANSI_PROBE_URL = 16
+};
+
+/* Track the logical word independently of the retained prefix. A dot
+ * needs another visible byte, while a slash can complete a URL itself. */
+static void ansi_probe_note_visible(mdf_impl *impl, char c)
+{
+    const mdf_word_storage *span;
+    unsigned int evidence;
+
+    evidence = impl->url_probe_evidence;
+    if (!impl->url_probe.len && !impl->url_probe.truncated) {
+        span = &impl->emph_word;
+        if (impl->word.has_dot || impl->word.discarded_dot || impl->word.tail[3] == '.' ||
+            span->has_dot || span->tail[3] == '.') evidence |= ANSI_PROBE_DOT;
+        if (impl->word.has_slash || impl->word.discarded_slash || impl->word.tail[3] == '/' ||
+            span->has_slash || span->tail[3] == '/') evidence |= ANSI_PROBE_SLASH;
+        if (span->tail[3] == ':') evidence |= ANSI_PROBE_COLON;
+        if (span->tail[3] == '/' && (span->len > 1 ? span->tail[2] : impl->word.tail[3]) == ':')
+            evidence |= ANSI_PROBE_COLON_SLASH;
+    } else if (ansi_word_previous(&impl->url_probe) == '.') {
+        evidence |= ANSI_PROBE_DOT;
+    }
+    if (c == '/') {
+        evidence |= ANSI_PROBE_SLASH;
+        if (evidence & ANSI_PROBE_COLON_SLASH) evidence |= ANSI_PROBE_URL;
+    }
+    if ((evidence & ANSI_PROBE_DOT) && (evidence & ANSI_PROBE_SLASH)) evidence |= ANSI_PROBE_URL;
+    if (c == '/' && (evidence & ANSI_PROBE_COLON)) evidence |= ANSI_PROBE_COLON_SLASH;
+    else evidence &= ~ANSI_PROBE_COLON_SLASH;
+    if (c == ':') evidence |= ANSI_PROBE_COLON;
+    else evidence &= ~ANSI_PROBE_COLON;
+    impl->url_probe_evidence = (unsigned char)evidence;
+}
+
 static int ansi_probe_append(mdf_impl *impl, char c, int encoded)
 {
     mdf_word_storage *probe;
     unsigned char tag;
     size_t run;
+    size_t prefix;
 
     probe = &impl->url_probe;
     impl->url_probe_open = ansi_probe_next_span(impl);
-    if (mdf_word_append_after(impl, probe, impl->word.len + impl->emph_word.len, &c, 1) != 0) return -1;
+    ansi_probe_note_visible(impl, c);
+    /* After sentence punctuation the suffix may be a separate word.
+     * Confirmation feeds it through the original word's shared limit. */
+    prefix = impl->ansi_punct_pending == ANSI_PUNCT_URL_CANDIDATE ? 0 :
+             impl->word.len + impl->emph_word.len;
+    if (mdf_word_append_after(impl, probe, prefix, &c, 1) != 0) return -1;
     if (probe->truncated) {
         /* Markers belong to the following byte, which was discarded. */
         impl->url_probe_markers = 0;
@@ -9559,12 +9608,14 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
 
     probe = &impl->url_probe;
     if (impl->url_probe_replay) return 0;
+    if (ansi_probe_literal_prefix(impl) != 0) return -1;
+    if (impl->url_probe_evidence & ANSI_PROBE_URL) confirmed = 1;
     if (impl->ansi_punct_pending == ANSI_PUNCT_URL_CANDIDATE)
         impl->ansi_punct_pending = confirmed ? ANSI_PUNCT_NONE : ANSI_PUNCT_SENTENCE;
-    if (ansi_probe_literal_prefix(impl) != 0) return -1;
     if (probe->len == 0 && !impl->url_probe_markers && !probe->truncated) {
         return 0;
     }
+    if (confirmed) impl->word.confirmed_url = 1;
     impl->url_probe_replay = confirmed ? ANSI_REPLAY_URL : ANSI_REPLAY_PLAIN;
     rc = !confirmed && impl->inline_emph_pending ? ansi_inline_emit_pending_emphasis(impl, sink, 0) : 0;
     if (rc == 0) rc = ansi_replay_probe(impl, sink);
@@ -9572,6 +9623,7 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
     impl->url_probe_plain = 0;
     impl->url_probe_markers = 0;
     impl->url_probe_open = 0;
+    impl->url_probe_evidence = 0;
     mdf_word_clear(&impl->url_probe_tags);
     mdf_word_clear(probe);
     return rc;
@@ -9597,29 +9649,11 @@ static int ansi_probe_has_url_prefix(const mdf_impl *impl)
     return ansi_source_has_url_prefix(NULL, mdf_text_memory(prefix, len));
 }
 
-/* Only the first two probe bytes can complete a scheme delimiter that
- * started in the attached word. All three stores keep a four-byte tail. */
-static int ansi_probe_has_scheme(const mdf_impl *impl)
-{
-    const mdf_word_storage *probe;
-    const mdf_word_storage *span;
-
-    probe = &impl->url_probe;
-    span = &impl->emph_word;
-    if (probe->has_scheme) return 1;
-    if (probe->tail[3] != '/' || probe->len > 2) return 0;
-    if (probe->len == 2) return span->tail[3] == ':' && probe->tail[2] == '/';
-    return span->tail[3] == '/' &&
-           (span->len > 1 ? span->tail[2] : impl->word.tail[3]) == ':';
-}
-
 static int ansi_probe_url_continuation(mdf_impl *impl, mdf_sink *sink, char c)
 {
     mdf_word_storage *probe;
     size_t n;
     size_t i;
-    int dot;
-    int slash;
     int escaped;
 
     probe = &impl->url_probe;
@@ -9642,7 +9676,8 @@ static int ansi_probe_url_continuation(mdf_impl *impl, mdf_sink *sink, char c)
                     return 1;
                 }
                 impl->url_probe_pending_len = 0;
-                return ansi_probe_append(impl, (char)i, 1) == 0 ? 1 : -1;
+                if (ansi_probe_append(impl, (char)i, 1) != 0) return -1;
+                goto check_url;
             }
         }
         if (ansi_probe_literal_prefix(impl) != 0) return -1;
@@ -9673,13 +9708,8 @@ static int ansi_probe_url_continuation(mdf_impl *impl, mdf_sink *sink, char c)
         }
     }
     if (ansi_probe_append(impl, c, escaped) != 0) return -1;
-    if (probe->truncated) return 1;
-    /* A sentence-final period is not evidence for a dotted path. */
-    dot = impl->word.has_dot || impl->word.tail[3] == '.' || impl->emph_word.has_dot ||
-          impl->emph_word.tail[3] == '.' || probe->has_dot;
-    slash = impl->word.has_slash || impl->word.tail[3] == '/' || impl->emph_word.has_slash ||
-            impl->emph_word.tail[3] == '/' || probe->has_slash || c == '/';
-    if ((dot && slash) || ansi_probe_has_scheme(impl) || ansi_probe_has_url_prefix(impl)) {
+check_url:
+    if ((impl->url_probe_evidence & ANSI_PROBE_URL) || ansi_probe_has_url_prefix(impl)) {
         if (ansi_finish_url_probe(impl, sink, 1) != 0) return -1;
     }
     return 1;
@@ -9866,7 +9896,7 @@ reprocess_inline_char:
                         ansi_write_visible_char(impl, sink, c) != 0) {
                         return -1;
                     }
-                    if (impl->word.truncated) impl->word.discarded_scheme = 1;
+                    if (impl->word.truncated) impl->word.confirmed_url = 1;
                     impl->ansi_uri_scheme_pending = 0;
                     continue;
                 }
