@@ -10045,9 +10045,9 @@ reprocess_inline_char:
                 goto reprocess_inline_char;
             }
             if (impl->inline_outer_paren_candidate) {
-                if (impl->inline_emph_url_suffix_start != 0 &&
-                    (c == '[' || c == '`')) {
-                    if (ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0 ||
+                if (impl->inline_emph_pending && (c == '[' || c == '`')) {
+                    if (ansi_inline_emit_pending_emphasis(impl, sink,
+                            impl->inline_emph_after_word ? 0 : ansi_pending_word_columns(impl)) != 0 ||
                         ansi_resolve_pending_punctuation(impl, sink, '(') < 0) return -1;
                 }
                 if (c == '[') {

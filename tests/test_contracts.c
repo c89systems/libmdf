@@ -2279,19 +2279,25 @@ static int test_url_query_decisions(void)
     return fails;
 }
 
-static int test_entity_before_markup(void)
+static int test_markup_after_emphasis(void)
 {
     static const struct {
         const char *markdown;
         size_t count;
         const char *writes[6];
     } cases[] = {
+        {"**foo**([1](bad", 3, {"foo", "([1](bad", "\n"}},
+        {"**foo**([1])", 3, {"foo", "([1])", "\n"}},
+        {"**foo**([1](url))", 5, {"foo", "(1", " ", "(url))", "\n"}},
+        {"**foo**(`x`)", 4, {"foo", "(x", ")", "\n"}},
         {"**A**&**B**", 3, {"A", "&B", "\n"}},
         {"**A**&amp;**B**", 3, {"A", "&B", "\n"}},
         {"**A**&[B](url)", 6, {"A", "&", "B", " ", "(url)", "\n"}},
         {"**A**&`B`", 4, {"A", "&", "B", "\n"}}
     };
     mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
     capture cap;
     size_t i;
     size_t step;
@@ -2311,6 +2317,23 @@ static int test_entity_before_markup(void)
             capture_free(&cap);
         }
     }
+    memset(&cap, 0, sizeof(cap));
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+    fails += feed_bytewise(inst, &sink, &cap, "**foo**(");
+    fails += expect(!cap.write_count && !cap.trace_count, "the parenthesis is still undecided");
+    fails += feed_checked_byte(inst, &sink, &cap, "[");
+    fails += expect_write_sequence(&cap, cases[0].writes, 1, "the label opener commits the styled prefix");
+    fails += feed_bytewise(inst, &sink, &cap, "1](bad");
+    fails += expect_write_sequence(&cap, cases[0].writes, 1, "the destination is still undecided");
+    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "recover the link at EOF");
+    fails += expect_write_sequence(&cap, cases[0].writes, cases[0].count, "emit only the rejected link");
+    fails += expect_trace_matches_writes(&cap, "rejected link trace matches writes");
+    inst->destroy(inst);
+    capture_free(&cap);
     return fails;
 }
 
@@ -9810,7 +9833,7 @@ int main(int argc, char **argv)
     fails += test_url_transition_decisions();
     fails += test_query_word_budget();
     fails += test_url_query_decisions();
-    fails += test_entity_before_markup();
+    fails += test_markup_after_emphasis();
     fails += test_url_query_markers();
     fails += test_url_span_placements();
     fails += test_attached_url_decisions();
