@@ -1661,6 +1661,8 @@ static int test_truncated_word_decisions(void)
         size_t limit;
         const char *writes[6];
     } cases[] = {
+        {"www.x/*_bar_*.txt", " ", "ok next", 8, {"www.x/ba", " ", "ok", " ", "next", "\n"}},
+        {"www.x/*_*.txt", " ", "ok next", 8, {"www.x/*_", " ", "ok", " ", "next", "\n"}},
         {"www.a*b*c_aa_", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
         {"www.a*b*c_aa___", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
         {"www.a*bc_x*_1", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
@@ -2285,6 +2287,13 @@ static int test_url_query_markers(void)
         {"https://x.com/?key=1&foo=**", "https://x.com/?key=1&foo=**"},
         {"https://x.com/?key=1&foo=\\*abc\\*", "https://x.com/?key=1&foo=*abc*"},
         {"https://x.com/?foo=*", "https://x.com/?foo=*"},
+        {"https://example.com/a?foo=1&x=*_*.txt", "https://example.com/a?foo=1&x=*_*.txt"},
+        {"https://x.com/?foo=_*_.txt", "https://x.com/?foo=_*_.txt"},
+        {"https://x.com/?foo=*__*.txt", "https://x.com/?foo=*__*.txt"},
+        {"https://x.com/?foo=*__bar__*.txt", "https://x.com/?foo=bar.txt"},
+        {"https://x.com/?foo=*_bar_*.txt", "https://x.com/?foo=bar.txt"},
+        {"https://x.com/?foo=**_bar_**.txt", "https://x.com/?foo=bar.txt"},
+        {"**https**://example.org", "https://example.org"},
         {"https://x.com/?key=1&foo=*bar*", "https://x.com/?key=1&foo=bar"}
     };
     mdf_options opts;
@@ -2408,7 +2417,7 @@ static int test_url_span_placements(void)
     for (i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
         len = strlen(urls[i]);
         if (len + 4 > sizeof(markdown)) return 1;
-        for (start = 1; start < len; start++) {
+        for (start = 0; start < len; start++) {
             for (end = start + 1; end <= len; end++) {
                 memcpy(markdown, urls[i], start);
                 markdown[start] = '*';
@@ -2512,6 +2521,10 @@ static int test_attached_emphasis_left_margin(void)
           "\n", "  ", "next", "\n"}},
         {"example.com*/docs* next\n", 11, 7,
          {"  ", "example.com\033[3m\033[34m/docs", "\033[0m", "\n", "  ", "next", "\n"}},
+        {"**https**://example.org ok\n", 14, 5,
+         {"  ", "\033[1m\033[1;37mhttps\033[0m://example.org", " ", "ok", "\n"}},
+        {"*/*/localhost ok\n", 10, 5,
+         {"  ", "\033[3m\033[34m/\033[0m/localhost", " ", "ok", "\n"}},
         {"https://x*y*/z ok\n", 13, 5,
          {"  ", "https://x\033[3m\033[34my\033[0m/z", " ", "ok", "\n"}},
         {"https://x*y*/z**a**/b*c*/d ok\n", 14, 7,
