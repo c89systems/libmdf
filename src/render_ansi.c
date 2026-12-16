@@ -3726,6 +3726,8 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
         return ansi_flush_word_reserved(impl, sink, trailing_reserve);
     }
     if (impl->word.len == 0) {
+        if (impl->word.truncated) mdf_word_clear(&impl->word);
+        impl->ansi_punct_pending = ANSI_PUNCT_NONE;
         if (ansi_flush_pending_code_emit(impl, sink) != 0) {
             return -1;
         }
@@ -3946,6 +3948,8 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
 
 int ansi_flush_word(mdf_impl *impl, mdf_sink *sink)
 {
+    if (impl->inline_emph_pending && !impl->inline_emph_after_word &&
+        ansi_inline_emit_pending_emphasis(impl, sink, ansi_pending_word_columns(impl)) != 0) return -1;
     if (ansi_flush_link_tail(impl, sink) != 0) return -1;
     return ansi_flush_word_reserved(impl, sink, 0);
 }
@@ -4021,11 +4025,9 @@ static int ansi_literal_url_marker(mdf_impl *impl)
 int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
 {
     int consumed;
-    int attached;
     int probing;
 
     /* Replay can leave the last span pending after emitting its prefix. */
-    attached = impl->inline_emph_after_word;
     probing = impl->url_probe.len != 0;
     if (ansi_resolve_inline_probes(impl, sink) != 0) return -1;
     /* A real space rejects an incomplete entity, including one cut by
@@ -4034,7 +4036,8 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
         ansi_inline_flush_literal(impl, sink) != 0) return -1;
     if (probing && impl->inline_mode == 5 && impl->emph_word.len && !impl->ansi_escape_pending)
         return ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) == 0 ? 1 : -1;
-    if (impl->inline_emph_pending && (attached || probing) && ansi_inline_boundary_ready(impl)) {
+    if (impl->inline_emph_pending && ansi_inline_boundary_ready(impl) &&
+        (impl->inline_emph_after_word || probing || impl->word.len || impl->word.truncated)) {
         if (ansi_inline_emit_pending_emphasis(impl, sink,
                 impl->inline_emph_after_word ? 0 : ansi_pending_word_columns(impl)) != 0) return -1;
         return ansi_flush_word(impl, sink) == 0 ? 1 : -1;
@@ -9345,6 +9348,11 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
         (impl->word.truncated &&
          (impl->word.has_dot || impl->word.discarded_dot || impl->word.tail[3] == '.') &&
          (impl->word.has_slash || impl->word.discarded_slash || impl->word.tail[3] == '/'))) return 0;
+    if (impl->inline_emph_pending && !impl->inline_emph_after_word &&
+        ansi_attached_word_is_terminal_url(impl, mdf_text_word(&impl->emph_word), mdf_text_word(&impl->word))) {
+        impl->word.confirmed_url = 1;
+        return 0;
+    }
     if (c == '?' || c == '!') {
         impl->ansi_punct_pending = ANSI_PUNCT_SENTENCE;
         return 0;
@@ -9402,6 +9410,10 @@ static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
 
 static int ansi_resolve_pending_punctuation(mdf_impl *impl, mdf_sink *sink, char c)
 {
+    /* Continuing a sentence mark run does not change the URL decision. */
+    if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE && impl->inline_mode == 0 &&
+        !impl->ansi_escape_pending && (c == '?' || c == '!'))
+        return ansi_write_visible_char(impl, sink, c) == 0 ? 1 : -1;
     /* Escapes, entities and emphasis resolve their own continuation.
      * An already-started UTF-8 sequence must resolve first. */
     if (impl->ansi_punct_pending > ANSI_PUNCT_SENTENCE ||
@@ -9731,7 +9743,12 @@ check_url:
 
         discarded = probe->truncated;
         if (ansi_finish_url_probe(impl, sink, 0) != 0) return -1;
-        if (discarded && ansi_flush_word(impl, sink) != 0) return -1;
+        /* Replay ended before this punctuation. Let the ordinary parser
+         * observe it with the original word budget still exhausted. */
+        if (discarded) {
+            impl->word.truncated = 1;
+            return 0;
+        }
     }
     return 1;
 }
@@ -9981,12 +9998,8 @@ reprocess_inline_char:
                                                               mdf_text_word(&impl->emph_word))) {
                     if (ansi_continue_url_emphasis(impl, sink, c) != 0) return -1;
                     continue;
-                } else if (!impl->inline_emph_after_word && c != ' ' && c != '\n' &&
-                           c != '[' && c != '`' && c != '*' && c != '_') {
-                    if (ansi_inline_append(impl, &impl->word.data, &impl->word.len, &impl->word.cap, &c, 1) != 0) return -1;
-                    impl->ansi_prev_char = c;
-                    continue;
-                } else {
+                } else if (impl->inline_emph_after_word || c == ' ' || c == '\n' ||
+                           c == '[' || c == '`' || c == '*' || c == '_') {
                     if (ansi_inline_emit_pending_emphasis(impl, sink, impl->inline_emph_after_word ? 0 : ansi_pending_word_columns(impl)) != 0) return -1;
                     if (impl->inline_mode == 0 && c != ' ' && c != '\n') {
                         impl->ansi_active_inline_style = NULL;
@@ -10459,8 +10472,9 @@ ansi_case5_reprocess:
             }
             break;
         case 6:
-            if (c == '*' || c == '_' || c == '\\') {
-                /* Let normal inline parsing handle markers and escapes. */
+            if (c == '\\' || ((c == '*' || c == '_') &&
+                ansi_source_is_url_like(impl, mdf_text_word(&impl->word)))) {
+                /* Only a URL query separator needs to resume styled URL parsing. */
                 if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
                 goto reprocess_inline_char;
             }

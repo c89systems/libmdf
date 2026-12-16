@@ -1664,6 +1664,11 @@ static int test_truncated_word_decisions(void)
         {"www.a*b*c_aa_", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
         {"www.a*b*c_aa___", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
         {"www.a*bc_x*_1", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
+        {"*ab*?", " ", "xyz end", 4, {"ab?", " ", "xyz", " ", "end", "\n"}},
+        {"*ab*?", "n", "ext end", 4, {"ab?", "next", " ", "end", "\n"}},
+        {"**ab**?!", "n", "ext end", 4, {"ab?!", "next", " ", "end", "\n"}},
+        {"*ab*,", "n", "ext end", 4, {"ab,", "next", " ", "end", "\n"}},
+        {"*ab*:", "n", "ext end", 4, {"ab:", "next", " ", "end", "\n"}},
         {"a.b?", "o", "ne:two ok", 4, {"a.b?", "one:", "two", " ", "ok", "\n"}},
         {"abcdef,", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
         {"abcdef;", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
@@ -2193,8 +2198,12 @@ static int test_query_word_budget(void)
             fails += feed_bytewise(inst, &sink, &cap, "a*b*cdef");
             fails += expect(!cap.write_count && !cap.trace_count, "overflow cannot force a decision");
             fails += feed_checked_byte(inst, &sink, &cap, p);
-            fails += expect_write_sequence(&cap, writes, *p == ':' ? 0 : 2,
-                                            "only the colon could still introduce a scheme");
+            fails += expect_write_sequence(&cap, writes, *p == ':' ? 0 : 1,
+                                            "the last word still needs punctuation lookahead");
+            if (*p == '?' || *p == '!') {
+                fails += feed_bytewise(inst, &sink, &cap, "!?");
+                fails += expect_write_sequence(&cap, writes, 1, "discard the full punctuation run");
+            }
             fails += feed_checked_byte(inst, &sink, &cap, "o");
             fails += expect_write_sequence(&cap, writes, 2, "a rejected colon emits on the first non-slash");
             fails += expect_trace_matches_writes(&cap, "check the first boundary after overflow");
@@ -2266,6 +2275,9 @@ static int test_url_query_markers(void)
         const char *input;
         const char *url;
     } cases[] = {
+        {"R&D*", "R&D*"},
+        {"R&D\\*", "R&D*"},
+        {"R&D*lab*", "R&D*lab*"},
         {"https://x.com/?key=1&foo=*", "https://x.com/?key=1&foo=*"},
         {"https://x.com/?key=1&foo=_", "https://x.com/?key=1&foo=_"},
         {"https://x.com/?key=1&foo=\\*", "https://x.com/?key=1&foo=*"},
