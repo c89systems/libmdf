@@ -2059,6 +2059,10 @@ static int test_url_transition_decisions(void)
         const char *tail;
         const char *writes[3];
     } cases[] = {
+        {"http*s*://[2001:db8::1]/abcdefghijklmnop", " ", "", {"https://[2001:db8::1]/abcdefghijklmnop", "\n"}},
+        {"https://x*y*/a?x=1&foo_bar=abcdefghijklmnop", " ", "", {"https://xy/a?x=1&foo_bar=abcdefghijklmnop", "\n"}},
+        {"https://x*y*/?foo=1&this_is_a_long_query_parameter_name=2&amp;b", " ", "",
+         {"https://xy/?foo=1&this_is_a_long_query_parameter_name=2&b", "\n"}},
         {"w*w*w.example.com", " ", "", {"www.example.com", "\n"}},
         {"w*w*w*", ".", "example*.com", {"www", ".example.com", "\n"}},
         {"https*:*//localhost/path", " ", "", {"https://localhost/path", "\n"}},
@@ -2394,6 +2398,7 @@ static int test_url_span_limits(mdf_options opts, const char *markdown, const ch
 static int test_url_span_placements(void)
 {
     static const char *const urls[] = {
+        "https://[2001:db8::1]/path", "//[::1]:8000/path", "https://xy/a?foo=1&foo_bar=abc",
         "https://localhost/path", "https://x/z(abc)/xyz", "example.com/abc/xyz",
         "www.example.com", "//localhost", "//localhost/path?file=test.txt", "//localhost/path!file=test.txt",
         "//localhost/a?b&c=d.xyz", "https://localhost?foo", "www.example.com?foo",
@@ -2436,7 +2441,7 @@ static int test_url_span_placements(void)
                 fails += expect_capture_writes_equal(&split, &whole, markdown);
                 capture_free(&whole);
                 capture_free(&split);
-                if (strstr(urls[i], "?foo")) {
+                if (strstr(urls[i], "?foo") || strchr(urls[i], '[')) {
                     markdown[len + 2] = '\0';
                     fails += test_url_span_limits(opts, markdown, urls[i]);
                 }

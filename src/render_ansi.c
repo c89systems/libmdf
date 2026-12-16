@@ -5306,6 +5306,18 @@ static int ansi_finish_streamed_emphasis(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
+/* Rejecting an entity need not resolve the surrounding styled word. */
+static int ansi_append_literal_entity(mdf_impl *impl, mdf_sink *sink)
+{
+    if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE &&
+        ansi_flush_word(impl, sink) != 0) return -1;
+    if (ansi_write_visible_cstr(impl, sink, "&") != 0) return -1;
+    if (impl->inline_entity_len > 0 && ansi_write_visible(impl, sink, impl->inline_entity, impl->inline_entity_len) != 0) return -1;
+    impl->inline_mode = 0;
+    impl->inline_entity_len = 0;
+    return 0;
+}
+
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
 {
     if (ansi_resolve_inline_probes(impl, sink) != 0) return -1;
@@ -5316,14 +5328,7 @@ static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
     if (ansi_flush_link_tail(impl, sink) != 0) return -1;
     if (ansi_flush_pending_exact_fallback(impl, sink, '\0') != 0) return -1;
     if (ansi_emit_pending_html_nbsp(impl, sink, '\0') != 0) return -1;
-    if (impl->inline_mode == 6) {
-        if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE &&
-            ansi_flush_word(impl, sink) != 0) return -1;
-        if (ansi_write_visible_cstr(impl, sink, "&") != 0) return -1;
-        if (impl->inline_entity_len > 0 && ansi_write_visible(impl, sink, impl->inline_entity, impl->inline_entity_len) != 0) return -1;
-        impl->inline_mode = 0;
-        impl->inline_entity_len = 0;
-    }
+    if (impl->inline_mode == 6 && ansi_append_literal_entity(impl, sink) != 0) return -1;
     if (impl->inline_outer_paren_candidate) {
         if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;
         impl->inline_outer_paren_candidate = 0;
@@ -8732,26 +8737,22 @@ static int ansi_inline_pop_pending_word_backslash(mdf_impl *impl)
     return 1;
 }
 
+/* Storage stops growing at the word limit. Lexical decisions still
+ * use the immediately preceding input, including a discarded suffix. */
+static char ansi_word_previous(const mdf_word_storage *word)
+{
+    return word->truncated ? word->discarded_tail : (char)word->tail[3];
+}
+
 static int ansi_inline_prev_emphasis_char_is_alnum(mdf_impl *impl)
 {
-    char c;
-
-    if (impl->inline_emph_nested_delim != 0 &&
-        impl->inline_emph_nested_count > 0 &&
-        impl->emph_word.len > 0) {
-        c = ((char)mdf_word_byte(impl, &impl->emph_word, impl->emph_word.len - 1));
-        return isalnum((unsigned char)c) != 0;
-    }
-    if (impl->inline_emph_streaming < 2 && impl->emph_word.len > 0) {
-        c = ((char)mdf_word_byte(impl, &impl->emph_word, impl->emph_word.len - 1));
-    } else if (impl->word.len > 0) {
-        c = ((char)mdf_word_byte(impl, &impl->word, impl->word.len - 1));
-    } else if (impl->ansi_pending_space || impl->inline_emph_skip_spaces) {
-        return 0;
-    } else {
-        c = impl->ansi_prev_char;
-    }
-    return isalnum((unsigned char)c) != 0;
+    if ((impl->inline_emph_streaming < 2 || impl->inline_emph_nested_count > 0) &&
+        (impl->emph_word.len || impl->emph_word.truncated))
+        return ascii_is_alnum_char(ansi_word_previous(&impl->emph_word));
+    if (impl->word.len || impl->word.truncated)
+        return ascii_is_alnum_char(ansi_word_previous(&impl->word));
+    return !impl->ansi_pending_space && !impl->inline_emph_skip_spaces &&
+           ascii_is_alnum_char(impl->ansi_prev_char);
 }
 
 static int ansi_inline_underscore_is_intraword(mdf_impl *impl, const char *src, size_t i, size_t len)
@@ -9109,6 +9110,21 @@ static const struct {
     {"&nbsp;", " "}, {"&#160;", " "}, {"&#xa0;", " "}, {"&#xA0;", " "}
 };
 
+static int ansi_entity_continues(const mdf_impl *impl, char c)
+{
+    size_t i;
+    size_t n;
+
+    n = impl->inline_entity_len;
+    for (i = 0; i < sizeof(ansi_entities) / sizeof(ansi_entities[0]); i++) {
+        const char *name;
+
+        name = ansi_entities[i].source + 1;
+        if (n < strlen(name) && name[n] == c && (!n || !memcmp(name, impl->inline_entity, n))) return 1;
+    }
+    return 0;
+}
+
 static int ansi_inline_emit_entity(mdf_impl *impl, mdf_sink *sink)
 {
     const char *decoded;
@@ -9347,13 +9363,6 @@ static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, cha
     if (!attached && ansi_flush_word(impl, sink) != 0) return -1;
     if (prefix != NULL && ansi_write_visible_cstr(impl, sink, prefix) != 0) return -1;
     return 0;
-}
-
-/* Storage stops growing at the word limit. Lexical decisions still
- * use the immediately preceding input, including a discarded suffix. */
-static char ansi_word_previous(const mdf_word_storage *word)
-{
-    return word->truncated ? word->discarded_tail : (char)word->tail[3];
 }
 
 static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c, char next)
@@ -9664,6 +9673,11 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
     impl->url_probe_replay = confirmed ? ANSI_REPLAY_URL : ANSI_REPLAY_PLAIN;
     rc = !confirmed && impl->inline_emph_pending ? ansi_inline_emit_pending_emphasis(impl, sink, 0) : 0;
     if (rc == 0) rc = ansi_replay_probe(impl, sink);
+    if (!rc && confirmed && probe->truncated && impl->inline_emph_pending && impl->inline_emph_after_word) {
+        /* The suffix continues after the last input byte, even past the cut. */
+        impl->emph_word.truncated = 1;
+        impl->emph_word.discarded_tail = probe->discarded_tail;
+    }
     /* A discarded colon still decides a scheme. On rejection the first
      * slash belongs to the next word, just as in ordinary inline text. */
     if (!rc && !confirmed && probe->truncated && !impl->url_probe_open &&
@@ -9807,6 +9821,27 @@ static int ansi_probe_scheme_markup(mdf_impl *impl, mdf_sink *sink, char c)
         return ansi_finish_scheme_markup(impl, sink, 0);
     markup[impl->ansi_scheme_markup_len++] = c;
     return 1;
+}
+
+/* A bracket following the authority separator belongs to the URL.
+ * Read the two existing word segments in their visible order. */
+static int ansi_at_url_host(mdf_impl *impl)
+{
+    mdf_word_storage *first;
+    mdf_word_storage *last;
+    mdf_text_view text;
+    int leading_style;
+
+    if (!ansi_terminal_link_wrap(impl)) return 0;
+    leading_style = impl->inline_emph_pending && !impl->inline_emph_after_word;
+    first = leading_style ? &impl->emph_word : &impl->word;
+    last = leading_style ? &impl->word : &impl->emph_word;
+    if (ansi_word_previous(last->len || last->truncated ? last : first) != '/') return 0;
+    if (first->truncated || last->truncated)
+        return ansi_attached_word_is_terminal_url(impl, mdf_text_word(first), mdf_text_word(last));
+    if (mdf_text_join(&text, mdf_text_word(first), mdf_text_word(last)) != 0) return 0;
+    return text.len >= 2 && ansi_source_byte(impl, text, text.len - 2) == '/' &&
+           (text.len == 2 || ansi_source_byte(impl, text, text.len - 3) == ':');
 }
 
 static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len)
@@ -10016,7 +10051,21 @@ reprocess_inline_char:
                 impl->inline_outer_paren_candidate = 0;
                 goto reprocess_inline_char;
             }
+            if (c == '[' && ansi_at_url_host(impl)) {
+                if (impl->inline_emph_pending && impl->inline_emph_after_word)
+                    ansi_begin_attached_url_suffix(impl);
+                if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
+                break;
+            }
             if (impl->inline_emph_pending) {
+                if (!impl->inline_emph_after_word && c == '_' &&
+                    (ascii_is_alnum_char(impl->word.len || impl->word.truncated ?
+                        ansi_word_previous(&impl->word) : ansi_word_previous(&impl->emph_word)) ||
+                     impl->ansi_literal_underscore_run)) {
+                    if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
+                    impl->ansi_literal_underscore_run = 1;
+                    continue;
+                }
                 if (impl->inline_emph_after_word && c != ' ' && c != '\t' && c != '\n' &&
                     c != '\r' && c != '[' && c != '`' && c != '*' && c != '<' &&
                     (c != '_' || ascii_is_alnum_char(ansi_word_previous(&impl->emph_word)) ||
@@ -10166,6 +10215,11 @@ ansi_case5_reprocess:
                 (c == '*' || c == '_') && c != impl->inline_emph_delim &&
                 ansi_source_is_url_like(impl, mdf_text_word(&impl->word))) {
                 if (!impl->inline_emph_streaming && !impl->inline_emph_nested_delim) {
+                    if (c == '_' && impl->inline_emph_count == 1 &&
+                        ascii_is_alnum_char(ansi_word_previous(&impl->word))) {
+                        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
+                        break;
+                    }
                     impl->inline_emph_nested_delim = c;
                     impl->inline_emph_nested_close_count = 1;
                     break;
@@ -10418,7 +10472,7 @@ ansi_case5_reprocess:
                     break;
                 }
                 if (ansi_inline_emit_streamed_emphasis_char(impl, sink, c) != 0) return -1;
-            } else if (c == '[') {
+            } else if (c == '[' && !ansi_at_url_host(impl)) {
                 if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
                 if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
                 impl->inline_mode = 10;
@@ -10534,10 +10588,10 @@ ansi_case5_reprocess:
             }
             break;
         case 6:
-            if (c == '\\' || ((c == '*' || c == '_') &&
-                ansi_source_is_url_like(impl, mdf_text_word(&impl->word)))) {
-                /* Only a URL query separator needs to resume styled URL parsing. */
-                if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
+            if (c == '\\' || ((impl->inline_emph_url_suffix_start ||
+                ansi_source_is_url_like(impl, mdf_text_word(&impl->word))) &&
+                !ansi_entity_continues(impl, c))) {
+                if (ansi_append_literal_entity(impl, sink) != 0) return -1;
                 goto reprocess_inline_char;
             }
             if (c == ';') {
