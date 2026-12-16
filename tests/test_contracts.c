@@ -2279,12 +2279,50 @@ static int test_url_query_decisions(void)
     return fails;
 }
 
+static int test_entity_before_markup(void)
+{
+    static const struct {
+        const char *markdown;
+        size_t count;
+        const char *writes[6];
+    } cases[] = {
+        {"**A**&**B**", 3, {"A", "&B", "\n"}},
+        {"**A**&amp;**B**", 3, {"A", "&B", "\n"}},
+        {"**A**&[B](url)", 6, {"A", "&", "B", " ", "(url)", "\n"}},
+        {"**A**&`B`", 4, {"A", "&", "B", "\n"}}
+    };
+    mdf_options opts;
+    capture cap;
+    size_t i;
+    size_t step;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.width = 80;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (step = 1; step <= 16; step *= 4) {
+            fails += expect(incremental_capture(&opts, cases[i].markdown, step, &cap) == MDF_OK &&
+                            !cap.failed, cases[i].markdown);
+            fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count, cases[i].markdown);
+            fails += expect_trace_matches_writes(&cap, cases[i].markdown);
+            capture_free(&cap);
+        }
+    }
+    return fails;
+}
+
 static int test_url_query_markers(void)
 {
     static const struct {
         const char *input;
         const char *url;
     } cases[] = {
+        {"https://example.com/?x=1&_page=2", "https://example.com/?x=1&_page=2"},
+        {"https://x*y*/?x=1&__page=2", "https://xy/?x=1&__page=2"},
+        {"https://x/?_page=2", "https://x/?_page=2"},
         {"R&D*", "R&D*"},
         {"R&D\\*", "R&D*"},
         {"R&D*lab*", "R&D*lab*"},
@@ -2325,7 +2363,7 @@ static int test_url_query_markers(void)
     memset(&token, 0, sizeof(token));
     token.type = MDF_TOKEN_TEXT;
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        const char *writes[] = {NULL, " ", "end", "\n"};
+        const char *writes[] = {NULL, " ", "next_word", "\n"};
 
         writes[0] = cases[i].url;
         for (bytewise = 0; bytewise <= 1; bytewise++) {
@@ -2338,7 +2376,7 @@ static int test_url_query_markers(void)
             fails += feed_checked_byte(inst, &sink, &cap, " ");
             fails += expect_write_sequence(&cap, writes, 1, cases[i].input);
             fails += expect_trace_matches_writes(&cap, "query marker resolved at the space");
-            fails += feed_bytewise(inst, &sink, &cap, "end");
+            fails += feed_bytewise(inst, &sink, &cap, "next_word");
             fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish after query marker");
             fails += expect_write_sequence(&cap, writes, 4, cases[i].input);
             fails += expect_trace_matches_writes(&cap, "query marker preserves the next word");
@@ -2351,8 +2389,8 @@ static int test_url_query_markers(void)
         token.len = strlen(token.text);
         fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK && !cap.write_count,
                         "token end cannot decide a query marker");
-        token.text = " end";
-        token.len = 4;
+        token.text = " next_word";
+        token.len = strlen(token.text);
         fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, "manual query boundary");
         fails += expect_write_sequence(&cap, writes, 1, cases[i].input);
         fails += expect(mdf_finish(inst, &sink) == MDF_OK, "finish manual query");
@@ -2402,6 +2440,7 @@ static int test_url_span_limits(mdf_options opts, const char *markdown, const ch
 static int test_url_span_placements(void)
 {
     static const char *const urls[] = {
+        "https://x/?foo=1&_page=2", "https://xy/?_page=2",
         "https://[2001:db8::1]/path", "//[::1]:8000/path", "https://xy/a?foo=1&foo_bar=abc",
         "https://localhost/path", "https://x/z(abc)/xyz", "example.com/abc/xyz",
         "www.example.com", "//localhost", "//localhost/path?file=test.txt", "//localhost/path!file=test.txt",
@@ -9771,6 +9810,7 @@ int main(int argc, char **argv)
     fails += test_url_transition_decisions();
     fails += test_query_word_budget();
     fails += test_url_query_decisions();
+    fails += test_entity_before_markup();
     fails += test_url_query_markers();
     fails += test_url_span_placements();
     fails += test_attached_url_decisions();

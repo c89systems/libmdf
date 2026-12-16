@@ -8745,22 +8745,42 @@ static char ansi_word_previous(const mdf_word_storage *word)
     return word->truncated ? word->discarded_tail : (char)word->tail[3];
 }
 
-static int ansi_inline_prev_emphasis_char_is_alnum(mdf_impl *impl)
+/* The last visible byte may be ahead of the sink or beyond the word cut. */
+static char ansi_inline_previous(mdf_impl *impl)
 {
-    if ((impl->inline_emph_streaming < 2 || impl->inline_emph_nested_count > 0) &&
-        (impl->emph_word.len || impl->emph_word.truncated))
-        return ascii_is_alnum_char(ansi_word_previous(&impl->emph_word));
-    if (impl->word.len || impl->word.truncated)
-        return ascii_is_alnum_char(ansi_word_previous(&impl->word));
-    return !impl->ansi_pending_space && !impl->inline_emph_skip_spaces &&
-           ascii_is_alnum_char(impl->ansi_prev_char);
+    if (impl->inline_mode == 5) {
+        if ((impl->inline_emph_streaming < 2 || impl->inline_emph_nested_count > 0) &&
+            (impl->emph_word.len || impl->emph_word.truncated))
+            return ansi_word_previous(&impl->emph_word);
+        if (impl->word.len || impl->word.truncated) return ansi_word_previous(&impl->word);
+        if (impl->inline_emph_skip_spaces) return 0;
+    } else if (impl->inline_emph_pending) {
+        if (impl->inline_emph_after_word || (!impl->word.len && !impl->word.truncated))
+            return ansi_word_previous(&impl->emph_word);
+        return ansi_word_previous(&impl->word);
+    }
+    return impl->ansi_pending_space && !impl->word.len ? 0 : impl->ansi_prev_char;
+}
+
+static int ansi_literal_underscore(mdf_impl *impl)
+{
+    char prev;
+
+    prev = ansi_inline_previous(impl);
+    if (ascii_is_alnum_char(prev)) return impl->inline_mode != 5;
+    if (impl->ansi_literal_underscore_run && prev == '_') return 1;
+    /* A URL query key may start with an underscore. */
+    if (prev != '&' && prev != '?') return 0;
+    if (ansi_source_is_url_like(impl, mdf_text_word(&impl->word))) return 1;
+    return (impl->inline_mode == 5 || impl->inline_emph_pending) &&
+           ansi_attached_word_is_terminal_url(impl, mdf_text_word(&impl->word), mdf_text_word(&impl->emph_word));
 }
 
 static int ansi_inline_underscore_is_intraword(mdf_impl *impl, const char *src, size_t i, size_t len)
 {
     size_t run;
 
-    if (!ansi_inline_prev_emphasis_char_is_alnum(impl)) {
+    if (!ascii_is_alnum_char(ansi_inline_previous(impl))) {
         return 0;
     }
     run = 0;
@@ -10064,18 +10084,14 @@ reprocess_inline_char:
                 break;
             }
             if (impl->inline_emph_pending) {
-                if (!impl->inline_emph_after_word && c == '_' &&
-                    (ascii_is_alnum_char(impl->word.len || impl->word.truncated ?
-                        ansi_word_previous(&impl->word) : ansi_word_previous(&impl->emph_word)) ||
-                     impl->ansi_literal_underscore_run)) {
+                if (!impl->inline_emph_after_word && c == '_' && ansi_literal_underscore(impl)) {
                     if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
                     impl->ansi_literal_underscore_run = 1;
                     continue;
                 }
                 if (impl->inline_emph_after_word && c != ' ' && c != '\t' && c != '\n' &&
                     c != '\r' && c != '[' && c != '`' && c != '*' && c != '<' &&
-                    (c != '_' || ascii_is_alnum_char(ansi_word_previous(&impl->emph_word)) ||
-                     impl->ansi_literal_underscore_run) &&
+                    (c != '_' || ansi_literal_underscore(impl)) &&
                     ansi_begin_attached_url_suffix(impl)) {
                     if (c != '\\' && c != '&' && c != '(') {
                         if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
@@ -10104,10 +10120,7 @@ reprocess_inline_char:
                 ansi_begin_inline_link_text(impl, 0);
             } else if (c == '`') {
                 ansi_begin_inline_code_open(impl);
-            } else if (c == '_' &&
-                       (!impl->ansi_pending_space || impl->word.len > 0) &&
-                       (ascii_is_alnum_char(impl->ansi_prev_char) ||
-                        (impl->ansi_literal_underscore_run && impl->ansi_prev_char == '_'))) {
+            } else if (c == '_' && ansi_literal_underscore(impl)) {
                 /* An intraword underscore run cannot open emphasis. Keep it
                  * in the pending word, including across input fragments. */
                 if (ansi_write_visible_char(impl, sink, c) != 0) {
@@ -10216,6 +10229,13 @@ reprocess_inline_char:
                 break;
             }
 ansi_case5_reprocess:
+            if (c == '_' && c != impl->inline_emph_delim && !impl->inline_emph_nested_delim &&
+                impl->inline_emph_streaming < 2 && (impl->inline_emph_streaming || impl->inline_emph_count == 1) &&
+                ansi_literal_underscore(impl)) {
+                if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
+                impl->ansi_literal_underscore_run = 1;
+                break;
+            }
             /* A URL wildcard such as *_* has no styled payload. Keep
              * inner markers in delimiter state, never ahead of the URL. */
             if (impl->inline_emph_after_word && impl->inline_emph_streaming < 2 &&
@@ -10595,7 +10615,7 @@ ansi_case5_reprocess:
             }
             break;
         case 6:
-            if (c == '\\' || ((impl->inline_emph_url_suffix_start ||
+            if (c == '\\' || ((impl->inline_emph_pending ||
                 ansi_source_is_url_like(impl, mdf_text_word(&impl->word))) &&
                 !ansi_entity_continues(impl, c))) {
                 if (ansi_append_literal_entity(impl, sink) != 0) return -1;
