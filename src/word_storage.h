@@ -21,6 +21,11 @@ typedef struct mdf_word_storage {
     mdf_status status;
     unsigned char head[4];
     unsigned char tail[4];
+    /* Lexical state beyond the cut must not change retained layout metadata. */
+    char discarded_tail;
+    unsigned char discarded_dot;
+    unsigned char discarded_slash;
+    unsigned char discarded_scheme;
     size_t question;
     size_t numeric_colon;
     int non_ascii;

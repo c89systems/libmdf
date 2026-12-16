@@ -1652,6 +1652,107 @@ static int test_syntax_retention(void)
     return fails;
 }
 
+static int test_truncated_word_decisions(void)
+{
+    static const struct {
+        const char *pending;
+        const char *lookahead;
+        const char *tail;
+        size_t limit;
+        const char *writes[6];
+    } cases[] = {
+        {"www.a*b*c_aa_", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
+        {"www.a*b*c_aa___", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
+        {"www.a*bc_x*_1", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
+        {"abcdef,", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
+        {"abcdef;", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
+        {"abcdef:", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
+        {"abcdef?", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
+        {"abcdef!?", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
+        {"https://x?query", " ", "ok next", 4, {"http", " ", "ok", " ", "next", "\n"}},
+        {"example.com/path?hi", " ", "ok next", 4, {"exam", " ", "ok", " ", "next", "\n"}},
+        {"abcdef\\,hi", " ", "ok next", 4, {"abcd", " ", "ok", " ", "next", "\n"}}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    size_t count;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 80;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += expect(mdf_set_word_buffer(inst, cases[i].limit, 1) == MDF_OK, "disable spooling");
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].pending);
+        fails += expect(!cap.write_count && !cap.trace_count, "overflow alone cannot emit a word");
+        fails += feed_checked_byte(inst, &sink, &cap, cases[i].lookahead);
+        fails += expect_write_sequence(&cap, cases[i].writes, 1, cases[i].pending);
+        fails += expect_trace_matches_writes(&cap, "first byte resolving overflow emits the prefix");
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].tail);
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish truncated word");
+        count = cases[i].writes[5] ? 6 : 5;
+        fails += expect_write_sequence(&cap, cases[i].writes, count, cases[i].pending);
+        fails += expect_trace_matches_writes(&cap, "later words have independent budgets");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
+static int test_one_column_continuations(void)
+{
+    static const char *const writes[] = {
+        "  ", "#", " ", "\n",
+        "  ", "  ", "中", "\n", "  ", "  ", "文", "\n",
+        "  ", "  ", "中", "\n", "  ", "  ", "文", "\n",
+        "  ", "  ", "中", "\n", "  ", "  ", "文", "\n",
+        "  ", "  ", "中", "\n", "  ", "  ", "文", "\n"
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    capture cap;
+    mdf *inst;
+    int spooled;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 5;
+    opts.margin_left = 2;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (spooled = 0; spooled <= 1; spooled++) {
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        if (spooled) fails += expect(mdf_set_word_buffer(inst, 5, 0) == MDF_OK, "split across file reads");
+        fails += feed_bytewise(inst, &sink, &cap, "# 中文中文中文中文");
+        fails += expect_write_sequence(&cap, writes, 3, "only the heading marker is decided");
+        fails += feed_checked_byte(inst, &sink, &cap, " ");
+        fails += expect_write_sequence(&cap, writes, 35, "each wide character advances one line");
+        fails += expect_trace_matches_writes(&cap, "wide word emits at the space");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "wide heading finishes");
+        fails += expect_write_sequence(&cap, writes, 36, "only the final newline remains");
+        fails += expect_trace_matches_writes(&cap, "wide continuation traces match whole UTF-8 writes");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
 static int test_punctuation_display_columns(void)
 {
     static const struct {
@@ -2300,6 +2401,8 @@ static int test_attached_word_storage_decisions(void)
     static const char *const wide_entities[] = {"xy", "foo  bar", "\n"};
     static const char *const narrow_entities[] = {"xy", "\n", "foo  bar", "\n"};
     static const char *const file_entities[] = {"xy", "\n", "foo ", " bar", "\n"};
+    static const char *const sentence_dot[] = {"abc/d", "?", "\n", "efgh.", "\n"};
+    static const char *const path_dot[] = {"abc/d?efgh.x", "\n"};
     static const char *const punctuation_entity[] = {"xy", "\n", "foo! bar", "\n"};
     static const char adjacent[] = "https://x*y***z**/end\n";
     static const char *const adjacent_memory[] = {
@@ -2364,6 +2467,8 @@ static int test_attached_word_storage_decisions(void)
         {entities, 4096, 8, 0, narrow_entities, 4},
         {entities, 4, 8, 0, file_entities, 5},
         {"x*y*foo&#160;&#xA0;bar\n", 4096, 8, 0, narrow_entities, 4},
+        {"abc/*d*?efgh.\n", 4096, 8, 0, sentence_dot, 5},
+        {"abc/*d*?efgh.x\n", 4096, 8, 0, path_dot, 2},
         {"x*y*foo!&nbsp;bar\n", 4096, 8, 0, punctuation_entity, 4},
         {adjacent, 4096, 80, 1, adjacent_memory, 3},
         {adjacent, 4, 80, 1, adjacent_file, 5},
@@ -9324,6 +9429,8 @@ int main(int argc, char **argv)
         fails += test_list_stream_decisions();
         fails += test_list_punctuation_decisions();
         fails += test_attached_emphasis_separator();
+        fails += test_truncated_word_decisions();
+        fails += test_one_column_continuations();
         fails += test_punctuation_display_columns();
         fails += test_punctuation_and_attached_wrapping();
         fails += test_punctuation_before_styled_url();
@@ -9372,6 +9479,8 @@ int main(int argc, char **argv)
     fails += test_list_stream_decisions();
     fails += test_list_punctuation_decisions();
     fails += test_attached_emphasis_separator();
+    fails += test_truncated_word_decisions();
+    fails += test_one_column_continuations();
     fails += test_punctuation_display_columns();
     fails += test_punctuation_and_attached_wrapping();
     fails += test_punctuation_before_styled_url();

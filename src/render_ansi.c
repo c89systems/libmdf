@@ -426,10 +426,12 @@ static int ansi_source_has_url_scheme(mdf_impl *impl, mdf_text_view text)
     int has_dot;
     int has_slash;
 
+    /* Both storage modes track URL evidence for the retained word.
+     * Only slices and joins need a fresh scan. */
     if (text.parts[1].len == 0 && text.parts[0].word != NULL &&
-        text.parts[0].word->file != NULL && text.parts[0].offset == 0 &&
-        text.len == text.parts[0].word->len) {
-        mdf_word_storage *word;
+        text.parts[0].offset == 0 && text.len == text.parts[0].word->len) {
+        const mdf_word_storage *word;
+
         word = text.parts[0].word;
         return word->has_scheme || (word->has_dot && word->has_slash);
     }
@@ -546,6 +548,9 @@ static size_t ansi_source_rune_split(mdf_impl *impl, mdf_text_view text, int lim
             break;
         }
         if (cols + (int)utf8_display_width(cp) > limit) {
+            /* An indivisible rune wider than the whole continuation
+             * occupies a line by itself. Keep splitting the remainder. */
+            if (i == 0) return adv;
             break;
         }
         last_rune_start = i;
@@ -9285,6 +9290,13 @@ static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, cha
     return 0;
 }
 
+/* Storage stops growing at the word limit. Lexical decisions still
+ * use the immediately preceding input, including a discarded suffix. */
+static char ansi_word_previous(const mdf_word_storage *word)
+{
+    return word->truncated ? word->discarded_tail : (char)word->tail[3];
+}
+
 static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c, char next)
 {
     /* Punctuation inside a confirmed URL cannot create a word boundary. */
@@ -9301,8 +9313,7 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
     }
     if (ansi_is_closing_punct_char(c) &&
         impl->word.len > 0 &&
-        (((char)mdf_word_byte(impl, &impl->word, impl->word.len - 1)) == '?' ||
-         ((char)mdf_word_byte(impl, &impl->word, impl->word.len - 1)) == '!')) {
+        (ansi_word_previous(&impl->word) == '?' || ansi_word_previous(&impl->word) == '!')) {
         if (ansi_flush_word(impl, sink) != 0) {
             return -1;
         }
@@ -9310,20 +9321,28 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
     if (ansi_write_visible_char(impl, sink, c) != 0) {
         return -1;
     }
-    /* A dotted word can still become a bare URI before its word boundary. */
-    if (impl->word.truncated || c == '.') return 0;
+    if (impl->word.truncated) {
+        if (c == '.') impl->word.discarded_dot = 1;
+        if (c == '/') impl->word.discarded_slash = 1;
+    }
+    if (c == '.') return 0;
     if (c == '?' || c == '!') {
+        int dot;
+        int slash;
+
         /* Either half of the dotted-path heuristic can precede a query.
-         * Only terminal autowrap needs to wait for the other half. */
-        if (impl->word.has_scheme || (impl->word.has_dot && impl->word.has_slash) ||
+         * The last retained byte is internal once a suffix was discarded. */
+        dot = impl->word.has_dot || impl->word.discarded_dot || impl->word.tail[3] == '.';
+        slash = impl->word.has_slash || impl->word.discarded_slash || impl->word.tail[3] == '/';
+        if (impl->word.has_scheme || impl->word.discarded_scheme || (dot && slash) ||
             ansi_source_has_url_prefix(impl, mdf_text_word(&impl->word))) return 0;
         impl->ansi_punct_pending = !impl->url_probe_replay && ansi_terminal_link_wrap(impl) &&
-                                   (impl->word.has_dot || impl->word.has_slash) ?
-                                   ANSI_PUNCT_URL_CANDIDATE : ANSI_PUNCT_SENTENCE;
+                                   (dot || slash) ? ANSI_PUNCT_URL_CANDIDATE : ANSI_PUNCT_SENTENCE;
         return 0;
     }
     if (ansi_is_punct_boundary_char(c, next)) {
-        if (c == ':' && ansi_source_ends_with_uri_scheme(impl, mdf_text_word(&impl->word))) {
+        if (c == ':' && (impl->word.truncated ||
+                         ansi_source_ends_with_uri_scheme(impl, mdf_text_word(&impl->word)))) {
             if (next == '/' || next == '\0' ||
                 (ansi_terminal_link_wrap(impl) && (next == '*' || next == '_'))) {
                 /* A feed or style boundary can split the visible ://. */
@@ -9424,7 +9443,6 @@ static int ansi_probe_append(mdf_impl *impl, char c, int encoded)
 
     probe = &impl->url_probe;
     impl->url_probe_open = ansi_probe_next_span(impl);
-    impl->url_probe_previous = c;
     if (mdf_word_append_after(impl, probe, impl->word.len + impl->emph_word.len, &c, 1) != 0) return -1;
     if (probe->truncated) {
         /* Markers belong to the following byte, which was discarded. */
@@ -9554,7 +9572,6 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
     impl->url_probe_plain = 0;
     impl->url_probe_markers = 0;
     impl->url_probe_open = 0;
-    impl->url_probe_previous = 0;
     mdf_word_clear(&impl->url_probe_tags);
     mdf_word_clear(probe);
     return rc;
@@ -9642,7 +9659,7 @@ static int ansi_probe_url_continuation(mdf_impl *impl, mdf_sink *sink, char c)
         int previous;
 
         markers = impl->url_probe_markers;
-        previous = (probe->len || probe->truncated) ? impl->url_probe_previous : impl->emph_word.tail[3];
+        previous = ansi_word_previous(probe->len || probe->truncated ? probe : &impl->emph_word);
         /* Intraword underscores are visible unless closing an open span. */
         if (markers == 0 && (c == '*' || (impl->url_probe_open & ANSI_PROBE_UNDERSCORE) ||
                              (!ascii_is_alnum_char(previous) && previous != '_'))) {
@@ -9659,8 +9676,7 @@ static int ansi_probe_url_continuation(mdf_impl *impl, mdf_sink *sink, char c)
     if (probe->truncated) return 1;
     /* A sentence-final period is not evidence for a dotted path. */
     dot = impl->word.has_dot || impl->word.tail[3] == '.' || impl->emph_word.has_dot ||
-          impl->emph_word.tail[3] == '.' || probe->has_dot ||
-          (c == '.' && impl->ansi_punct_pending != ANSI_PUNCT_URL_CANDIDATE);
+          impl->emph_word.tail[3] == '.' || probe->has_dot;
     slash = impl->word.has_slash || impl->word.tail[3] == '/' || impl->emph_word.has_slash ||
             impl->emph_word.tail[3] == '/' || probe->has_slash || c == '/';
     if ((dot && slash) || ansi_probe_has_scheme(impl) || ansi_probe_has_url_prefix(impl)) {
@@ -9850,6 +9866,7 @@ reprocess_inline_char:
                         ansi_write_visible_char(impl, sink, c) != 0) {
                         return -1;
                     }
+                    if (impl->word.truncated) impl->word.discarded_scheme = 1;
                     impl->ansi_uri_scheme_pending = 0;
                     continue;
                 }
@@ -9902,8 +9919,7 @@ reprocess_inline_char:
             if (impl->inline_emph_pending) {
                 if (impl->inline_emph_after_word && c != ' ' && c != '\t' && c != '\n' &&
                     c != '\r' && c != '[' && c != '`' && c != '*' && c != '<' &&
-                    (c != '_' || ascii_is_alnum_char(impl->emph_word.len != 0 ?
-                        (char)impl->emph_word.tail[3] : impl->ansi_prev_char) ||
+                    (c != '_' || ascii_is_alnum_char(ansi_word_previous(&impl->emph_word)) ||
                      impl->ansi_literal_underscore_run) &&
                     ansi_begin_attached_url_suffix(impl)) {
                     if (c != '\\' && c != '&' && c != '(') {
