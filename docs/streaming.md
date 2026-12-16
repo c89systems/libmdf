@@ -138,12 +138,12 @@ bounded reads and normal decision emissions, preserving wrapping and styles.
 After the file cap is reached, further bytes of that word are discarded.
 Temporary-file creation or I/O failure returns `MDF_ERROR_IO`.
 
-In ANSI text, a question mark or exclamation mark can separate two words
-or occur inside a URL. While that decision is open, the prefix and possible
-next word each have a word limit. For example, with a four-byte limit and
-spooling disabled, `a.b?next` emits `a.b?` and `next` separately. A later
-slash in `a.b?next/path` confirms a single URL, so only `a.b?` is retained
-for output. Evidence beyond the cutoff still determines URL wrapping.
+ANSI decides whether punctuation belongs to a URL from the address already
+seen. A scheme with `://`, a `//` or `www.` prefix, or a dotted path qualifies.
+A later word cannot turn an earlier decision into a URL. For example, with
+a four-byte limit and spooling disabled, `a.b?one:two` emits `a.b?` on the
+`o`, `one:` on the `t`, and `two` at the final boundary. In contrast,
+`https://example.com?one:two` is one URL and shares one word limit.
 
 Nested emphasis emits decided words at word boundaries, so its storage limits
 apply to each word rather than the complete span. Once nested words have been

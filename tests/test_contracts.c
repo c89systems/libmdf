@@ -1664,6 +1664,7 @@ static int test_truncated_word_decisions(void)
         {"www.a*b*c_aa_", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
         {"www.a*b*c_aa___", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
         {"www.a*bc_x*_1", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
+        {"a.b?", "o", "ne:two ok", 4, {"a.b?", "one:", "two", " ", "ok", "\n"}},
         {"abcdef,", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
         {"abcdef;", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
         {"abcdef:", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
@@ -1832,7 +1833,7 @@ static int test_punctuation_and_attached_wrapping(void)
         {"abc/d?efgh\n", 8, 4, {"abc/d?", "\n", "efgh", "\n"}},
         {"abc/d!efgh\n", 8, 4, {"abc/d!", "\n", "efgh", "\n"}},
         {"abc/d?efgh\n", 80, 3, {"abc/d?", "efgh", "\n"}},
-        {"example.com?next=/a/long/path\n", 15, 2, {"example.com?next=/a/long/path", "\n"}},
+        {"example.com/?next=/a/long/path\n", 15, 2, {"example.com/?next=/a/long/path", "\n"}},
         {"example.*com*/long/path\n", 8, 2, {"example.\033[3m\033[34mcom\033[0m/long/path", "\n"}},
         {"example.*com*/\n", 8, 2, {"example.\033[3m\033[34mcom\033[0m/", "\n"}},
         {"exa*mple*.com/abcdefghijklmnop\n", 8, 2,
@@ -1841,7 +1842,7 @@ static int test_punctuation_and_attached_wrapping(void)
         {"exa*mple*.com\n", 8, 5, {"exa\033[3m\033[34mmple", "\033[0m", "\n", ".com", "\n"}},
         {"https://x*y*/z**a**/b\n", 14, 3,
          {"https://x\033[3m\033[34my\033[0m/z", "\033[1m\033[1;37ma\033[0m/b", "\n"}},
-        {"example.com!next=/a/long/path\n", 15, 2, {"example.com!next=/a/long/path", "\n"}},
+        {"example.com/!next=/a/long/path\n", 15, 2, {"example.com/!next=/a/long/path", "\n"}},
         {"# https://*abc*\n", 8, 6, {"\033[1;32m#", " ", "\033[0m",
                                     "\033[1;32mhttps://\033[1;32m\033[3m\033[34mabc", "\033[0m", "\n"}},
         {"example.COM/some/long/path\n", 10, 2, {"example.COM/some/long/path", "\n"}},
@@ -1920,7 +1921,7 @@ static int test_interrupted_inline_decisions(void)
 {
     static const char *const prefixes[] = {
         "hello!\342", "hello!\342\200", "hello?\302", "https:", "https:/", "https:*", "https:**/**",
-        "localhost/path?file=test", "p/th?no", "localhost/path?file=test&am",
+        "//localhost/path?file=test", "p/th?", "//localhost/path?file=test&am",
         "a*b*cdefgh*ij*&am", "a*b*cdefgh**", "https://x*y*/z("
     };
     static const char *const writes[] = {"next", "\n"};
@@ -2104,34 +2105,43 @@ static int test_url_transition_decisions(void)
 static int test_query_word_budget(void)
 {
     static const struct {
-        const char *input;
+        const char *prefix;
+        const char *tail;
         size_t limit;
-        int width;
-        size_t count;
-        const char *writes[4];
+        const char *writes[6];
     } cases[] = {
-        {"a.b?next", 4, 80, 2, {"a.b?", "next"}},
-        {"a.b?nextabcd", 4, 80, 2, {"a.b?", "next"}},
-        {"a/b!next", 4, 80, 2, {"a/b!", "next"}},
-        {"a.b?hi&amp;z", 4, 80, 2, {"a.b?", "hi&z"}},
-        {"a.b?end&amp", 4, 80, 2, {"a.b?", "end&"}},
-        {"abc/d?efg.txt", 8, 5, 1, {"abc/d?ef"}},
-        {"abc/d?efghijklmnop.txt", 8, 5, 1, {"abc/d?ef"}},
-        {"abc/d?efghijklmnop.", 8, 80, 2, {"abc/d?", "efghijkl"}},
-        {"abc.d?efghijklmnop/xyz", 8, 5, 1, {"abc.d?ef"}},
-        {"abc/d?efghijkl.&amp;", 8, 5, 1, {"abc/d?ef"}},
-        {"abc/*d*?efghijklmnop.txt", 8, 5, 1, {"abc/d?ef"}}
+        {"example.com?", "next=/a/long/path", 24, {"example.com?", "next=/a/long/path"}},
+        {"example.com!", "next=/a/long/path", 24, {"example.com!", "next=/a/long/path"}},
+        {"localhost/path?", "file=foo:bar.txt", 24, {"localhost/path?", "file=foo:", "bar.txt"}},
+        {"localhost/path!", "file=test.txt", 24, {"localhost/path!", "file=test.txt"}},
+        {"a.b?", "one:two", 4, {"a.b?", "one:", "two"}},
+        {"a.b?", "one:two/path", 4, {"a.b?", "one:", "two/"}},
+        {"a.b?", "one:two:abc:def/path", 4, {"a.b?", "one:", "two:", "abc:", "def/"}},
+        {"a.b?", "oneeee:two", 4, {"a.b?", "onee", "two"}},
+        {"a.b?", "next", 4, {"a.b?", "next"}},
+        {"a.b?", "nextabcd", 4, {"a.b?", "next"}},
+        {"a/b!", "next", 4, {"a/b!", "next"}},
+        {"a.b?", "hi&amp;z", 4, {"a.b?", "hi&z"}},
+        {"a.b?", "end&amp", 4, {"a.b?", "end&"}},
+        {"abc/d?", "efg.txt", 8, {"abc/d?", "efg.txt"}},
+        {"abc/d?", "efghijklmnop.txt", 8, {"abc/d?", "efghijkl"}},
+        {"abc/d?", "efghijklmnop.", 8, {"abc/d?", "efghijkl"}},
+        {"abc.d?", "efghijklmnop/xyz", 8, {"abc.d?", "efghijkl"}},
+        {"abc/d?", "efghijkl.&amp;", 8, {"abc/d?", "efghijkl"}},
+        {"abc.d!", "efg,hi;jk", 8, {"abc.d!", "efg,", "hi;", "jk"}}
     };
     mdf_options opts;
     mdf_sink sink;
     capture cap;
     mdf *inst;
     size_t i;
+    size_t count;
     int bytewise;
     int fails;
 
     fails = 0;
     mdf_options_init(&opts);
+    opts.width = 80;
     opts.ansi_mode = MDF_ANSI_OFF;
     opts.osc8 = 0;
     opts.write_trace.userdata = &cap;
@@ -2139,23 +2149,54 @@ static int test_query_word_budget(void)
     sink.userdata = &cap;
     sink.write = capture_write;
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        opts.width = cases[i].width;
         for (bytewise = 0; bytewise <= 1; bytewise++) {
             memset(&cap, 0, sizeof(cap));
             if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
             fails += expect(mdf_set_word_buffer(inst, cases[i].limit, 1) == MDF_OK, "bound query decision");
-            if (bytewise) fails += feed_bytewise(inst, &sink, &cap, cases[i].input);
-            else fails += expect(mdf_feed(inst, cases[i].input, strlen(cases[i].input), &sink) == MDF_OK,
-                                 cases[i].input);
-            fails += expect(!cap.write_count && !cap.trace_count, cases[i].input);
+            fails += feed_bytewise(inst, &sink, &cap, cases[i].prefix);
+            fails += expect(!cap.write_count && !cap.trace_count, "sentence mark may still attach a quote");
+            if (bytewise) {
+                fails += feed_checked_byte(inst, &sink, &cap, cases[i].tail);
+                fails += expect_write_sequence(&cap, cases[i].writes, 1, cases[i].prefix);
+                fails += expect_trace_matches_writes(&cap, "first ordinary byte resolves the sentence");
+                fails += feed_bytewise(inst, &sink, &cap, cases[i].tail + 1);
+            } else {
+                fails += expect(mdf_feed(inst, cases[i].tail, strlen(cases[i].tail), &sink) == MDF_OK,
+                                cases[i].tail);
+            }
+            for (count = 0; cases[i].writes[count]; count++) {}
+            fails += expect_write_sequence(&cap, cases[i].writes, count - 1, cases[i].tail);
             fails += feed_checked_byte(inst, &sink, &cap, " ");
-            fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count, cases[i].input);
-            fails += expect_trace_matches_writes(&cap, "query resolves at its first boundary");
+            fails += expect_write_sequence(&cap, cases[i].writes, count, cases[i].tail);
+            fails += expect_trace_matches_writes(&cap, "each punctuation decision has a separate write");
             fails += feed_bytewise(inst, &sink, &cap, "more");
             fails += expect(mdf_finish_document(inst, &sink) == MDF_OK && cap.out_len >= 6 &&
-                            memcmp(cap.out + cap.out_len - 6, opts.width == 5 ? "\nmore\n" : " more\n", 6) == 0,
+                            memcmp(cap.out + cap.out_len - 6, " more\n", 6) == 0,
                             "query budget ends before the next word");
-            fails += expect_trace_matches_writes(&cap, cases[i].input);
+            fails += expect_trace_matches_writes(&cap, cases[i].tail);
+            inst->destroy(inst);
+            capture_free(&cap);
+        }
+    }
+    {
+        static const char *const writes[] = {"ab", "cd", "one:", "two", "\n"};
+        const char *p;
+
+        for (p = "?!:,;"; *p; p++) {
+            memset(&cap, 0, sizeof(cap));
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+            fails += expect(mdf_set_word_buffer(inst, 4, 1) == MDF_OK, "truncate an attached word");
+            fails += feed_bytewise(inst, &sink, &cap, "a*b*cdef");
+            fails += expect(!cap.write_count && !cap.trace_count, "overflow cannot force a decision");
+            fails += feed_checked_byte(inst, &sink, &cap, p);
+            fails += expect_write_sequence(&cap, writes, 2, "discarded punctuation ends the attached word");
+            fails += feed_bytewise(inst, &sink, &cap, "one:t");
+            fails += expect_write_sequence(&cap, writes, 3, "the next colon resolves at the following byte");
+            fails += feed_bytewise(inst, &sink, &cap, "wo ");
+            fails += expect_write_sequence(&cap, writes, 4, "space emits the last word");
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish attached punctuation");
+            fails += expect_write_sequence(&cap, writes, 5, "distinct word budgets after emphasis");
+            fails += expect_trace_matches_writes(&cap, "attached truncation preserves the trace");
             inst->destroy(inst);
             capture_free(&cap);
         }
@@ -2166,11 +2207,12 @@ static int test_query_word_budget(void)
 static int test_url_query_decisions(void)
 {
     static const char *const urls[] = {
-        "localhost/path?file=test.txt", "localhost/path!file=test.txt",
-        "example.com?next=/a/long/path", "example.com!next=/a/long/path",
-        "localhost/path?file=foo:bar.txt", "localhost/path?file=foo,bar.txt",
-        "localhost/path?file=foo;bar.txt", "localhost/path?a=b&file=test.txt",
-        "localhost/path?a=b&amp;file=test.txt"
+        "https://localhost/path?file=foo:bar.txt", "www.example.com?a=b,c;d",
+        "//localhost/path?file=test.txt", "//localhost/path!file=test.txt",
+        "example.com/?next=/a/long/path", "example.com/!next=/a/long/path",
+        "//localhost/path?file=foo:bar.txt", "//localhost/path?file=foo,bar.txt",
+        "//localhost/path?file=foo;bar.txt", "//localhost/path?a=b&file=test.txt",
+        "//localhost/path?a=b&amp;file=test.txt"
     };
     mdf_options opts;
     mdf_sink sink;
@@ -2192,7 +2234,7 @@ static int test_url_query_decisions(void)
     for (i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
         const char *writes[2];
 
-        writes[0] = strstr(urls[i], "&amp;") ? "localhost/path?a=b&file=test.txt" : urls[i];
+        writes[0] = strstr(urls[i], "&amp;") ? "//localhost/path?a=b&file=test.txt" : urls[i];
         writes[1] = "\n";
         memset(&cap, 0, sizeof(cap));
         if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
@@ -2216,8 +2258,8 @@ static int test_url_span_placements(void)
 {
     static const char *const urls[] = {
         "https://localhost/path", "https://x/z(abc)/xyz", "example.com/abc/xyz",
-        "www.example.com", "//localhost", "localhost/path?file=test.txt", "localhost/path!file=test.txt",
-        "localhost/a?b&c=d.xyz"
+        "www.example.com", "//localhost", "//localhost/path?file=test.txt", "//localhost/path!file=test.txt",
+        "//localhost/a?b&c=d.xyz"
     };
     mdf_options opts;
     capture whole;
@@ -2464,7 +2506,7 @@ static int test_attached_word_storage_decisions(void)
     static const char *const narrow_entities[] = {"xy", "\n", "foo  bar", "\n"};
     static const char *const file_entities[] = {"xy", "\n", "foo ", " bar", "\n"};
     static const char *const sentence_dot[] = {"abc/d", "?", "\n", "efgh.", "\n"};
-    static const char *const path_dot[] = {"abc/d?efgh.x", "\n"};
+    static const char *const path_dot[] = {"abc/d", "?", "\n", "efgh.x", "\n"};
     static const char *const punctuation_entity[] = {"xy", "\n", "foo! bar", "\n"};
     static const char adjacent[] = "https://x*y***z**/end\n";
     static const char *const adjacent_memory[] = {
@@ -2530,7 +2572,7 @@ static int test_attached_word_storage_decisions(void)
         {entities, 4, 8, 0, file_entities, 5},
         {"x*y*foo&#160;&#xA0;bar\n", 4096, 8, 0, narrow_entities, 4},
         {"abc/*d*?efgh.\n", 4096, 8, 0, sentence_dot, 5},
-        {"abc/*d*?efgh.x\n", 4096, 8, 0, path_dot, 2},
+        {"abc/*d*?efgh.x\n", 4096, 8, 0, path_dot, 5},
         {"x*y*foo!&nbsp;bar\n", 4096, 8, 0, punctuation_entity, 4},
         {adjacent, 4096, 80, 1, adjacent_memory, 3},
         {adjacent, 4, 80, 1, adjacent_file, 5},
@@ -4981,7 +5023,7 @@ static int test_probe_entity_limits(void)
         {"a*b*c*d&nbsp;*foo", "abcd&nbsp;foo", 0},
         {"a*b*:_d&amp;_foo", "ab:d&amp;foo", 0},
         {"a/b?c*d&amp;*foo", "a/b?cd&amp;foo", 4},
-        {"a/b?c*d&amp;*foo.io", "a/b?cd&amp;foo.io", 0},
+        {"a/b?c*d&amp;*foo.io", "a/b?cd&amp;foo.io", 4},
         {"a*b*c*d&amp;*foo&amp;bar", "abcd&amp;foo&bar", 0}
     };
     mdf_options opts;
@@ -5017,7 +5059,9 @@ static int test_probe_entity_limits(void)
                 if (bytewise) fails += feed_bytewise(inst, &sink, &cap, cases[i].markdown);
                 else fails += expect(mdf_feed(inst, cases[i].markdown, strlen(cases[i].markdown), &sink) == MDF_OK,
                                      cases[i].markdown);
-                fails += expect(cap.write_count == 0 && cap.trace_count == 0, "probe remains undecided");
+                fails += expect(cap.write_count == (cases[i].preceding_word ? 1u : 0u) &&
+                                cap.trace_count == cap.write_count && cap.out_len == cases[i].preceding_word,
+                                "only the resolved prefix has emitted");
                 fails += feed_checked_byte(inst, &sink, &cap, " ");
                 fails += expect(cap.out_len == keep && memcmp(cap.out, cases[i].visible, keep) == 0,
                                 cases[i].markdown);
@@ -5046,6 +5090,10 @@ static int test_manual_inline_boundaries(int styled)
         {"example.com?", "next=xyz", "\n"},
         {"abc/d?", "efgh", "\n"}
     };
+    static const char *const literal_writes[][3] = {
+        {"example.com?", "next=xyz!", "\n"},
+        {"abc/d?", "efgh!", "\n"}
+    };
     static const mdf_token_type boundaries[] = {
         MDF_TOKEN_DOCUMENT_END, MDF_TOKEN_NEWLINE, MDF_TOKEN_PARAGRAPH_END
     };
@@ -5061,6 +5109,7 @@ static int test_manual_inline_boundaries(int styled)
     size_t off;
     size_t count;
     int streamed;
+    int literal;
     int bytewise;
     int fails;
 
@@ -5093,12 +5142,17 @@ static int test_manual_inline_boundaries(int styled)
                     fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, pending[i]);
                 }
                 count = cap.write_count;
-                fails += expect((streamed ? count > 0 : count == 0) && cap.trace_count == count, pending[i]);
+                fails += expect((streamed ? count > 0 : count == (i < 5 ? 1u : 0u)) &&
+                                cap.trace_count == count, pending[i]);
+                if (i < 2) fails += expect_write_sequence(&cap, query_writes[i], 1, pending[i]);
+                literal = 0;
                 if (end < implicit_end && boundaries[end] == MDF_TOKEN_NEWLINE) {
+                    literal = i < 2;
                     fails += expect(mdf_write_literal(inst, NULL, 0, &sink) == MDF_OK &&
-                                    mdf_write_literal(inst, "!", 1, &sink) == MDF_ERROR_INVALID &&
+                                    mdf_write_literal(inst, "!", 1, &sink) ==
+                                        (literal ? MDF_OK : MDF_ERROR_INVALID) &&
                                     cap.write_count == count && cap.trace_count == count,
-                                    "literal input cannot overtake pending Markdown");
+                                    "only closed Markdown accepts a literal continuation");
                 }
                 if (end < implicit_end) {
                     memset(&token, 0, sizeof(token));
@@ -5106,12 +5160,14 @@ static int test_manual_inline_boundaries(int styled)
                     fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, pending[i]);
                     if (i < 2) {
                         count = token.type == MDF_TOKEN_PARAGRAPH_END ? 2 : 3;
-                        fails += expect_write_sequence(&cap, query_writes[i], count, pending[i]);
+                        fails += expect_write_sequence(&cap, literal ? literal_writes[i] : query_writes[i],
+                                                       count, pending[i]);
                         fails += expect_trace_matches_writes(&cap, "emit immediately at the deciding token");
                     }
                 }
                 fails += expect(mdf_finish(inst, &sink) == MDF_OK, "manual inline finish succeeds");
-                fails += expect_capture_writes_equal(&cap, &baseline, pending[i]);
+                if (literal) fails += expect_write_sequence(&cap, literal_writes[i], 3, pending[i]);
+                else fails += expect_capture_writes_equal(&cap, &baseline, pending[i]);
                 count = cap.write_count;
                 fails += expect(mdf_finish(inst, &sink) == MDF_OK && cap.write_count == count,
                                 "repeated finish cannot emit the same bytes twice");

@@ -1012,10 +1012,10 @@ static int decoded_probe_storage(void)
         const char *tail;
         const char *expected;
     } cases[] = {
-        {0, 0, "a/b?", MDF_WORD_FILE_MAX, "q.xyz", "zzzz after\n"},
-        {12, 1, "a/b?", 4, "q.xyZ", "  a/b?zzzzq.xy after\n"},
-        {4, 0, "a/b!", 8, "q.xyz", "  a/b!zzzzzzzzq.xyz after\n"},
-        {4, 0, "a/b?", 8, "q", "  a/b?zzzzzzzzq after\n"},
+        {0, 0, "//b?", MDF_WORD_FILE_MAX, "q.xyz", "zzzz after\n"},
+        {12, 1, "//b?", 4, "q.xyZ", "  //b?zzzzq.xy after\n"},
+        {4, 0, "//b!", 8, "q.xyz", "  //b!zzzzzzzzq.xyz after\n"},
+        {4, 0, "//b?", 8, "q", "  //b?zzzzzzzzq after\n"},
         {12, 1, "a*b*d*c*", 6, "XY!", "  abdczzzzzzXY after\n"},
         {12, 1, "a*b*d**c**", 6, "XY", "  abdczzzzzzXY after\n"},
         {12, 1, "a*b*d***c***", 6, "XY", "  abdczzzzzzXY after\n"},
@@ -1063,6 +1063,9 @@ static int decoded_probe_storage(void)
             fails += check(st == MDF_OK && c->writes == 2 && c->traces == 2 &&
                            c->cuts[0] == 2 && c->cuts[1] == 3 && strcmp(c->output, "  abd") == 0,
                            "confirmed URL emits the margin and first span before the boundary");
+        } else if (strcmp(cases[i].tail, "XY!") == 0) {
+            fails += check(st == MDF_OK && c->writes == c->traces && c->writes > 0,
+                           "ordinary punctuation resolves the attached prefix");
         } else {
             fails += check(st == MDF_OK && c->writes == 0 && c->traces == 0,
                            "undecided encoded suffix remains pending");
@@ -1070,9 +1073,9 @@ static int decoded_probe_storage(void)
         if (st == MDF_OK) st = r->feed(r, " after", 6);
         if (st == MDF_OK) st = r->finish_document(r);
         if (cases[i].padding == MDF_WORD_FILE_MAX) {
-            fails += check(c->len == MDF_WORD_FILE_MAX + 9 && memcmp(c->output, "  a/b?", 6) == 0 &&
+            fails += check(c->len == MDF_WORD_FILE_MAX + 9 && memcmp(c->output, "  //b?", 6) == 0 &&
                            memchr(c->output, '\n', MDF_WORD_FILE_MAX + 2) == NULL,
-                           "URL evidence after the spool cap preserves one contiguous bounded word");
+                           "a recognized URL keeps one contiguous bounded word past the spool cap");
         }
         n = strlen(cases[i].expected);
         fails += check(st == MDF_OK && !c->bad && c->writes == c->traces && c->len >= n &&

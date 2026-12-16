@@ -759,8 +759,8 @@ mdf_status mdf_set_width(mdf *renderer, int width);
  * the memory limit then uses an automatically deleted temporary file, capped
  * at 1048576 bytes. Excess bytes are discarded until the normal decision
  * boundary. With spooling disabled, only the memory-limit prefix is retained.
- * A potential next word after ANSI query punctuation has its own limit
- * until a confirmed URL combines the two under one output prefix limit.
+ * ANSI URL recognition never looks into the following word to decide
+ * punctuation. Recognized URLs share one word limit across styles.
  * Replays use bounded reads through the normal emitter; filling storage never
  * forces a rendering decision or changes wrapping. Nested emphasis uses the
  * same per-word limits and emits decided words without retaining the span.
