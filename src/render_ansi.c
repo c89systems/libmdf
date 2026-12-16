@@ -102,6 +102,7 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
 static const char *ansi_inline_emphasis_prefix(mdf_impl *impl, int continuation, char *buf, size_t buf_cap);
 static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, size_t reserve_cols);
 static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed);
+static int ansi_at_url_host(mdf_impl *impl);
 static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len);
 static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink *sink);
 static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink);
@@ -9294,7 +9295,9 @@ static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim)
 static int ansi_continue_url_emphasis(mdf_impl *impl, mdf_sink *sink, char delim)
 {
     size_t emitted;
+    int at_host;
 
+    at_host = ansi_at_url_host(impl);
     emitted = impl->inline_emph_url_emitted + impl->word.len;
     if (impl->inline_emph_pending) {
         emitted += impl->emph_word.len;
@@ -9305,6 +9308,7 @@ static int ansi_continue_url_emphasis(mdf_impl *impl, mdf_sink *sink, char delim
     ansi_begin_inline_emphasis(impl, delim);
     impl->inline_emph_after_word = 1;
     impl->inline_emph_url_emitted = emitted;
+    impl->inline_emph_url_host = (unsigned char)at_host;
     return 0;
 }
 
@@ -9833,6 +9837,8 @@ static int ansi_at_url_host(mdf_impl *impl)
     int leading_style;
 
     if (!ansi_terminal_link_wrap(impl)) return 0;
+    if (impl->inline_emph_url_emitted && !impl->emph_word.len && !impl->emph_word.truncated)
+        return impl->inline_emph_url_host;
     leading_style = impl->inline_emph_pending && !impl->inline_emph_after_word;
     first = leading_style ? &impl->emph_word : &impl->word;
     last = leading_style ? &impl->word : &impl->emph_word;
@@ -10076,9 +10082,10 @@ reprocess_inline_char:
                         impl->ansi_literal_underscore_run = c == '_';
                         continue;
                     }
-                } else if (impl->inline_emph_after_word && (c == '*' || c == '_') &&
-                           ansi_attached_word_is_terminal_url(impl, mdf_text_word(&impl->word),
-                                                              mdf_text_word(&impl->emph_word))) {
+                } else if ((c == '*' || c == '_') &&
+                           ansi_attached_word_is_terminal_url(impl,
+                               mdf_text_word(impl->inline_emph_after_word ? &impl->word : &impl->emph_word),
+                               mdf_text_word(impl->inline_emph_after_word ? &impl->emph_word : &impl->word))) {
                     if (ansi_continue_url_emphasis(impl, sink, c) != 0) return -1;
                     continue;
                 } else if (impl->inline_emph_after_word || c == ' ' || c == '\n' ||

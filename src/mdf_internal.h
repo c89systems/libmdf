@@ -293,6 +293,7 @@ typedef struct mdf_impl {
     unsigned char url_probe_markers;
     unsigned char url_probe_open;
     unsigned char url_probe_evidence;
+    unsigned char inline_emph_url_host; /* Previous style ended at the host separator. */
     size_t inline_emph_url_suffix_start; /* One-based offset. Zero means no pending suffix. */
     size_t inline_emph_url_emitted; /* Visible bytes already charged to this URL. */
     int inline_emph_after_word;

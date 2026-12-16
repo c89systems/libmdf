@@ -4133,14 +4133,9 @@ static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *o
         }
         break;
     }
-    if (quotes > 0) {
-        if (spaces >= 4) {
-            return -1;
-        }
-        if (impl->in_code_block && i < ps->prefix_len && quotes != impl->fence_quote_depth) {
-            return -1;
-        }
-    } else if (spaces >= 4) {
+    if (quotes > 0 && impl->in_code_block && i < ps->prefix_len &&
+        quotes != impl->fence_quote_depth) return -1;
+    if (spaces >= 4) {
         size_t indent;
 
         indent = impl->fence_list_indent;

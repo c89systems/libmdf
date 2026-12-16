@@ -1661,6 +1661,7 @@ static int test_truncated_word_decisions(void)
         size_t limit;
         const char *writes[6];
     } cases[] = {
+        {"**https**://", "*", "*[::1]**:8080/path ok next", 5, {"https", " ", "ok", " ", "next", "\n"}},
         {"www.x/*_bar_*.txt", " ", "ok next", 8, {"www.x/ba", " ", "ok", " ", "next", "\n"}},
         {"www.x/*_*.txt", " ", "ok next", 8, {"www.x/*_", " ", "ok", " ", "next", "\n"}},
         {"www.a*b*c_aa_", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
@@ -2059,6 +2060,9 @@ static int test_url_transition_decisions(void)
         const char *tail;
         const char *writes[3];
     } cases[] = {
+        {"**https**://example.", "*", "*com**/longpath", {"https://example.", "com/longpath", "\n"}},
+        {"**https**://", "*", "*[::1]**:8080/path", {"https://", "[::1]:8080/path", "\n"}},
+        {"http*s*://", "*", "[::1]*/path", {"https://", "[::1]/path", "\n"}},
         {"http*s*://[2001:db8::1]/abcdefghijklmnop", " ", "", {"https://[2001:db8::1]/abcdefghijklmnop", "\n"}},
         {"https://x*y*/a?x=1&foo_bar=abcdefghijklmnop", " ", "", {"https://xy/a?x=1&foo_bar=abcdefghijklmnop", "\n"}},
         {"https://x*y*/?foo=1&this_is_a_long_query_parameter_name=2&amp;b", " ", "",
@@ -3061,6 +3065,10 @@ static int test_table_filter_after_fence(void)
          "     ```\n    **literal**\n"},
         {"- item\n  ```text\n      ```\n**literal**\n     ```\n" TABLE_AFTER_FENCE,
          "      ```\n  **literal**\n"},
+        {"> 100. item\n>      ```text\n>      | Code |\n>      ```\n\n" TABLE_AFTER_FENCE,
+         "| Code |\n"},
+        {"> 100. item\n>      ```text\n>          ```\n>      **literal**\n>         ```\n\n" TABLE_AFTER_FENCE,
+         "**literal**\n"},
         {"100. item\n     ```text\n     | Code |\n     ```\n" TABLE_AFTER_FENCE,
          "| Code |\n"}
     };
