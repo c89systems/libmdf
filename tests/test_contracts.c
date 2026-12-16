@@ -1670,6 +1670,10 @@ static int test_truncated_word_decisions(void)
         {"abcdef:", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
         {"abcdef?", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
         {"abcdef!?", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
+        {"h*t*tps://example.com", " ", "ok next", 4, {"http", " ", "ok", " ", "next", "\n"}},
+        {"www.example.com?foo", " ", "ok no", 3, {"www", " ", "ok", " ", "no", "\n"}},
+        {"w*w*w.example.com?foo", " ", "ok no", 3, {"www", " ", "ok", " ", "no", "\n"}},
+        {"//test?foo", " ", "a b", 1, {"/", " ", "a", " ", "b", "\n"}},
         {"https://x?query", " ", "ok next", 4, {"http", " ", "ok", " ", "next", "\n"}},
         {"example.com/path?hi", " ", "ok next", 4, {"exam", " ", "ok", " ", "next", "\n"}},
         {"abcdef\\,hi", " ", "ok next", 4, {"abcd", " ", "ok", " ", "next", "\n"}}
@@ -2189,8 +2193,12 @@ static int test_query_word_budget(void)
             fails += feed_bytewise(inst, &sink, &cap, "a*b*cdef");
             fails += expect(!cap.write_count && !cap.trace_count, "overflow cannot force a decision");
             fails += feed_checked_byte(inst, &sink, &cap, p);
-            fails += expect_write_sequence(&cap, writes, 2, "discarded punctuation ends the attached word");
-            fails += feed_bytewise(inst, &sink, &cap, "one:t");
+            fails += expect_write_sequence(&cap, writes, *p == ':' ? 0 : 2,
+                                            "only the colon could still introduce a scheme");
+            fails += feed_checked_byte(inst, &sink, &cap, "o");
+            fails += expect_write_sequence(&cap, writes, 2, "a rejected colon emits on the first non-slash");
+            fails += expect_trace_matches_writes(&cap, "check the first boundary after overflow");
+            fails += feed_bytewise(inst, &sink, &cap, "ne:t");
             fails += expect_write_sequence(&cap, writes, 3, "the next colon resolves at the following byte");
             fails += feed_bytewise(inst, &sink, &cap, "wo ");
             fails += expect_write_sequence(&cap, writes, 4, "space emits the last word");
@@ -2327,6 +2335,39 @@ static int test_url_query_markers(void)
     return fails;
 }
 
+/* Cut through the scheme, prefix and first host label. The cut may
+ * shorten the URL but cannot give its query another word budget. */
+static int test_url_span_limits(mdf_options opts, const char *markdown, const char *url)
+{
+    capture cap;
+    mdf_sink sink;
+    mdf *inst;
+    size_t limit;
+    int fails;
+
+    fails = 0;
+    opts.width = 80;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (limit = 1; limit <= 8; limit++) {
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += expect(mdf_set_word_buffer(inst, limit, 1) == MDF_OK, "cut inside a URL");
+        fails += feed_bytewise(inst, &sink, &cap, markdown);
+        fails += feed_checked_byte(inst, &sink, &cap, " ");
+        fails += expect(cap.out_len == limit && !memcmp(cap.out, url, limit), markdown);
+        fails += feed_bytewise(inst, &sink, &cap, "x ");
+        fails += expect(cap.out_len == limit + 2 && !memcmp(cap.out + limit, " x", 2), markdown);
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish bounded URL");
+        fails += expect_trace_matches_writes(&cap, markdown);
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
 /* Move the style boundary across each part of the scheme, host and path.
  * The visible URL and the actual writes must survive input fragmentation. */
 static int test_url_span_placements(void)
@@ -2334,7 +2375,8 @@ static int test_url_span_placements(void)
     static const char *const urls[] = {
         "https://localhost/path", "https://x/z(abc)/xyz", "example.com/abc/xyz",
         "www.example.com", "//localhost", "//localhost/path?file=test.txt", "//localhost/path!file=test.txt",
-        "//localhost/a?b&c=d.xyz"
+        "//localhost/a?b&c=d.xyz", "https://localhost?foo", "www.example.com?foo",
+        "//test?foo", "example.com/path?foo", "https://example.com?foo"
     };
     mdf_options opts;
     capture whole;
@@ -2373,6 +2415,10 @@ static int test_url_span_placements(void)
                 fails += expect_capture_writes_equal(&split, &whole, markdown);
                 capture_free(&whole);
                 capture_free(&split);
+                if (strstr(urls[i], "?foo")) {
+                    markdown[len + 2] = '\0';
+                    fails += test_url_span_limits(opts, markdown, urls[i]);
+                }
             }
         }
     }

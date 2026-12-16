@@ -460,6 +460,11 @@ static int ansi_source_has_url_scheme(mdf_impl *impl, mdf_text_view text)
 
 static int ansi_source_has_url_prefix(mdf_impl *impl, mdf_text_view text)
 {
+    const mdf_word_storage *word;
+
+    word = text.parts[0].word;
+    if (word && word->truncated && !text.parts[0].offset && text.len == word->len)
+        text = mdf_text_memory((const char *)word->head, word->head_len);
     return (text.len >= 2 && ((char)ansi_source_byte(impl, text, 0)) == '/' && ((char)ansi_source_byte(impl, text, 1)) == '/') ||
            (text.len >= 4 && ansi_source_byte(impl, text, 0) == 'w' && ansi_source_byte(impl, text, 1) == 'w' && ansi_source_byte(impl, text, 2) == 'w' && ansi_source_byte(impl, text, 3) == '.');
 }
@@ -3991,6 +3996,7 @@ static int ansi_finish_scheme_markup(mdf_impl *impl, mdf_sink *sink, int confirm
     impl->ansi_scheme_markup_len = 0;
     impl->ansi_uri_scheme_pending = 0;
     if (!confirmed && ansi_flush_word(impl, sink) != 0) return -1;
+    if (confirmed) impl->word.confirmed_url = 1;
     if (slash && ansi_write_visible_char(impl, sink, '/') != 0) return -1;
     return ansi_process_text(impl, sink, impl->ansi_scheme_markup, len);
 }
@@ -9332,10 +9338,6 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
     if (ansi_write_visible_char(impl, sink, c) != 0) {
         return -1;
     }
-    if (impl->word.truncated) {
-        if (c == '.') impl->word.discarded_dot = 1;
-        if (c == '/') impl->word.discarded_slash = 1;
-    }
     if (!ansi_is_punct_boundary_char(c, '\0')) return 0;
     /* Decide from the address before the punctuation. A slash or dot in
      * the following word must never retroactively join two decisions. */
@@ -9458,11 +9460,12 @@ static void ansi_probe_note_visible(mdf_impl *impl, char c)
     if (!impl->url_probe.len && !impl->url_probe.truncated) {
         span = &impl->emph_word;
         if (impl->word.has_dot || impl->word.discarded_dot || impl->word.tail[3] == '.' ||
-            span->has_dot || span->tail[3] == '.') evidence |= ANSI_PROBE_DOT;
+            span->has_dot || span->discarded_dot || span->tail[3] == '.') evidence |= ANSI_PROBE_DOT;
         if (impl->word.has_slash || impl->word.discarded_slash || impl->word.tail[3] == '/' ||
-            span->has_slash || span->tail[3] == '/') evidence |= ANSI_PROBE_SLASH;
-        if (span->tail[3] == ':') evidence |= ANSI_PROBE_COLON;
-        if (span->tail[3] == '/' && (span->len > 1 ? span->tail[2] : impl->word.tail[3]) == ':')
+            span->has_slash || span->discarded_slash || span->tail[3] == '/') evidence |= ANSI_PROBE_SLASH;
+        if (ansi_word_previous(span) == ':') evidence |= ANSI_PROBE_COLON;
+        if (span->truncated ? span->discarded_colon_slash :
+            (span->tail[3] == '/' && (span->len > 1 ? span->tail[2] : impl->word.tail[3]) == ':'))
             evidence |= ANSI_PROBE_COLON_SLASH;
     } else if (ansi_word_previous(&impl->url_probe) == '.') {
         evidence |= ANSI_PROBE_DOT;
@@ -9488,7 +9491,7 @@ static int ansi_probe_append(mdf_impl *impl, char c, int encoded)
 
     probe = &impl->url_probe;
     impl->url_probe_open = ansi_probe_next_span(impl);
-    ansi_probe_note_visible(impl, c);
+    ansi_probe_note_visible(impl, encoded && c == ':' ? 0 : c);
     prefix = impl->word.len + impl->emph_word.len;
     if (mdf_word_append_after(impl, probe, prefix, &c, 1) != 0) return -1;
     if (probe->truncated) {
@@ -9615,6 +9618,14 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
     impl->url_probe_replay = confirmed ? ANSI_REPLAY_URL : ANSI_REPLAY_PLAIN;
     rc = !confirmed && impl->inline_emph_pending ? ansi_inline_emit_pending_emphasis(impl, sink, 0) : 0;
     if (rc == 0) rc = ansi_replay_probe(impl, sink);
+    /* A discarded colon still decides a scheme. On rejection the first
+     * slash belongs to the next word, just as in ordinary inline text. */
+    if (!rc && !confirmed && probe->truncated && !impl->url_probe_open &&
+        (impl->url_probe_evidence & (ANSI_PROBE_COLON | ANSI_PROBE_COLON_SLASH))) {
+        rc = ansi_flush_word(impl, sink);
+        if (!rc && (impl->url_probe_evidence & ANSI_PROBE_COLON_SLASH))
+            rc = ansi_write_visible_char(impl, sink, '/');
+    }
     impl->url_probe_replay = 0;
     impl->url_probe_plain = 0;
     impl->url_probe_markers = 0;
@@ -9633,16 +9644,18 @@ static int ansi_probe_has_url_prefix(const mdf_impl *impl)
     char prefix[4];
     size_t first;
     size_t second;
-    size_t len;
+    size_t third;
 
-    first = impl->word.len;
-    second = impl->emph_word.len;
-    len = first + second + impl->url_probe.len;
-    if (len > sizeof(prefix)) return 0;
+    first = impl->word.head_len;
+    second = impl->emph_word.head_len;
+    third = impl->url_probe.head_len;
+    if (first + second + third > sizeof(prefix) && third > 1) return 0;
+    if (first + second > sizeof(prefix)) second = sizeof(prefix) - first;
+    if (first + second + third > sizeof(prefix)) third = sizeof(prefix) - first - second;
     memcpy(prefix, impl->word.head, first);
     memcpy(prefix + first, impl->emph_word.head, second);
-    memcpy(prefix + first + second, impl->url_probe.head, impl->url_probe.len);
-    return ansi_source_has_url_prefix(NULL, mdf_text_memory(prefix, len));
+    memcpy(prefix + first + second, impl->url_probe.head, third);
+    return ansi_source_has_url_prefix(NULL, mdf_text_memory(prefix, first + second + third));
 }
 
 static int ansi_probe_url_continuation(mdf_impl *impl, mdf_sink *sink, char c)
@@ -9676,6 +9689,7 @@ static int ansi_probe_url_continuation(mdf_impl *impl, mdf_sink *sink, char c)
                 }
                 impl->url_probe_pending_len = 0;
                 if (ansi_probe_append(impl, (char)i, 1) != 0) return -1;
+                escaped = 1;
                 goto check_url;
             }
         }
@@ -9707,20 +9721,17 @@ static int ansi_probe_url_continuation(mdf_impl *impl, mdf_sink *sink, char c)
         }
     }
     if (ansi_probe_append(impl, c, escaped) != 0) return -1;
+check_url:
     /* Include punctuation in the current word's budget, then let normal
      * inline parsing decide the boundary. A colon can still start ://. */
-    if (!escaped && !impl->url_probe_open && ansi_is_punct_boundary_char(c, '\0') &&
-        (c != ':' || probe->truncated)) {
+    if ((impl->url_probe_evidence & ANSI_PROBE_URL) || ansi_probe_has_url_prefix(impl)) {
+        if (ansi_finish_url_probe(impl, sink, 1) != 0) return -1;
+    } else if (!escaped && !impl->url_probe_open && c != ':' && ansi_is_punct_boundary_char(c, '\0')) {
         int discarded;
 
         discarded = probe->truncated;
         if (ansi_finish_url_probe(impl, sink, 0) != 0) return -1;
         if (discarded && ansi_flush_word(impl, sink) != 0) return -1;
-        return 1;
-    }
-check_url:
-    if ((impl->url_probe_evidence & ANSI_PROBE_URL) || ansi_probe_has_url_prefix(impl)) {
-        if (ansi_finish_url_probe(impl, sink, 1) != 0) return -1;
     }
     return 1;
 }

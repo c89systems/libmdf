@@ -19,12 +19,14 @@ typedef struct mdf_word_storage {
     int append_position;
     int truncated;
     mdf_status status;
-    unsigned char head[4];
+    unsigned char head[4]; /* First input bytes, even at smaller word limits. */
+    unsigned char head_len;
     unsigned char tail[4];
     /* Lexical state beyond the cut must not change retained layout metadata. */
     char discarded_tail;
     unsigned char discarded_dot;
     unsigned char discarded_slash;
+    unsigned char discarded_colon_slash;
     unsigned char confirmed_url;
     size_t question;
     size_t numeric_colon;

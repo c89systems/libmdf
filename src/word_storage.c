@@ -35,7 +35,10 @@ static int word_reserve(mdf_impl *impl, mdf_word_storage *word, size_t need)
 
 static void word_note(mdf_word_storage *word, unsigned char byte, size_t offset)
 {
-    if (offset < sizeof(word->head)) word->head[offset] = byte;
+    if (offset < sizeof(word->head)) {
+        word->head[offset] = byte;
+        word->head_len = (unsigned char)(offset + 1);
+    }
     if (byte >= 0x80) word->non_ascii = 1;
     if (offset > 0) {
         if (word->tail[3] == '.') word->has_dot = 1;
@@ -65,6 +68,29 @@ static int word_make_file(mdf_impl *impl, mdf_word_storage *word)
     return 0;
 }
 
+/* Keep only lexical evidence beyond the cut. The retained tail still
+ * describes the bytes available to layout and the emitter. */
+static void word_discard(mdf_word_storage *word, const char *src, size_t len)
+{
+    size_t i;
+
+    if (!word->truncated) {
+        word->discarded_tail = (char)word->tail[3];
+        word->discarded_colon_slash = word->tail[2] == ':' && word->tail[3] == '/';
+        word->truncated = 1;
+    }
+    for (i = 0; i < len; i++) {
+        if (word->head_len < sizeof(word->head)) word->head[word->head_len++] = (unsigned char)src[i];
+        if (src[i] == '.') word->discarded_dot = 1;
+        if (src[i] == '/') {
+            word->discarded_slash = 1;
+            if (word->discarded_colon_slash) word->confirmed_url = 1;
+        }
+        word->discarded_colon_slash = word->discarded_tail == ':' && src[i] == '/';
+        word->discarded_tail = src[i];
+    }
+}
+
 int mdf_word_append_after(mdf_impl *impl, mdf_word_storage *word, size_t prefix_len,
                           const char *src, size_t len)
 {
@@ -75,19 +101,14 @@ int mdf_word_append_after(mdf_impl *impl, mdf_word_storage *word, size_t prefix_
 
     if (word->status != MDF_OK) return -1;
     if (len == 0) return 0;
-    if (word->truncated) {
-        word->discarded_tail = src[len - 1];
-        return 0;
-    }
     used = prefix_len + word->len;
     maximum = impl->disable_word_spooling ? impl->word_memory_limit : MDF_WORD_FILE_MAX;
-    accepted = used < maximum ? maximum - used : 0;
+    accepted = !word->truncated && used < maximum ? maximum - used : 0;
     if (accepted > len) accepted = len;
-    if (accepted < len) {
-        word->discarded_tail = src[len - 1];
-        word->truncated = 1;
+    if (!accepted) {
+        word_discard(word, src, len);
+        return 0;
     }
-    if (accepted == 0) return 0;
     word->escaped_tail = 0;
     if (word->file == NULL && used + accepted > impl->word_memory_limit) {
         if (word_make_file(impl, word) != 0) return -1;
@@ -106,6 +127,7 @@ int mdf_word_append_after(mdf_impl *impl, mdf_word_storage *word, size_t prefix_
     }
     for (i = 0; i < accepted; i++) word_note(word, (unsigned char)src[i], word->len + i);
     word->len += accepted;
+    if (accepted < len) word_discard(word, src + accepted, len - accepted);
     return 0;
 }
 
@@ -186,6 +208,7 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
     size_t i;
 
     memset(word->head, 0, sizeof(word->head));
+    word->head_len = 0;
     memset(word->tail, 0, sizeof(word->tail));
     word->question = 0;
     word->numeric_colon = 0;
