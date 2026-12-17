@@ -604,6 +604,16 @@ static size_t ansi_word_split_offset(const char *s, size_t len, int limit)
     return ansi_source_word_split(NULL, mdf_text_memory(s, len), limit);
 }
 
+/* An address may start after a separator on an occupied line.
+ * Only subsequent chunks have the whole continuation width. */
+static int ansi_url_first_chunk_limit(mdf_impl *impl, int limit)
+{
+    int remaining;
+
+    remaining = impl->opts.width - impl->ansi_col;
+    return remaining > 0 && remaining < limit ? remaining : limit;
+}
+
 static int ansi_write_split_source_full_width(mdf_impl *impl, mdf_sink *sink, mdf_text_view text)
 {
     size_t off;
@@ -619,12 +629,7 @@ static int ansi_write_split_source_full_width(mdf_impl *impl, mdf_sink *sink, md
     if (url_like && ansi_terminal_link_wrap(impl)) {
         return ansi_emit_text(impl, sink, text, NULL, 1);
     }
-    /* A URL can use a break after a separator on an occupied line.
-     * Only subsequent chunks have the whole continuation width. */
-    if (url_like && impl->ansi_col > 0 && impl->ansi_col < impl->opts.width &&
-        impl->opts.width - impl->ansi_col < limit) {
-        limit = impl->opts.width - impl->ansi_col;
-    }
+    if (url_like) limit = ansi_url_first_chunk_limit(impl, limit);
     remaining_cols = ansi_source_columns(impl, text);
     off = 0;
     while (off < text.len) {
@@ -698,15 +703,16 @@ static int ansi_write_styled_split_source_full_width(mdf_impl *impl, mdf_sink *s
     int need_style;
     int chunk_cols;
     int limit;
+    int url_like;
 
-    if (ansi_terminal_link_wrap(impl) && ansi_source_is_url_like(impl, text)) {
-        return ansi_emit_text(impl, sink, text, style, ansi_source_is_url_like(impl, text));
-    }
+    url_like = ansi_source_is_url_like(impl, text);
+    if (url_like && ansi_terminal_link_wrap(impl)) return ansi_emit_text(impl, sink, text, style, 1);
     limit = ansi_word_content_limit(impl);
     if (limit <= 0) {
         if (ansi_emit_styled_prefix(impl, sink, style) != 0) return -1;
         return ansi_write_direct_text(impl, sink, text);
     }
+    if (url_like) limit = ansi_url_first_chunk_limit(impl, limit);
     off = 0;
     need_style = style != NULL && style[0] != '\0' && MDF_ANSI_STYLED(impl);
     chunk_cols = 0;
@@ -3669,10 +3675,13 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
         emit_style = (MDF_ANSI_STYLED(impl) &&
                       impl->ansi_active_inline_style == final_emph_style &&
                       impl->ansi_pending_inline_style != final_emph_style) ? "" : final_emph_style;
-        if (ansi_word_needs_split(impl, word_cols) && !(ansi_terminal_link_wrap(impl) && ansi_word_contains_url(&impl->word))) {
+        if (!ansi_word_fits_here(impl, word_cols, 0) &&
+            !(ansi_terminal_link_wrap(impl) && ansi_word_contains_url(&impl->word))) {
             impl->ansi_active_inline_style = NULL;
             impl->ansi_pending_inline_style = NULL;
-            if (ansi_write_styled_split_source_reset_suffix(impl, sink, emit_style,
+            /* Each hard break resets the style, including when the
+             * preceding word already activated it on the first line. */
+            if (ansi_write_styled_split_source_reset_suffix(impl, sink, final_emph_style,
                     mdf_text_slice(mdf_text_word(&impl->word), 0, impl->ansi_pending_final_emph_base_len),
                     mdf_text_slice(mdf_text_word(&impl->word), impl->ansi_pending_final_emph_base_len, impl->word.len - impl->ansi_pending_final_emph_base_len)) != 0) {
                 impl->ansi_flushing_word = 0;
@@ -3950,25 +3959,27 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
         if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, ansi_url_delimiter_at(impl, i)) != 0)
             return -1;
     }
-    impl->inline_emph_close_count = count;
-    if (punct && ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, punct) != 0) return -1;
-    if (!count) return 0;
     impl->inline_emph_close_count = 0;
-    /* A quote or NBSP closes URL emphasis without ending the layout
-     * word. Count the literal punctuation above before a style change
-     * emits any bytes. Carry only the count across that transition. */
+    /* In *https://x/a*.ext* the dot is URL data. At a confirmed closer
+     * it follows the style reset but still shares the word budget.
+     * Without styling, keep it in the same write even at a nested close. */
+    if (punct && (!count || !MDF_ANSI_STYLED(impl))) {
+        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, punct) != 0) return -1;
+        punct = 0;
+    }
+    if (!count) return 0;
     charged = ansi_word_charge(impl);
     if (impl->inline_emph_nested_count > 0) {
         count -= impl->inline_emph_nested_count;
         if (ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
     }
     if (count && ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
-    if (boundary == ANSI_URL_ATTACHED_SUFFIX) {
+    if (punct || boundary == ANSI_URL_ATTACHED_SUFFIX) {
         if (impl->inline_emph_pending && impl->inline_emph_after_word &&
             ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
         ansi_carry_word_charge(impl, charged);
     }
-    return 0;
+    return punct ? ansi_write_visible_char(impl, sink, punct) : 0;
 }
 
 /* A rejected entity is a query continuation. Only the matching prefix
@@ -4244,7 +4255,7 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
         /* A closing angle terminates the address. Fit it with the
          * preceding word as punctuation, outside the URL continuation. */
         if (next != '>' &&
-            ((ansi_terminal_link_wrap(impl) && ansi_word_contains_url(&impl->word)) ||
+            (((ansi_terminal_link_wrap(impl) || !isalnum(u)) && ansi_word_contains_url(&impl->word)) ||
              (!isalnum(u) &&
               ((next == ')' && impl->ansi_pending_final_emph_word_suffix) ||
                !ansi_emphasis_suffix_trailing_only(&next, 1))))) {
@@ -8453,7 +8464,9 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
         const char *style;
 
         style = (impl->heading_open && impl->ansi_col == (impl->quote_wrap_active ? 0 : impl->heading_level + 1)) ? continuation_prefix : effective_prefix;
-        if (ansi_emit_styled_source_reset_suffix(impl, sink, style, text, mdf_text_word(&impl->word)) != 0) return -1;
+        if (ansi_word_needs_split(impl, attached_word_cols)) {
+            if (ansi_write_styled_split_source_reset_suffix(impl, sink, style, text, mdf_text_word(&impl->word)) != 0) return -1;
+        } else if (ansi_emit_styled_source_reset_suffix(impl, sink, style, text, mdf_text_word(&impl->word)) != 0) return -1;
         mdf_word_clear(&impl->word);
         impl->ansi_pending_attached_style = NULL;
         if (impl->heading_open) {

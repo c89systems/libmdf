@@ -1899,6 +1899,11 @@ static int test_punctuation_and_attached_wrapping(void)
         {"https://x/a\302\240**bold**", 8, 3,
          {"https://x/a\302\240\033[1m\033[1;37mbold", "\033[0m", "\n"}},
         {"https://x/a\302\240hi?end", 80, 3, {"https://x/a\302\240hi?", "end", "\n"}},
+        {"*foo https://x/a*. end", 80, 6,
+         {"\033[3m\033[34mfoo", " ", "https://x/a\033[0m.", " ", "end", "\n"}},
+        {"**foo _https://x/a_,&nbsp;end** plain", 80, 7,
+         {"\033[1m\033[1;37mfoo", " ", "\033[0m\033[1m\033[3m\033[1;35mhttps://x/a",
+          "\033[0m\033[1m\033[1;37m, end", "\033[0m ", "plain", "\n"}},
         {"*foo https://x/a*\302\240next plain", 80, 6,
          {"\033[3m\033[34mfoo", " ", "https://x/a\033[0m\302\240next", " ", "plain", "\n"}},
         {"*foo https://x/a*`code` plain", 80, 8,
@@ -1953,7 +1958,7 @@ static int test_punctuation_and_attached_wrapping(void)
         {"*https://x/*.txt*", 8, 2, {"\033[3m\033[34mhttps://x/*.txt\033[0m", "\n"}},
         {"*https://x/*?foo=1*", 8, 2, {"\033[3m\033[34mhttps://x/*?foo=1\033[0m", "\n"}},
         {"*https://x/*€foo*", 8, 2, {"\033[3m\033[34mhttps://x/*€foo\033[0m", "\n"}},
-        {"*https://example.com*.", 8, 2, {"\033[3m\033[34mhttps://example.com.\033[0m", "\n"}},
+        {"*https://example.com*.", 8, 2, {"\033[3m\033[34mhttps://example.com\033[0m.", "\n"}},
         {"**https://x/*a*.txt**", 8, 2, {"\033[1m\033[1;37mhttps://x/*a*.txt\033[0m", "\n"}},
         {"ht**tps**://example.com", 80, 4,
          {"ht\033[1m\033[1;37mtps", "\033[0m:", "//example.com", "\n"}},
@@ -3408,6 +3413,10 @@ static int test_styled_url_boundaries(void)
         const char *writes[7];
         size_t count;
     } cases[] = {
+        {"**https://x/a**.", " ", "end",
+         {"\033[1m\033[1;37mhttps://x/a\033[0m.", " ", "end", "\n"}, 4},
+        {"*https://x/a*.ext*,", " ", "end",
+         {"\033[3m\033[34mhttps://x/a*.ext\033[0m,", " ", "end", "\n"}, 4},
         {"**https://x/a**[1]", "(", "ref) plain",
          {"\033[1m\033[1;37mhttps://x/a\033[0m", "\033[4m\033[1;34m1", "\033[0m ",
           "(\033[90mref\033[0m)", " ", "plain", "\n"}, 7},
@@ -5584,6 +5593,8 @@ static int test_styled_prefixed_terminal_urls_contract(void)
         {"**https://example.com/a*b*c** next\n", "https://example.com/a*b*c", 12, NULL},
         {"https://abc.com/a?next=https://example.com/a\n", "https://abc.com/a?next=https://example.com/a", 14, NULL},
         {"**https://abc.com/a?next=https://example.com/a**\n", "https://abc.com/a?next=https://example.com/a", 14, NULL},
+        {"*foo " STYLED_URL "*. end\n", STYLED_URL, 16, NULL},
+        {"**foo https://x/a**. end\n", "https://x/a", 17, NULL},
         {"- **" STYLED_URL "** a b c d e f\n", STYLED_URL, 12, NULL},
         {"> **" STYLED_URL "** a b c d e f\n", STYLED_URL, 12, NULL},
         {"- //localhost/abcdefghijklmnopqrstuv a b c d e f\n", "//localhost/abcdefghijklmnopqrstuv", 20,
@@ -5655,11 +5666,15 @@ static int test_styled_prefixed_terminal_urls_contract(void)
         opts.margin_left = 2;
         opts.margin_right = 2;
         /* Also hard-wrap URLs with a second scheme in the query. */
-        for (i = 0; i < 8; i++) {
+        for (i = 0; i < 10; i++) {
             opts.width = cases[i].width;
             st = render_capture(MDF_FORMAT_ANSI, &opts, cases[i].markdown, 1, &whole);
             fails += expect(st == MDF_OK && !whole.failed, "positive right margin still wraps styled URLs");
             fails += expect_line_margins(whole.out, 2, opts.width - 2, cases[i].markdown);
+            if (mode == 2 && strncmp(cases[i].markdown, "*foo ", 5) == 0) {
+                fails += expect_contains(whole.out, "\n  \033[3m\033[34mexample.com/", "URL continuation restores italics");
+                fails += expect_contains(whole.out, "\n  \033[3m\033[34myz\033[0m. end", "dot follows the final reset");
+            }
             fails += expect_trace_matches_writes(&whole, "hard-wrapped styled URL writes match traces");
             st = incremental_capture(&opts, cases[i].markdown, 1, &split);
             fails += expect(st == MDF_OK && !split.failed, cases[i].markdown);

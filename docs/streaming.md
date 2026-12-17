@@ -236,7 +236,8 @@ Markdown link with a styled label when only part of the text needs emphasis.
 
 A matching run closes the enclosing style at a boundary, optionally before
 one trailing punctuation character (`.`, `,`, `;`, `:`, `!`, `?`, `)`, `]` or `}`).
-A second punctuation character continues the address. In `cdn*.example` the
+That character stays outside the closed style. For example, the period in
+`**https://x/a**.` is plain. A second punctuation character continues the address. In `cdn*.example` the
 `e` settles `*.` as literal. The renderer never searches the rest of the
 address for another delimiter. Whitespace, a closing quote, adjacent inline
 code, an explicit link or the end of input can settle a closing run.
