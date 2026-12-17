@@ -296,6 +296,9 @@ typedef struct mdf_impl {
     unsigned char url_probe_evidence;
     unsigned char inline_emph_url_closers; /* Inner markers waiting for the outer delimiter. */
     unsigned char inline_emph_url_opening;
+    unsigned char inline_emph_url_short_count;
+    unsigned char inline_emph_url_short_last; /* Adjacent openers can have identical offsets. */
+    size_t inline_emph_url_short_offset; /* Shorter run of the enclosing delimiter. */
     size_t inline_emph_url_inner_offset; /* Independent delimiter inside a pending URL span. */
     size_t inline_emph_url_suffix_start; /* One-based offset. Zero means no pending suffix. */
     int inline_emph_after_word;
