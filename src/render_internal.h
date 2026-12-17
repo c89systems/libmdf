@@ -106,7 +106,7 @@ void mdf_impl_mark_oom(mdf_impl *impl);
 int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink);
 int ansi_flush_word(mdf_impl *impl, mdf_sink *sink);
 int ansi_flush_ready(const mdf_impl *impl);
-int ansi_resolve_inline_probes(mdf_impl *impl, mdf_sink *sink);
+int ansi_resolve_before_block(mdf_impl *impl, mdf_sink *sink);
 int ansi_space_boundary_ready(const mdf_impl *impl);
 /* Returns 1 when the real space proves and emits the preceding word, 0 when
  * the word remains undecided, and -1 when emission fails.  The separator

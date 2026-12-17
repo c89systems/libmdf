@@ -411,7 +411,15 @@ static int ansi_token_starts_inline_text(mdf_token_type type)
 int ansi_prepare_for_token(mdf_impl *impl, mdf_sink *sink, const mdf_token *token)
 {
     if (!ansi_token_starts_inline_text(token->type)) {
-        if (ansi_resolve_inline_probes(impl, sink) != 0) return -1;
+        if (ansi_resolve_before_block(impl, sink) != 0) return -1;
+        /* A heading can interrupt a paragraph without a paragraph-end
+         * token. Its marker must not become part of the preceding URL. */
+        if (token->type == MDF_TOKEN_HEADING_START && impl->in_paragraph &&
+            !impl->quote_open && !impl->pending_quote_end) {
+            if (ansi_inline_flush_literal(impl, sink) != 0 || ansi_flush_word(impl, sink) != 0) return -1;
+            impl->in_paragraph = 0;
+            if (impl->ansi_col > 0) ansi_raise_pending_breaks(impl, 1);
+        }
         if (impl->pending_wrapped_link_fallback &&
             ansi_flush_pending_wrapped_link_fallback(impl, sink) != 0) return -1;
         if (impl->pending_wrapped_link_punct_valid &&

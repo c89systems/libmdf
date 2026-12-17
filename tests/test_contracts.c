@@ -2347,6 +2347,73 @@ static int test_markup_after_emphasis(void)
     return fails;
 }
 
+static int test_url_transitions(void)
+{
+    static const struct {
+        const char *markdown;
+        const char *output;
+    } cases[] = {
+        {"https://x*y*_1 end", "https://xy_1 end\n"},
+        {"https://x/?q=*abc*&z=*_*.txt next", "https://x/?q=abc&z=*_*.txt next\n"},
+        {"https://x/?q=*abc*,*.txt next*", "https://x/?q=abc,*.txt next*\n"},
+        {"https://x*y*/?q=*.txt next", "https://xy/?q=*.txt next\n"},
+        {"https://x/?q=*abc*&z=**_b** next", "https://x/?q=abc&z=_b next\n"},
+        {"https://x/?q=*abc*&z=**_b_** next", "https://x/?q=abc&z=b next\n"}
+    };
+    static const char *const blocks[] = {"# Title\n", "> Quote\n", "- item\n", "```text\ncode\n```\n"};
+    mdf_options opts;
+    capture whole;
+    capture split;
+    size_t i;
+    int margin;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 80;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    for (margin = 0; margin <= 1; margin++) {
+        opts.margin_right = margin;
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            const char *md;
+
+            md = cases[i].markdown;
+            fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, md, strlen(md), &whole) == MDF_OK, md);
+            fails += expect(incremental_capture(&opts, md, 1, &split) == MDF_OK, md);
+            fails += expect_output_equals(&whole, cases[i].output, md);
+            fails += expect_capture_writes_equal(&split, &whole, md);
+            fails += expect_trace_matches_writes(&whole, md);
+            fails += expect_trace_matches_writes(&split, md);
+            capture_free(&whole);
+            capture_free(&split);
+        }
+    }
+
+    /* A style within the URL must leave the following block's decisions
+     * identical to the equivalent plain URL. */
+    opts.margin_right = 0;
+    for (i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++) {
+        char plain[80];
+        char styled[80];
+
+        sprintf(plain, "https://x/abc\n%s", blocks[i]);
+        sprintf(styled, "https://x/a*b*c\n%s", blocks[i]);
+        fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, plain, strlen(plain), &whole) == MDF_OK, plain);
+        fails += expect(incremental_capture(&opts, styled, 1, &split) == MDF_OK, styled);
+        if (i == 0) {
+            static const char *const writes[] = {"https://x/abc", "\n", "#", " ", "Title", "\n"};
+            fails += expect_write_sequence(&split, writes, 6, "finish URL before heading");
+        }
+        fails += expect_capture_writes_equal(&split, &whole, styled);
+        fails += expect_trace_matches_writes(&whole, plain);
+        fails += expect_trace_matches_writes(&split, styled);
+        capture_free(&whole);
+        capture_free(&split);
+    }
+    return fails;
+}
+
 static int test_url_query_markers(void)
 {
     static const struct {
@@ -7842,6 +7909,8 @@ static int test_attached_geometry_contract(void)
         {"https://x*y*/abc", "defghijk ", 8, 2},
         {"https://x*y*/abc", "defghijk ", 80, 1},
         {"https://x*y*/abc&am", "p;defgh ", 8, 2},
+        {"https://x/?q=*abc*&z=", "*.txt next ", 80, 1},
+        {"https://x*y*/?q=", "*_*.txt next ", 80, 1},
         {"https://x*y*/abc", "defghijk ", 8, 0}
     };
     mdf_options opts;
@@ -9927,6 +9996,7 @@ int main(int argc, char **argv)
     fails += test_url_query_decisions();
     fails += test_markup_after_emphasis();
     fails += test_url_query_markers();
+    fails += test_url_transitions();
     fails += test_url_span_placements();
     fails += test_attached_url_decisions();
     fails += test_attached_urls_in_quotes();

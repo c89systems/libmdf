@@ -81,7 +81,7 @@ static void word_discard(mdf_word_storage *word, const char *src, size_t len)
     }
     for (i = 0; i < len; i++) {
         if (word->head_len < sizeof(word->head)) word->head[word->head_len++] = (unsigned char)src[i];
-        if (src[i] == '?') word->discarded_question = 1;
+        if (src[i] == '?') word->query_outside = 1;
         if (src[i] == '.') word->discarded_dot = 1;
         if (src[i] == '/') {
             word->discarded_slash = 1;
@@ -134,7 +134,7 @@ int mdf_word_append_after(mdf_impl *impl, mdf_word_storage *word, size_t prefix_
 
 int mdf_word_append(mdf_impl *impl, mdf_word_storage *word, const char *src, size_t len)
 {
-    return mdf_word_append_after(impl, word, 0, src, len);
+    return mdf_word_append_after(impl, word, word->url_prefix_len, src, len);
 }
 
 const char *mdf_word_read(mdf_impl *impl, mdf_word_storage *word, size_t offset, size_t *len)
