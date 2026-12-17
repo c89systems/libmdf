@@ -1389,7 +1389,7 @@ static int test_list_punctuation_decisions(void)
         const char *wide[] = {"-", " ", NULL, " ", "buffer", "\n"};
         const char *narrow[] = {
             "-", " ", NULL, "\n", "  ", "b", "\n", "  ",
-            "b", "u", "f", "f", "\n", "  ", "e", "r", "\n",
+            "b", "u", "\n", "  ", "f", "f", "\n", "  ", "e", "r", "\n",
         };
         mdf_options opts;
         mdf_sink sink;
@@ -2457,11 +2457,17 @@ static int test_hard_wrapped_url_boundaries(void)
     static const struct {
         const char *markdown;
         int width;
+        int right;
         const char *visible;
     } cases[] = {
-        {"a https://x/a*b*é", 16, "a https://x/\na*b*é\n"},
-        {"a https://x/a*b*界", 17, "a https://x/\na*b*界\n"},
-        {"*go https://example.com*>", 11, "go\nhttps://ex\nample.com>\n"}
+        {"a https://x/a*b*é", 16, 1, "a https://x/\na*b*é\n"},
+        {"a https://x/a*b*界", 17, 1, "a https://x/\na*b*界\n"},
+        {"*go https://example.com*>", 11, 1, "go\nhttps://ex\nample.com>\n"},
+        {"> example.com/docs", 10, 0, ">\n> example.\n> com/docs\n"},
+        {"- example.com/docs", 10, 0, "-\n  example.\n  com/docs\n"},
+        {"> - example.com/docs", 10, 0, "> -\n>   exampl\n>   e.com/\n>   docs\n"},
+        {"# example.com/docs", 10, 0, "# example.\n  com/docs\n"},
+        {"1. 123456789012345", 10, 0, "1.\n   1234567\n   8901234\n   5\n"}
     };
     mdf_options opts;
     capture whole;
@@ -2473,7 +2479,6 @@ static int test_hard_wrapped_url_boundaries(void)
 
     fails = 0;
     mdf_options_init(&opts);
-    opts.margin_right = 1;
     opts.osc8 = 0;
     for (styled = 0; styled <= 1; styled++) {
         opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
@@ -2481,11 +2486,16 @@ static int test_hard_wrapped_url_boundaries(void)
             const char *md;
 
             md = cases[i].markdown;
+            opts.margin_right = cases[i].right;
             opts.width = cases[i].width;
             fails += expect(incremental_capture(&opts, md, strlen(md), &whole) == MDF_OK, md);
             fails += expect(incremental_capture(&opts, md, 1, &split) == MDF_OK, md);
             plain = strip_ansi(whole.out);
-            fails += expect(plain && strcmp(plain, cases[i].visible) == 0, md);
+            if (styled && strncmp(md, "> - ", 4) == 0) {
+                /* The styled list marker already emitted its separator. */
+                fails += expect(plain && strncmp(plain, "> - ", 4) == 0 &&
+                                strcmp(plain + 4, cases[i].visible + 3) == 0, md);
+            } else fails += expect(plain && strcmp(plain, cases[i].visible) == 0, md);
             free(plain);
             fails += expect_capture_writes_equal(&split, &whole, md);
             fails += expect_trace_matches_writes(&split, md);

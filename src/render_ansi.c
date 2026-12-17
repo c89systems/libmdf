@@ -249,15 +249,20 @@ static int ansi_word_content_limit(mdf_impl *impl)
     int prefix;
 
     limit = ansi_wrap_limit(impl);
-    if (limit <= 0 || (impl->opts.margin_left == 0 && impl->opts.margin_right == 0)) {
-        return limit;
-    }
+    if (limit <= 0) return limit;
+    /* Quote, heading and list prefixes occupy columns even with zero
+     * margins. Dotted paths use the same content width as ordinary text. */
     prefix = ansi_continuation_prefix_width(impl) + impl->opts.margin_left;
     return prefix < limit ? limit - prefix : 1;
 }
 
 static int ansi_word_needs_split(mdf_impl *impl, size_t columns)
 {
+    /* With both margins zero, preserve a word that fits the terminal
+     * on its own even if the prefix causes terminal autowrap. Once a
+     * split is necessary every chunk must allow for its prefix. */
+    if (!impl->opts.margin_left && !impl->opts.margin_right)
+        return impl->opts.width > 0 && columns > (size_t)impl->opts.width;
     return impl->opts.width > 0 && columns > (size_t)ansi_word_content_limit(impl);
 }
 
@@ -787,7 +792,7 @@ static int ansi_write_split_source_preserve_prefix(mdf_impl *impl, mdf_sink *sin
         return ansi_write_direct_text(impl, sink, text);
     }
     rem_len = text.len;
-    if ((int)ansi_source_columns(impl, mdf_text_slice(text, 0, rem_len)) <= limit) {
+    if (!ansi_word_needs_split(impl, ansi_source_columns(impl, text))) {
         size_t q;
 
         for (q = 0; q < text.len; q++) {
@@ -3698,7 +3703,7 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
             return -1;
         }
     } else if (ansi_word_needs_split(impl, word_cols) ||
-               (wrap && !ansi_word_fits_here(impl, word_cols, 0))) {
+               (wrap && !ansi_word_fits_here(impl, word_cols, 0) && ansi_word_contains_url(&impl->word))) {
         /* A scheme can start after a space on an occupied line. Use
          * the remaining columns for both ASCII and UTF-8 addresses. */
         if (ansi_write_split_source_full_width(impl, sink, mdf_text_word(&impl->word)) != 0) {

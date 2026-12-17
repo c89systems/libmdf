@@ -150,6 +150,13 @@ after visible whitespace. The joined text
 shares one word budget. A dotted path such as
 `example.com/docs` wraps as ordinary text. Use `<https://example.com/docs>`
 to request an explicit link.
+With both margins zero, ordinary words that fit the terminal width on
+their own stay intact even when a heading, quote or list prefix causes
+terminal autowrap. This preserves the heading and task-list behavior pinned
+in the native API tests. For longer words, each hard-wrapped piece leaves
+room for its prefix. A positive margin reserves that space even when deciding
+whether to split the word.
+
 A later word cannot turn an earlier decision into a URL. For example, with
 a four-byte limit and spooling disabled, `a.b?one:two` emits `a.b?` on the
 `o`, `one:` on the `t`, and `two` at the final boundary. In contrast,

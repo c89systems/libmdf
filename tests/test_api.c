@@ -3800,13 +3800,13 @@ int main(void)
     out = NULL;
     st = renderer->render_cstr(renderer, "* github.com/yuin/goldmark +\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "styled narrow plain path render");
-    fails += expect(strstr(out, "\033[36m-\033[0m\n  github.com/yuin/gold\n  mark +") != NULL,
+    fails += expect(strstr(out, "\033[36m-\033[0m\n  github.com/yuin/go\n  ldmark +") != NULL,
                     "a dotted path without an address prefix wraps like ordinary list text");
     renderer->string_free(renderer, out);
     out = NULL;
     st = renderer->render_cstr(renderer, "* github.com/yuin/goldmark + extension.GFM (parity reference only; streaming is the long-term path)\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "styled narrow dotted suffix path render");
-    fails += expect(strstr(out, "\033[36m-\033[0m\n  github.com/yuin/gold\n  mark +\n  extension.GFM\n  (parity reference\n  only; streaming is\n  the long-term\n  path)") != NULL,
+    fails += expect(strstr(out, "\033[36m-\033[0m\n  github.com/yuin/go\n  ldmark +\n  extension.GFM\n  (parity reference\n  only; streaming is\n  the long-term\n  path)") != NULL,
                     "a following dotted word uses the list continuation indent");
     renderer->string_free(renderer, out);
     out = NULL;
