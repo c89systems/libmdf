@@ -33,9 +33,19 @@ static int word_reserve(mdf_impl *impl, mdf_word_storage *word, size_t need)
     return 0;
 }
 
-static int word_url_boundary(unsigned char prev, unsigned char byte)
+static void word_note_syntax(mdf_word_storage *word, unsigned char prev, unsigned char byte)
 {
-    return byte == ' ' || byte == '\t' || (byte == 0xa0 && prev == 0xc2);
+    switch (byte) {
+    case '(': case '[': case '{':
+        word->group_depth++;
+        break;
+    case ')': case ']': case '}':
+        if (word->group_depth) word->group_depth--;
+        break;
+    case ' ': case '\t': case 0xa0:
+        if (byte != 0xa0 || prev == 0xc2) word->url_ended = 1;
+        break;
+    }
 }
 
 static void word_note(mdf_word_storage *word, unsigned char byte, size_t offset)
@@ -44,7 +54,7 @@ static void word_note(mdf_word_storage *word, unsigned char byte, size_t offset)
         word->head[offset] = byte;
         word->head_len = (unsigned char)(offset + 1);
     }
-    if (word_url_boundary(word->tail[3], byte)) word->url_ended = 1;
+    word_note_syntax(word, word->tail[3], byte);
     if (byte >= 0x80) word->non_ascii = 1;
     if (offset >= 2 && word->tail[2] == ':' && word->tail[3] == '/' && byte == '/') {
         word->last_scheme = offset + 1;
@@ -78,7 +88,7 @@ static void word_discard(mdf_word_storage *word, const char *src, size_t len)
 
     prev = word->truncated ? (unsigned char)word->discarded_tail : word->tail[3];
     for (i = 0; i < len && !word->url_ended; i++) {
-        word->url_ended = (unsigned char)word_url_boundary(prev, (unsigned char)src[i]);
+        word_note_syntax(word, prev, (unsigned char)src[i]);
         prev = (unsigned char)src[i];
     }
     word->truncated = 1;
@@ -206,6 +216,7 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
     memset(word->head, 0, sizeof(word->head));
     word->head_len = 0;
     memset(word->tail, 0, sizeof(word->tail));
+    word->group_depth = 0;
     word->url_ended = 0;
     word->has_question = 0;
     word->numeric_colon = 0;

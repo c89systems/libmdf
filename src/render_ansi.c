@@ -4069,8 +4069,8 @@ static char ansi_active_delimiter(const mdf_impl *impl)
 }
 
 /* The same run can end an enclosing style or be a literal wildcard.
- * Keep one possible sentence mark until the next byte distinguishes
- * a trailing period from a file extension. */
+ * A bracket closing a group in the address belongs to the URL. Keep
+ * one possible sentence mark to distinguish a period from an extension. */
 static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, char next)
 {
     char punct;
@@ -4082,7 +4082,8 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, char next)
     impl->inline_url_punct = 0;
     closes = impl->inline_emph_close_count == ansi_active_delimiter_count(impl) &&
              ((impl->inline_emph_nested_count > 0 && next == impl->inline_emph_delim) ||
-              next == '\0' || isspace((unsigned char)next) || ansi_is_closing_punct_char(next) ||
+              next == '\0' || isspace((unsigned char)next) ||
+              (ansi_is_closing_punct_char(next) && !ansi_emphasis_payload(impl)->group_depth) ||
               ansi_is_quote_char(next) || next == '>' || next == '<' || next == '`' ||
               ansi_attached_punct_char(next));
     while (!closes && impl->inline_emph_close_count > 0) {
@@ -8293,8 +8294,6 @@ static int ansi_flush_space_before_url(mdf_impl *impl, mdf_sink *sink, size_t co
     return ansi_flush_pending_space_only_for(impl, sink, columns);
 }
 
-enum { ANSI_ATTACHED_STYLED = 1, ANSI_ATTACHED_URL };
-
 /* Both completed and still-open emphasis use the same word decision.
  * Return zero without writing if the pieces need separate layout. */
 static int ansi_try_attached_word(mdf_impl *impl, mdf_sink *sink, const char *style,
@@ -8312,11 +8311,8 @@ static int ansi_try_attached_word(mdf_impl *impl, mdf_sink *sink, const char *st
         if (!impl->ansi_pending_space && ansi_emit_newline(impl, sink) != 0) return -1;
     }
     if (terminal_url) {
-        unsigned long before;
-
-        before = ansi_source_previous_codepoint(impl, plain, plain.len);
-        if (!impl->word.url_ended && !ansi_is_quote_codepoint(before) &&
-            before != '?' && before != '!') style = NULL;
+        /* An emphasis opener inside an address is already literal. Any
+         * style reaching this decision encloses the following text. */
         ansi_clear_final_emphasis(impl);
         if (ansi_flush_space_before_url(impl, sink, columns, plain, text) != 0) return -1;
     } else if (ansi_flush_pending_space_only_for(impl, sink, columns) != 0) return -1;
@@ -8326,7 +8322,7 @@ static int ansi_try_attached_word(mdf_impl *impl, mdf_sink *sink, const char *st
         ansi_update_visible_source_state(impl, text);
     }
     mdf_word_clear(&impl->word);
-    return style == NULL ? ANSI_ATTACHED_URL : ANSI_ATTACHED_STYLED;
+    return 1;
 }
 
 /* An adjacent style starts a new decision even without a separator.
@@ -8404,9 +8400,8 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
         if (emitted < 0) return -1;
         if (emitted) {
             if (MDF_ANSI_STYLED(impl)) {
-                impl->ansi_pending_style_reset = emitted;
-                if (impl->heading_open && emitted == ANSI_ATTACHED_STYLED)
-                    impl->heading_style_pending_prefix = 1;
+                impl->ansi_pending_style_reset = 1;
+                if (impl->heading_open) impl->heading_style_pending_prefix = 1;
             }
             impl->ansi_active_inline_style = NULL;
             impl->ansi_pending_inline_style = NULL;
@@ -8647,10 +8642,7 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
                                          word_cols);
         if (emitted < 0) return -1;
         if (emitted) {
-            if (MDF_ANSI_STYLED(impl)) {
-                if (emitted == ANSI_ATTACHED_URL) impl->ansi_pending_inline_style = active_prefix;
-                else impl->ansi_active_inline_style = active_prefix;
-            }
+            if (MDF_ANSI_STYLED(impl)) impl->ansi_active_inline_style = active_prefix;
             impl->inline_emph_after_word = 0;
             mdf_word_clear(&impl->emph_word);
             impl->inline_emph_streaming = 2;

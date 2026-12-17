@@ -28,6 +28,7 @@ typedef struct mdf_word_storage {
     unsigned char has_question;
     unsigned char url_ended; /* Whitespace within a single layout word. */
     unsigned char url_path; /* Path, query or fragment after a recognized host prefix. */
+    size_t group_depth; /* Open parentheses, brackets and braces in this word. */
     size_t numeric_colon;
     int non_ascii;
     size_t last_scheme;
