@@ -494,6 +494,17 @@ static int ansi_word_has_slash(const mdf_word_storage *word)
     return word->has_slash || word->discarded_slash || word->tail[3] == '/';
 }
 
+/* With leading emphasis the plain store holds the suffix. Keep all URL
+ * evidence and continuation decisions in visible order. */
+static void ansi_url_parts(mdf_impl *impl, mdf_word_storage **first, mdf_word_storage **last)
+{
+    int leading;
+
+    leading = impl->inline_emph_pending && !impl->inline_emph_after_word;
+    *first = leading ? &impl->emph_word : &impl->word;
+    *last = leading ? &impl->word : &impl->emph_word;
+}
+
 static int ansi_attached_word_is_url(mdf_impl *impl, mdf_text_view first, mdf_text_view second)
 {
     mdf_text_view joined;
@@ -9634,17 +9645,19 @@ enum {
  * needs another visible byte, while a slash can complete a URL itself. */
 static void ansi_probe_note_visible(mdf_impl *impl, char c)
 {
-    const mdf_word_storage *span;
+    mdf_word_storage *first;
+    mdf_word_storage *last;
     unsigned int evidence;
 
     evidence = impl->url_probe_evidence;
     if (!impl->url_probe.len && !impl->url_probe.truncated) {
-        span = &impl->emph_word;
-        if (ansi_word_has_dot(&impl->word) || ansi_word_has_dot(span)) evidence |= ANSI_PROBE_DOT;
-        if (ansi_word_has_slash(&impl->word) || ansi_word_has_slash(span)) evidence |= ANSI_PROBE_SLASH;
-        if (ansi_word_previous(span) == ':') evidence |= ANSI_PROBE_COLON;
-        if (span->truncated ? span->discarded_colon_slash :
-            (span->tail[3] == '/' && (span->len > 1 ? span->tail[2] : impl->word.tail[3]) == ':'))
+        ansi_url_parts(impl, &first, &last);
+        if (ansi_word_has_dot(first) || ansi_word_has_dot(last)) evidence |= ANSI_PROBE_DOT;
+        if (ansi_word_has_slash(first) || ansi_word_has_slash(last)) evidence |= ANSI_PROBE_SLASH;
+        if (!last->len && !last->truncated) last = first;
+        if (ansi_word_previous(last) == ':') evidence |= ANSI_PROBE_COLON;
+        if (last->truncated ? last->discarded_colon_slash :
+            (last->tail[3] == '/' && (last->len > 1 ? last->tail[2] : first->tail[3]) == ':'))
             evidence |= ANSI_PROBE_COLON_SLASH;
     } else if (ansi_word_previous(&impl->url_probe) == '.') {
         evidence |= ANSI_PROBE_DOT;
@@ -9795,7 +9808,8 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
     }
     if (confirmed) impl->word.confirmed_url = 1;
     impl->url_probe_replay = confirmed ? ANSI_REPLAY_URL : ANSI_REPLAY_PLAIN;
-    rc = !confirmed && impl->inline_emph_pending ? ansi_inline_emit_pending_emphasis(impl, sink, 0) : 0;
+    rc = !confirmed && impl->inline_emph_pending ? ansi_inline_emit_pending_emphasis(impl, sink,
+            impl->inline_emph_after_word ? 0 : ansi_pending_word_columns(impl)) : 0;
     if (rc == 0) rc = ansi_replay_probe(impl, sink);
     if (!rc && confirmed && probe->truncated && impl->inline_emph_pending && impl->inline_emph_after_word) {
         /* The suffix continues after the last input byte, even past the cut. */
@@ -9823,40 +9837,42 @@ static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed)
 /* The prefix may span plain text, emphasis and the undecided suffix.
  * Check only the first four visible bytes, using the cached heads even
  * when the word is file-backed. No source or style markers participate. */
-static int ansi_probe_has_url_prefix(const mdf_impl *impl)
+static int ansi_probe_has_url_prefix(mdf_impl *impl)
 {
+    mdf_word_storage *first;
+    mdf_word_storage *last;
     char prefix[4];
-    size_t first;
-    size_t second;
-    size_t third;
+    size_t n;
+    size_t count;
 
-    first = impl->word.head_len;
-    second = impl->emph_word.head_len;
-    third = impl->url_probe.head_len;
-    if (first + second + third > sizeof(prefix) && third > 1) return 0;
-    if (first + second > sizeof(prefix)) second = sizeof(prefix) - first;
-    if (first + second + third > sizeof(prefix)) third = sizeof(prefix) - first - second;
-    memcpy(prefix, impl->word.head, first);
-    memcpy(prefix + first, impl->emph_word.head, second);
-    memcpy(prefix + first + second, impl->url_probe.head, third);
-    return ansi_source_has_url_prefix(NULL, mdf_text_memory(prefix, first + second + third));
+    ansi_url_parts(impl, &first, &last);
+    n = first->head_len;
+    count = last->head_len;
+    if (n + count + impl->url_probe.head_len > sizeof(prefix)) return 0;
+    memcpy(prefix, first->head, n);
+    memcpy(prefix + n, last->head, count);
+    n += count;
+    memcpy(prefix + n, impl->url_probe.head, impl->url_probe.head_len);
+    return ansi_source_has_url_prefix(NULL, mdf_text_memory(prefix, n + impl->url_probe.head_len));
 }
 
 static int ansi_probe_url_continuation(mdf_impl *impl, mdf_sink *sink, char c)
 {
+    mdf_word_storage *first;
+    mdf_word_storage *last;
     mdf_word_storage *probe;
     size_t n;
     size_t i;
     int escaped;
 
+    ansi_url_parts(impl, &first, &last);
     probe = &impl->url_probe;
     n = impl->url_probe_pending_len;
     escaped = n == 1 && impl->url_probe_pending[0] == '\\' && mdf_markdown_escapable_char(c);
     if (!escaped && (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '[' || c == '`' || c == '<'))
         return ansi_finish_url_probe(impl, sink, 0);
     if (!probe->truncated && probe->len == 0 && n == 0 &&
-        ansi_attached_word_is_terminal_url(impl, mdf_text_word(&impl->word),
-                                           mdf_text_word(&impl->emph_word))) return 0;
+        ansi_attached_word_is_terminal_url(impl, mdf_text_word(first), mdf_text_word(last))) return 0;
     if ((impl->url_probe_evidence & (ANSI_PROBE_COLON | ANSI_PROBE_COLON_SLASH)) &&
         !impl->url_probe_markers && !impl->url_probe_open && c != '/' && c != '*' && c != '_')
         return ansi_finish_url_probe(impl, sink, 0);
@@ -9891,7 +9907,8 @@ static int ansi_probe_url_continuation(mdf_impl *impl, mdf_sink *sink, char c)
         int previous;
 
         markers = impl->url_probe_markers;
-        previous = ansi_word_previous(probe->len || probe->truncated ? probe : &impl->emph_word);
+        previous = ansi_word_previous(probe->len || probe->truncated ? probe :
+                                      (last->len || last->truncated ? last : first));
         /* Intraword underscores are visible unless closing an open span. */
         if (markers == 0 && (c == '*' || (impl->url_probe_open & ANSI_PROBE_UNDERSCORE) ||
                              (!ascii_is_alnum_char(previous) && previous != '_'))) {
@@ -9956,13 +9973,10 @@ static int ansi_url_bracket_context(mdf_impl *impl)
     mdf_word_storage *first;
     mdf_word_storage *last;
     mdf_text_view text;
-    int leading_style;
 
     if (impl->word.url_bracket == ANSI_URL_QUERY)
         return ANSI_URL_QUERY;
-    leading_style = impl->inline_emph_pending && !impl->inline_emph_after_word;
-    first = leading_style ? &impl->emph_word : &impl->word;
-    last = leading_style ? &impl->word : &impl->emph_word;
+    ansi_url_parts(impl, &first, &last);
     if ((first->has_question || last->has_question || first->discarded_question || last->discarded_question) &&
         ansi_attached_word_is_url(impl, mdf_text_word(first), mdf_text_word(last)))
         return ANSI_URL_QUERY;
@@ -9990,7 +10004,10 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
             if (consumed < 0) return -1;
             if (consumed) continue;
         }
-        if (!impl->url_probe_replay && impl->inline_emph_pending && impl->inline_emph_after_word) {
+        if (!impl->url_probe_replay && impl->inline_emph_pending &&
+            (impl->inline_emph_after_word || impl->url_probe.len || impl->url_probe.truncated ||
+             impl->url_probe_markers || (!impl->ansi_escape_pending &&
+             (c == '*' || (c == '_' && !ansi_literal_underscore(impl)))))) {
             /* A resize cannot restart an exhausted word budget. Continue
              * scanning discarded syntax until its ordinary boundary. */
             if (!impl->url_probe.truncated && !ansi_terminal_link_wrap(impl)) {
@@ -10343,6 +10360,17 @@ reprocess_inline_char:
             if ((c == ' ' || c == '\t' || c == '\n') && ansi_literal_attached_marker(impl, 1)) {
                 if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
                 break;
+            }
+            /* An enclosing style owns its matching closer. Shorter runs
+             * and other markers within its URL stay in the current word. */
+            if (!impl->inline_emph_after_word && impl->inline_emph_streaming == 1 &&
+                c != impl->inline_emph_delim && (impl->inline_emph_close_count || c == '*' || c == '_') &&
+                ansi_source_is_url_like(impl, mdf_text_word(&impl->emph_word))) {
+                if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
+                if (c == '*' || c == '_') {
+                    if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
+                    break;
+                }
             }
             /* A short closing run in a URL is literal content, not the
              * start of a nested span. Keep it before the byte proving it

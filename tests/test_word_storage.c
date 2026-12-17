@@ -958,6 +958,8 @@ static int attached_cutoffs(void)
         {"www.a/*[0]", "www.a/*[0]"},
         {"www.a/?q=*foo*&a[]=1", "www.a/?q=foo&a[]=1"},
         {"www.a/?q=*foo*&a=*b*&item[key]=1", "www.a/?q=foo&a=b&item[key]=1"},
+        {"**example**.**com**/path", "example.com/path"},
+        {"**www.a/?file=*.txt**", "www.a/?file=*.txt"},
         {"www.a/__file_name", "www.a/__file_name"},
         {"www.a/__file_name__", "www.a/file_name"},
         {"www.a/(wow!)/more", "www.a/(wow!)/more"},

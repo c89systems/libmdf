@@ -1841,6 +1841,13 @@ static int test_punctuation_and_attached_wrapping(void)
         size_t count;
         const char *writes[9];
     } cases[] = {
+        {"**https://example.com/?file=*.txt** next\n", 80, 4,
+         {"\033[1m\033[1;37mhttps://example.com/?file=*.txt\033[0m", " ", "next", "\n"}},
+        {"**https://x/_private** next\n", 8, 4,
+         {"\033[1m\033[1;37mhttps://x/_private\033[0m", " ", "next", "\n"}},
+        {"**hello**.**world** next\n", 80, 5,
+         {"\033[1m\033[1;37mhello\033[0m.", "\033[1m\033[1;37mworld", "\033[0m ", "next", "\n"}},
+        {"**example**.**com**/path\n", 6, 3, {"example.", "com/path", "\n"}},
         {"start *https*://example.com/?q=foo&a[]=1 end\n", 14, 6,
          {"start", " ", "https://example.com/?q=foo&a[]=1", " ", "end", "\n"}},
         {"https*://example.com/abc*\n", 14, 2, {"https://example.com/abc", "\n"}},
@@ -2069,6 +2076,10 @@ static int test_url_transition_decisions(void)
         const char *tail;
         const char *writes[3];
     } cases[] = {
+        {"**w**w**w**", ".", "example.com", {"ww", "w.example.com", "\n"}},
+        {"**ht**t**ps:**/", "/", "localhost", {"htt", "ps://localhost", "\n"}},
+        {"**example**.**com**", "/", "path", {"example.", "com/path", "\n"}},
+        {"**https://example.com/?file=*.txt**", " ", "", {"https://example.com/?file=*.txt", "\n"}},
         {"**https**://example.", "*", "*com**/longpath", {"https://example.", "com/longpath", "\n"}},
         {"**https**://", "*", "*[::1]**:8080/path", {"https://", "[::1]:8080/path", "\n"}},
         {"http*s*://", "*", "[::1]*/path", {"https://", "[::1]/path", "\n"}},
@@ -2363,6 +2374,9 @@ static int test_url_transitions(void)
         const char *markdown;
         const char *output;
     } cases[] = {
+        {"**https://example.com/?file=*.txt** next", "https://example.com/?file=*.txt next\n"},
+        {"**https://example.org/R&D/_private** next", "https://example.org/R&D/_private next\n"},
+        {"**example**.**com**/path next", "example.com/path next\n"},
         {"https://x.com/?x=1&q=__file_name next", "https://x.com/?x=1&q=__file_name next\n"},
         {"https://x.com/?key=1&q=(wow!)/more next", "https://x.com/?key=1&q=(wow!)/more next\n"},
         {"https://example.org/R&D/_private next", "https://example.org/R&D/_private next\n"},
@@ -2641,6 +2655,8 @@ static int test_url_span_placements(void)
     opts.ansi_mode = MDF_ANSI_OFF;
     opts.osc8 = 0;
     opts.width = 6;
+    fails += test_url_span_limits(opts, "**example**.**com**/path", "example.com/path");
+    fails += test_url_span_limits(opts, "**w**w**w**.example.com", "www.example.com");
     fails += test_url_span_limits(opts, "www.a**_b**/c", "www.a_b/c");
     fails += test_url_span_limits(opts, "www.a**_b_**/c", "www.ab/c");
     for (i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
