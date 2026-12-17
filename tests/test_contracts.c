@@ -1668,6 +1668,7 @@ static int test_truncated_word_decisions(void)
         {"www.a*b*c_aa_", " ", "ok next", 8, {"www.a*b*", " ", "ok", " ", "next", "\n"}},
         {"www.a*b*c_aa___", " ", "ok next", 8, {"www.a*b*", " ", "ok", " ", "next", "\n"}},
         {"www.a*bc_x*_1", " ", "ok next", 8, {"www.a*bc", " ", "ok", " ", "next", "\n"}},
+        {"abcd**_ef", " ", "gh_** next", 4, {"abcd", " ", "gh", " ", "next", "\n"}},
         {"*ab*?", " ", "xyz end", 4, {"ab?", " ", "xyz", " ", "end", "\n"}},
         {"*ab*?", "n", "ext end", 4, {"ab?", "next", " ", "end", "\n"}},
         {"**ab**?!", "n", "ext end", 4, {"ab?!", "next", " ", "end", "\n"}},
@@ -3214,7 +3215,7 @@ static int test_url_markers(void)
 
 /* Cut through the scheme, prefix and first host label. The cut may
  * shorten the URL but cannot give its query another word budget. */
-static int test_url_span_limits(mdf_options opts, const char *markdown, const char *url)
+static int test_styled_word_limits(mdf_options opts, const char *markdown, const char *visible)
 {
     capture cap;
     mdf_sink sink;
@@ -3229,15 +3230,18 @@ static int test_url_span_limits(mdf_options opts, const char *markdown, const ch
     sink.userdata = &cap;
     sink.write = capture_write;
     for (limit = 1; limit <= 8; limit++) {
+        size_t kept;
+
+        kept = limit < strlen(visible) ? limit : strlen(visible);
         memset(&cap, 0, sizeof(cap));
         if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
-        fails += expect(mdf_set_word_buffer(inst, limit, 1) == MDF_OK, "cut inside a URL");
+        fails += expect(mdf_set_word_buffer(inst, limit, 1) == MDF_OK, "cut inside a word");
         fails += feed_bytewise(inst, &sink, &cap, markdown);
         fails += feed_checked_byte(inst, &sink, &cap, " ");
-        fails += expect(cap.out_len == limit && !memcmp(cap.out, url, limit), markdown);
+        fails += expect(cap.out_len == kept && !memcmp(cap.out, visible, kept), markdown);
         fails += feed_bytewise(inst, &sink, &cap, "x ");
-        fails += expect(cap.out_len == limit + 2 && !memcmp(cap.out + limit, " x", 2), markdown);
-        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish bounded URL");
+        fails += expect(cap.out_len == kept + 2 && !memcmp(cap.out + kept, " x", 2), markdown);
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish bounded word");
         fails += expect_trace_matches_writes(&cap, markdown);
         inst->destroy(inst);
         capture_free(&cap);
@@ -3307,8 +3311,17 @@ static int test_url_span_placements(void)
     opts.osc8 = 0;
     opts.width = 6;
     fails += test_discarded_url_span(opts);
-    fails += test_url_span_limits(opts, "**https://example.com/a*b*c**", "https://example.com/a*b*c");
-    fails += test_url_span_limits(opts, "*http://example.com/_foo_*", "http://example.com/_foo_");
+    fails += test_styled_word_limits(opts, "**a*b*c**defg", "abcdefg");
+    fails += test_styled_word_limits(opts, "**a*b*c**!", "abc!");
+    fails += test_styled_word_limits(opts, "a**_ab_**", "aab");
+    fails += test_styled_word_limits(opts, "a**_ab_**cdefg", "aabcdefg");
+    fails += test_styled_word_limits(opts, "a**_ab**", "a_ab");
+    fails += test_styled_word_limits(opts, "a**_ab\\_**", "a_ab_");
+    fails += test_styled_word_limits(opts, "a**\\_ab\\_**", "a_ab_");
+    fails += test_styled_word_limits(opts, "a**_ab_cd_**", "aab_cd");
+    fails += test_styled_word_limits(opts, "a**__ab__**", "a_ab_");
+    fails += test_styled_word_limits(opts, "**https://example.com/a*b*c**", "https://example.com/a*b*c");
+    fails += test_styled_word_limits(opts, "*http://example.com/_foo_*", "http://example.com/_foo_");
     for (i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
         len = strlen(urls[i]);
         if (len + 4 > sizeof(markdown)) return 1;
@@ -3341,7 +3354,7 @@ static int test_url_span_placements(void)
                 opts.ansi_mode = MDF_ANSI_OFF;
                 if (strstr(urls[i], "?foo") || strchr(urls[i], '[')) {
                     markdown[len + 2] = '\0';
-                    fails += test_url_span_limits(opts, markdown, markdown);
+                    fails += test_styled_word_limits(opts, markdown, markdown);
                 }
             }
         }
@@ -10563,6 +10576,7 @@ static int test_rejected_emphasis_syntax(void)
 static int test_inline_token_splits(void)
 {
     static const char *const inputs[] = {
+        "a**_foo bar_** next", "a**_ab_** next", "a**__ab__** next",
         ":**[foo]é**", ":**[foo]bar**", "**[foo]**", "**[foo] there**",
         "**_ required**", "__* required__", "**a_ required**",
         "**[foo bar]尾**", "**<foo é**", "**a__ required**", "**a_**(bcdef)",
@@ -10575,6 +10589,7 @@ static int test_inline_token_splits(void)
         "[a\\\\b](https://example.com)"
     };
     static const char *const outputs[] = {
+        "afoo bar next\n", "aab next\n", "a_ab_ next\n",
         ":[foo]é\n", ":[foo]bar\n", "[foo]\n", "[foo] there\n",
         "_ required\n", "* required\n", "a_ required\n",
         "[foo bar]尾\n", "<foo é\n", "a__ required\n", "a_(bcdef)\n",

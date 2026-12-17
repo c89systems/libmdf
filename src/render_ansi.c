@@ -106,7 +106,7 @@ static const char *ansi_inline_emphasis_prefix(mdf_impl *impl, int continuation,
 static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, size_t reserve_cols);
 static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len, int literal_brackets);
 static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink *sink);
-static int ansi_resolve_emph_underscore(mdf_impl *impl, mdf_sink *sink, char next);
+static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, char next);
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink);
 static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink);
 enum ansi_url_boundary { ANSI_URL_CONTINUES, ANSI_URL_END, ANSI_URL_ATTACHED_SUFFIX };
@@ -3989,7 +3989,12 @@ static int ansi_restore_url_entity(mdf_impl *impl, mdf_sink *sink)
 
 static int ansi_resolve_inline_boundary(mdf_impl *impl, mdf_sink *sink)
 {
-    if (impl->ansi_emph_underscore_pending && ansi_resolve_emph_underscore(impl, sink, ' ') != 0) return -1;
+    if (impl->ansi_emph_marker_pending && ansi_resolve_emph_marker(impl, sink, ' ') != 0) return -1;
+    /* Commit the first word of an attached nested span at its boundary.
+     * Its opener cannot be put back after the word reaches the sink. */
+    if (impl->inline_mode == 5 && impl->inline_emph_after_word &&
+        impl->inline_emph_streaming == 1 && impl->inline_emph_nested_delim &&
+        impl->inline_emph_nested_close_count > 0) impl->inline_emph_nested_close_count = 0;
     if (impl->inline_mode == ANSI_INLINE_URL_ENTITY && ansi_restore_url_entity(impl, sink) != 0) return -1;
     if (ansi_url_bracket_pending(impl) && ansi_restore_url_bracket(impl, sink) != 0) return -1;
     if (impl->inline_mode == 5 && impl->inline_emph_close_count &&
@@ -4058,7 +4063,8 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
     if (impl->inline_mode == 5 && !impl->ansi_escape_pending &&
         impl->inline_emph_streaming && !impl->inline_emph_close_count &&
         (!impl->inline_emph_nested_delim ||
-         (impl->inline_emph_nested_count > 0 && !impl->inline_emph_nested_close_count)) &&
+         ((impl->inline_emph_nested_count > 0 || impl->inline_emph_after_word) &&
+          !impl->inline_emph_nested_close_count)) &&
         (ansi_emphasis_payload(impl)->len || ansi_emphasis_payload(impl)->truncated)) {
         /* An unmatched opener, including one before a partially marked
          * address, follows normal streamed emphasis. The space commits
@@ -4213,12 +4219,16 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
     const char *style;
     unsigned char u;
     size_t total_cols;
+    size_t charged;
 
     *consumed = 0;
     if (impl->ansi_pending_final_emph_style == NULL) {
         return 0;
     }
     style = impl->ansi_pending_final_emph_style;
+    /* Closing a style decides its bytes, not the end of the layout word.
+     * Keep only the charge until a separator or punctuation resolves it. */
+    charged = next && next != ' ' && next != '\n' ? ansi_word_charge(impl) : 0;
     if (impl->ansi_pending_final_emph_suffix &&
         next != '\0' && next != ' ' && next != '\n') {
         if (ansi_inline_append(impl, &impl->word.data, &impl->word.len, &impl->word.cap, &next, 1) != 0) return -1;
@@ -4241,7 +4251,7 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
             *consumed = 1;
             return 0;
         }
-        if (!isalnum(u)) {
+        if (!isalnum(u) && charged < (impl->disable_word_spooling ? impl->word_memory_limit : MDF_WORD_FILE_MAX)) {
             const char *emit_style;
 
             total_cols = ansi_pending_word_columns(impl) + (utf8_continuation_byte(next) ? 0 : 1);
@@ -4258,6 +4268,7 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
             if (ansi_emit_styled_source_reset_suffix(impl, sink, emit_style,
                     mdf_text_word(&impl->word), mdf_text_memory(&next, 1)) != 0) return -1;
             mdf_word_clear(&impl->word);
+            ansi_carry_word_charge(impl, charged + 1);
             ansi_clear_final_emphasis(impl);
             impl->ansi_active_inline_style = NULL;
             impl->ansi_pending_inline_style = NULL;
@@ -4274,6 +4285,7 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
         impl->ansi_pending_attached_style = style;
     }
     if (ansi_flush_word(impl, sink) != 0) return -1;
+    ansi_carry_word_charge(impl, charged);
     impl->ansi_active_inline_style = NULL;
     impl->ansi_pending_inline_style = NULL;
     impl->ansi_pending_style_reset = 1;
@@ -8311,8 +8323,7 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
         ansi_inline_clear_emphasis_state(impl);
         return ansi_flush_word(impl, sink);
     }
-    if (impl->inline_emph_count == 2 && text_len >= 2 &&
-        !(impl->inline_emph_after_word && ansi_word_in_url(&impl->word)) &&
+    if (impl->inline_emph_count == 2 && text_len >= 2 && !impl->inline_emph_after_word &&
         ((((char)ansi_source_byte(impl, text, 0)) == '_' && ((char)ansi_source_byte(impl, text, text_len - 1)) == '_') || (((char)ansi_source_byte(impl, text, 0)) == '*' && ((char)ansi_source_byte(impl, text, text_len - 1)) == '*'))) {
         prefix = mdf_theme_emphasis_strong(impl);
         text = mdf_text_slice(text, 1, text.len - 2);
@@ -8556,14 +8567,20 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
             if (ansi_flush_word(impl, sink) != 0) return -1;
             impl->inline_emph_after_word = 0;
             mdf_word_clear(&impl->emph_word);
+            /* The prefix spent this word's budget, but the next word
+             * still belongs to the streamed span and can close its style. */
+            if (impl->inline_emph_nested_delim) {
+                impl->inline_emph_streaming = 2;
+                if (MDF_ANSI_STYLED(impl))
+                    impl->ansi_pending_inline_style = ansi_inline_emphasis_prefix(impl, 1, NULL, 0);
+            }
         }
         return 0;
     }
     if (impl->inline_emph_streaming == 1 &&
         impl->inline_emph_nested_delim == 0 &&
         impl->inline_emph_count == 2 &&
-        !(impl->inline_emph_after_word && ansi_word_in_url(&impl->word)) &&
-        impl->emph_word.len > 0 &&
+        !impl->inline_emph_after_word && impl->emph_word.len > 0 &&
         (((char)mdf_word_byte(impl, &impl->emph_word, 0)) == '_' || ((char)mdf_word_byte(impl, &impl->emph_word, 0)) == '*') &&
         ((char)mdf_word_byte(impl, &impl->emph_word, 0)) != impl->inline_emph_delim) {
         impl->inline_emph_nested_delim = ((char)mdf_word_byte(impl, &impl->emph_word, 0));
@@ -8624,6 +8641,14 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
         impl->inline_emph_nested_count == 0 &&
         impl->inline_emph_nested_close_count > 0) {
         if (impl->inline_emph_after_word && impl->inline_emph_streaming == 1) {
+            /* Only a rejected opener belongs to the visible word. The
+             * inner pair stays outside its budget until the outer closer
+             * settles the style, even when the payload was truncated. */
+            if (impl->ansi_emph_marker_pending) {
+                impl->ansi_emph_marker_pending = 0;
+                impl->inline_emph_nested_close_count = -1;
+                return 0;
+            }
             if (mdf_word_insert_markers(impl, &impl->emph_word, impl->word.emitted + impl->word.len, 0,
                     impl->inline_emph_nested_delim, (size_t)impl->inline_emph_nested_close_count) != 0) return -1;
             impl->inline_emph_nested_close_count = 0;
@@ -8769,14 +8794,18 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     return 0;
 }
 
-/* An underscore after an identifier can meet the outer closer (**a_**)
- * or continue the identifier. Only the next byte decides, never a token cut. */
-static int ansi_resolve_emph_underscore(mdf_impl *impl, mdf_sink *sink, char next)
+/* Neither an identifier suffix nor an attached inner closer can be
+ * decided by a token cut. Escaped markers bypass this decision entirely. */
+static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, char next)
 {
-    impl->ansi_emph_underscore_pending = 0;
-    if (next == impl->inline_emph_delim) return ansi_begin_nested_style(impl, sink, '_');
+    char marker;
+
+    marker = impl->ansi_emph_marker_pending;
+    if (impl->inline_emph_nested_delim && next == impl->inline_emph_delim) return 0;
+    impl->ansi_emph_marker_pending = 0;
+    if (next == impl->inline_emph_delim) return ansi_begin_nested_style(impl, sink, marker);
     impl->ansi_literal_underscore_run = next == '_';
-    return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '_');
+    return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
 }
 
 static int ansi_activate_nested_style(mdf_impl *impl, int count)
@@ -8991,9 +9020,8 @@ static int ansi_inline_close_streamed_emphasis(mdf_impl *impl, mdf_sink *sink)
         return 0;
     }
     if (!single_word && impl->word.len > 0) {
-        if (impl->inline_emph_nested_delim != 0 &&
-            impl->word.len > 0 &&
-            ((char)mdf_word_byte(impl, &impl->word, impl->word.len - 1)) == impl->inline_emph_nested_delim) {
+        if (impl->inline_emph_nested_delim != 0 && !impl->word.truncated &&
+            ansi_word_previous(&impl->word) == impl->inline_emph_nested_delim) {
             if (mdf_word_shrink(impl, &impl->word, impl->word.len - 1) != 0) return -1;
         }
         impl->inline_mode = 0;
@@ -9016,7 +9044,9 @@ static int ansi_inline_close_streamed_emphasis(mdf_impl *impl, mdf_sink *sink)
         impl->inline_emph_parenthesized = 0;
         return 0;
     }
-    if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 1) != 0) return -1;
+    /* Nested segments can have spent the whole budget before this
+     * closer. An empty payload does not authorize another word. */
+    if (!impl->word.emitted && ansi_inline_emit_streamed_emphasis_word(impl, sink, 1) != 0) return -1;
     if (MDF_ANSI_STYLED(impl)) {
         impl->ansi_pending_style_reset = 1;
         if (single_word) {
@@ -9832,7 +9862,7 @@ reprocess_inline_char:
             }
             break;
         case 5:
-            if (impl->ansi_emph_underscore_pending && ansi_resolve_emph_underscore(impl, sink, c) != 0) return -1;
+            if (impl->ansi_emph_marker_pending && ansi_resolve_emph_marker(impl, sink, c) != 0) return -1;
             if ((c == ' ' || c == '\t' || c == '\n') && ansi_empty_attached_emphasis(impl)) {
                 if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
                 break;
@@ -9929,6 +9959,14 @@ ansi_case5_reprocess:
             if (impl->inline_emph_nested_delim != 0 &&
                 impl->inline_emph_nested_count == 0 &&
                 impl->inline_emph_nested_close_count > 0) {
+                if (c == impl->inline_emph_nested_delim && impl->inline_emph_after_word &&
+                    impl->inline_emph_streaming < 2 && impl->inline_emph_nested_close_count == 1) {
+                    /* Only one inner pair surrounds an attached word. Extra
+                     * copies are literal inside that pair. */
+                    if (impl->inline_emph_streaming) impl->ansi_emph_marker_pending = c;
+                    else if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
+                    break;
+                }
                 if (c == impl->inline_emph_nested_delim &&
                     impl->inline_emph_nested_close_count < 3) {
                     impl->inline_emph_nested_close_count++;
@@ -9941,9 +9979,11 @@ ansi_case5_reprocess:
                         break;
                     }
                     /* A shorter run can be a wildcard within the inner pair. */
-                    if ((c == impl->inline_emph_delim &&
-                         impl->inline_emph_close_count + 1 == impl->inline_emph_count) ||
-                        c == ' ' || c == '\t' || c == '\n') {
+                    if (impl->inline_emph_streaming && (c == ' ' || c == '\t' || c == '\n')) {
+                        impl->inline_emph_nested_close_count = 0;
+                    } else if ((c == impl->inline_emph_delim &&
+                                impl->inline_emph_close_count + 1 == impl->inline_emph_count) ||
+                               c == ' ' || c == '\t' || c == '\n') {
                         if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
                     }
                     goto ansi_case5_content;
@@ -10038,8 +10078,15 @@ ansi_case5_content:
                 if (word_i < impl->word.len) {
                     break;
                 }
+                if (impl->inline_emph_after_word && !impl->inline_emph_streaming &&
+                    impl->inline_emph_count == 2) {
+                    /* Keep the possible inner opener outside the visible word. */
+                    impl->inline_emph_nested_delim = c;
+                    impl->inline_emph_nested_close_count = 1;
+                    break;
+                }
                 if (c == '_' && ascii_is_alnum_char(ansi_inline_previous(impl))) {
-                    impl->ansi_emph_underscore_pending = 1;
+                    impl->ansi_emph_marker_pending = c;
                     break;
                 }
                 if (ansi_inline_emit_streamed_emphasis_char(impl, sink, c) != 0) return -1;
