@@ -1841,6 +1841,11 @@ static int test_punctuation_and_attached_wrapping(void)
         size_t count;
         const char *writes[9];
     } cases[] = {
+        {"start *https*://example.com/?q=foo&a[]=1 end\n", 14, 6,
+         {"start", " ", "https://example.com/?q=foo&a[]=1", " ", "end", "\n"}},
+        {"https*://example.com/abc*\n", 14, 2, {"https://example.com/abc", "\n"}},
+        {"start https://example.com/?q=*foo*&a[]=1 end\n", 14, 6,
+         {"start", " ", "https://example.com/?q=foo&a[]=1", " ", "end", "\n"}},
         {"https://x.com/?key=1&q=(wow!)/more next\n", 28, 4,
          {"https://x.com/?key=1&q=(wow!)/more", " ", "next", "\n"}},
         {"https://x.com/?x=1&q=__file_name next\n", 28, 4,
@@ -2434,6 +2439,8 @@ static int test_url_markers(void)
         const char *input;
         const char *url;
     } cases[] = {
+        {"https://example.com/?q=*foo*&a[]=1", "https://example.com/?q=foo&a[]=1"},
+        {"https://example.com/?q=*foo*&a[key]=1", "https://example.com/?q=foo&a[key]=1"},
         {"https://x.com/?x=1&q=__file_name", "https://x.com/?x=1&q=__file_name"},
         {"https://x.com/?x=1&q=__file_name__", "https://x.com/?x=1&q=file_name"},
         {"https://x.com/**file*name", "https://x.com/**file*name"},
@@ -2559,6 +2566,17 @@ static int test_url_markers(void)
         inst->destroy(inst);
         capture_free(&cap);
     }
+
+    /* A path cut by the word budget does not become a query. */
+    memset(&cap, 0, sizeof(cap));
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+    fails += expect(mdf_set_word_buffer(inst, 8, 1) == MDF_OK, "truncate an ordinary URL path");
+    fails += feed_bytewise(inst, &sink, &cap, "www.a/pathlong[docs](url) next");
+    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish adjacent link after a URL");
+    fails += expect_output_equals(&cap, "www.a/padocs (url) next\n", "a truncated path keeps an adjacent link");
+    fails += expect_trace_matches_writes(&cap, "truncated path and adjacent link traces match");
+    inst->destroy(inst);
+    capture_free(&cap);
     return fails;
 }
 
@@ -2600,6 +2618,7 @@ static int test_url_span_limits(mdf_options opts, const char *markdown, const ch
 static int test_url_span_placements(void)
 {
     static const char *const urls[] = {
+        "https://x/?q=foo&a[]=1", "https://x/?a[key]=1",
         "https://x/?foo=1&_page=2", "https://xy/?_page=2",
         "https://[2001:db8::1]/path", "//[::1]:8000/path", "https://xy/a?foo=1&foo_bar=abc",
         "https://localhost/path", "https://x/z(abc)/xyz", "example.com/abc/xyz",
@@ -2646,6 +2665,12 @@ static int test_url_span_placements(void)
                 fails += expect_capture_writes_equal(&split, &whole, markdown);
                 capture_free(&whole);
                 capture_free(&split);
+                opts.ansi_mode = MDF_ANSI_ON;
+                fails += expect(incremental_capture(&opts, markdown, 1, &split) == MDF_OK &&
+                                !split.failed && split.out && strstr(split.out, urls[i]), markdown);
+                fails += expect_trace_matches_writes(&split, markdown);
+                capture_free(&split);
+                opts.ansi_mode = MDF_ANSI_OFF;
                 if (strstr(urls[i], "?foo") || strchr(urls[i], '[')) {
                     markdown[len + 2] = '\0';
                     fails += test_url_span_limits(opts, markdown, urls[i]);
@@ -2841,6 +2866,7 @@ static int test_attached_urls_in_quotes(void)
 static int test_attached_word_storage_decisions(void)
 {
     static const char terminal[] = "https://x.co/*abc*/def\n";
+    static const char *const scheme_file[] = {"https", "://example.com/abc", "\n"};
     static const char *const literal_path[] = {"https://example.org/R&D/_private", " ", "next", "\n"};
     static const char *const bracket_query[] = {"https://x.com/?key=1&filter=*[0]", " ", "next", "\n"};
     static const char *const terminal_memory[] = {"https://x.co/abc/def", "\n"};
@@ -2924,6 +2950,7 @@ static int test_attached_word_storage_decisions(void)
         {"**https://example**.com/path\n", 4096, 8, 1, leading_domain, 2},
         {"**https://x**/z*y*abc\n", 4096, 8, 1, leading_url, 3},
         {"**https://x**/z*y*abc\n", 4, 8, 1, leading_file, 4},
+        {"https*://example.com/abc*\n", 4, 14, 1, scheme_file, 3},
         {"https://example.org/R&D/_private next", 4096, 80, 1, literal_path, 4},
         {"https://x.com/?key=1&filter=*[0] next", 4096, 80, 1, bracket_query, 4},
         {terminal, 4096, 8, 1, terminal_memory, 2},

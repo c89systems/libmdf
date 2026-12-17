@@ -294,7 +294,6 @@ typedef struct mdf_impl {
     unsigned char url_probe_open;
     unsigned char url_probe_evidence;
     unsigned char inline_emph_url_closers; /* Inner markers waiting for the outer delimiter. */
-    unsigned char inline_emph_url_host; /* Previous style ended at the host separator. */
     size_t inline_emph_url_suffix_start; /* One-based offset. Zero means no pending suffix. */
     int inline_emph_after_word;
     int inline_emph_parenthesized;

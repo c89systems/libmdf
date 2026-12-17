@@ -194,7 +194,8 @@ Emphasis opened inside a URL must close within the same word. At the first
 whitespace or end of input, an unmatched marker stays literal. For example,
 `/_private` keeps the underscore, `?file=*.txt` keeps the wildcard and
 `?q=*docs*` renders as `?q=docs`. The renderer never reads the following
-word to decide the URL.
+word to decide the URL. With terminal autowrap, brackets in query parameters
+such as `?q=*foo*&a[]=1` stay in the address, which renders as `?q=foo&a[]=1`.
 
 Set `width` to the terminal's physical column count so subsequent words wrap
 from the actual cursor, including delayed wrapping at an exact right edge.

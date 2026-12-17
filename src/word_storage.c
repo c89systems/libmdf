@@ -49,7 +49,7 @@ static void word_note(mdf_word_storage *word, unsigned char byte, size_t offset)
         word->last_scheme = offset + 1;
     }
     if (byte == '<') word->has_angle = 1;
-    if (byte == '?' && word->question == 0) word->question = offset + 1;
+    if (byte == '?') word->has_question = 1;
     if (offset >= 2 && word->numeric_colon == 0 && word->tail[3] == ':' &&
         word->tail[2] >= '0' && word->tail[2] <= '9' && byte >= '0' && byte <= '9')
         word->numeric_colon = offset;
@@ -81,6 +81,7 @@ static void word_discard(mdf_word_storage *word, const char *src, size_t len)
     }
     for (i = 0; i < len; i++) {
         if (word->head_len < sizeof(word->head)) word->head[word->head_len++] = (unsigned char)src[i];
+        if (src[i] == '?') word->discarded_question = 1;
         if (src[i] == '.') word->discarded_dot = 1;
         if (src[i] == '/') {
             word->discarded_slash = 1;
@@ -210,7 +211,7 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
     memset(word->head, 0, sizeof(word->head));
     word->head_len = 0;
     memset(word->tail, 0, sizeof(word->tail));
-    word->question = 0;
+    word->has_question = 0;
     word->numeric_colon = 0;
     word->non_ascii = 0;
     word->has_scheme = 0;

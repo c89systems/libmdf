@@ -29,7 +29,9 @@ typedef struct mdf_word_storage {
     unsigned char discarded_slash;
     unsigned char discarded_colon_slash;
     unsigned char confirmed_url;
-    size_t question;
+    unsigned char has_question;
+    unsigned char discarded_question;
+    unsigned char url_bracket; /* Context carried by the emitted URL prefix. */
     size_t numeric_colon;
     int non_ascii;
     int has_scheme;
