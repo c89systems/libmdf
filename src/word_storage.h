@@ -24,6 +24,7 @@ typedef struct mdf_word_storage {
     unsigned char tail[4];
     /* Lexical state beyond the cut must not change retained layout metadata. */
     char discarded_tail;
+    unsigned char discarded_question;
     unsigned char discarded_dot;
     unsigned char discarded_slash;
     unsigned char discarded_colon_slash;

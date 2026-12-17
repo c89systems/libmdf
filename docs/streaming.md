@@ -188,6 +188,12 @@ applies regardless of the left margin; natural continuation rows have no
 inserted left margin.
 Styled URLs follow the same rule. For recognized URL words, emphasis resets
 are deferred until the complete word has been emitted.
+
+In a URL query, emphasis must close within the same word. At the first
+whitespace or end of input, an unmatched marker stays literal. For example,
+`?file=*.txt` keeps the wildcard and `?q=*docs*` emphasizes `docs`. The
+renderer never reads the following word to decide the query.
+
 Set `width` to the terminal's physical column count so subsequent words wrap
 from the actual cursor, including delayed wrapping at an exact right edge.
 A positive right margin retains hard URL wrapping. OSC8 remains optional and

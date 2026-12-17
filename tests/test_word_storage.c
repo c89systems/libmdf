@@ -952,6 +952,9 @@ static int attached_cutoffs(void)
         const char *markdown;
         const char *visible;
     } cases[] = {
+        {"www.a?q=*.txt", "www.a?q=*.txt"},
+        {"www.a*b*?q=*.txt", "www.ab?q=*.txt"},
+        {"www.a?q=*b*&k=*.txt", "www.a?q=b&k=*.txt"},
         {"www.a**_b_c**/d", "www.a_b_c/d"},
         {"www.a**_b_c_**/d", "www.ab_c/d"},
         {"www.a**__bc**/d", "www.a__bc/d"},

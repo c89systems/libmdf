@@ -2239,6 +2239,7 @@ static int test_url_query_decisions(void)
         "example.com/?next=/a/long/path", "example.com/!next=/a/long/path",
         "//localhost/path?file=foo:bar.txt", "//localhost/path?file=foo,bar.txt",
         "//localhost/path?file=foo;bar.txt", "//localhost/path?a=b&file=test.txt",
+        "https://x.com/?key=1&foo=*.txt", "https://x.com/?foo=*docs",
         "//localhost/path?a=b&amp;file=test.txt"
     };
     mdf_options opts;
@@ -2273,6 +2274,15 @@ static int test_url_query_decisions(void)
         fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "URL finishes");
         fails += expect_write_sequence(&cap, writes, 2, "EOF emits only the newline after a decided URL");
         fails += expect_trace_matches_writes(&cap, "URL trace matches sink");
+        inst->destroy(inst);
+        capture_free(&cap);
+
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+        fails += feed_bytewise(inst, &sink, &cap, urls[i]);
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish URL without a separator");
+        fails += expect_write_sequence(&cap, writes, 2, urls[i]);
+        fails += expect_trace_matches_writes(&cap, "EOF URL trace matches sink");
         inst->destroy(inst);
         capture_free(&cap);
     }
@@ -2355,6 +2365,10 @@ static int test_url_query_markers(void)
         {"https://example.com/a**__b__**", "https://example.com/ab"},
         {"https://example.com/a**__b**/c", "https://example.com/a__b/c"},
         {"https://example.com/a**_b_**/c", "https://example.com/ab/c"},
+        {"https://x.com/?key=1&foo=*.txt", "https://x.com/?key=1&foo=*.txt"},
+        {"https://x.com/?foo=*docs", "https://x.com/?foo=*docs"},
+        {"https://x.com/?foo=_docs", "https://x.com/?foo=_docs"},
+        {"https://x.com/?foo=**docs*", "https://x.com/?foo=**docs*"},
         {"https://x.com/?key=1&foo=*", "https://x.com/?key=1&foo=*"},
         {"https://x.com/?key=1&foo=_", "https://x.com/?key=1&foo=_"},
         {"https://x.com/?key=1&foo=\\*", "https://x.com/?key=1&foo=*"},
@@ -2623,6 +2637,16 @@ static int test_attached_emphasis_left_margin(void)
           "\033[3m\033[34mc\033[0m/d", " ", "ok", "\n"}},
         {"https://x*y*/z_1?a&amp;b ok\n", 13, 5,
          {"  ", "https://x\033[3m\033[34my\033[0m/z_1?a&b", " ", "ok", "\n"}},
+        {"https://x/?q=*docs more* next\n", 80, 7,
+         {"  ", "https://x/?q=*docs", " ", "more*", " ", "next", "\n"}},
+        {"https://x/?q=**docs more** next\n", 80, 7,
+         {"  ", "https://x/?q=**docs", " ", "more**", " ", "next", "\n"}},
+        {"https://x/?q=*docs next\n", 80, 5,
+         {"  ", "https://x/?q=*docs", " ", "next", "\n"}},
+        {"https://x*y*/?q=*.txt", 10, 4,
+         {"  ", "https://x\033[3m\033[34my\033[0m/?q=", "*.txt", "\n"}},
+        {"https://x/?q=*y*&k=*.txt", 10, 4,
+         {"  ", "https://x/?q=\033[3m\033[34my\033[0m&k=", "*.txt", "\n"}},
         {"https://x*y*/z?e=1&x", 13, 3,
          {"  ", "https://x\033[3m\033[34my\033[0m/z?e=1&x", "\n"}},
         {"https://x**_y**/z\n", 13, 3,
