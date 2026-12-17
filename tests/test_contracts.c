@@ -1899,6 +1899,15 @@ static int test_punctuation_and_attached_wrapping(void)
         {"https://x/a\302\240**bold**", 8, 3,
          {"https://x/a\302\240\033[1m\033[1;37mbold", "\033[0m", "\n"}},
         {"https://x/a\302\240hi?end", 80, 3, {"https://x/a\302\240hi?", "end", "\n"}},
+        {"***https://foo.org/a**, abc*", 80, 6,
+         {"\033[1m\033[3m\033[1;35mhttps://foo.org/a", "\033[0m\033[3m\033[34m,", " ", "abc", "\033[0m", "\n"}},
+        {"***abc**, https://foo.org/b*", 80, 6,
+         {"\033[1m\033[3m\033[1;35mabc", "\033[0m\033[3m\033[34m,", " ", "https://foo.org/b", "\033[0m", "\n"}},
+        {"***https://x/a* b**", 80, 5,
+         {"\033[1m\033[3m\033[1;35mhttps://x/a", "\033[0m\033[1m\033[1;37m ", "b", "\033[0m", "\n"}},
+        {"***https://x/a**.b***", 80, 2, {"\033[1m\033[3m\033[1;35mhttps://x/a**.b\033[0m", "\n"}},
+        {"https://x/a\343\200\200*italic* next", 80, 4,
+         {"https://x/a\343\200\200\033[3m\033[34mitalic", "\033[0m ", "next", "\n"}},
         {"*foo https://x/a*. end", 80, 6,
          {"\033[3m\033[34mfoo", " ", "https://x/a\033[0m.", " ", "end", "\n"}},
         {"**foo _https://x/a_,&nbsp;end** plain", 80, 7,
@@ -2619,6 +2628,10 @@ static int test_query_word_budget(void)
             size_t at_join;
             const char *writes[10];
         } joined[] = {
+            {"***https://x/a**\343\200", "\200", "abc* next", 15, 1,
+             {"https://x/a", "\343\200\200a", " ", "next", "\n"}},
+            {"*https://x/a*\342\200", "\257", "abc next", 15, 0,
+             {"https://x/a\342\200\257a", " ", "next", "\n"}},
             {"_ab*", "cd*", "ef_ next", 3, 2, {"ab", "c", " ", "nex", "\n"}},
             {"**ab*", "cd*", "ef** next", 3, 2, {"ab", "c", " ", "nex", "\n"}},
             {"**ab*", "cd*", "ef** next", 2, 1, {"ab", " ", "ne", "\n"}},
@@ -2976,6 +2989,13 @@ static int test_url_markers(void)
         const char *input;
         const char *url;
     } cases[] = {
+        {"*https://x/a*\341\232\200next", "https://x/a\341\232\200next"},
+        {"*https://x/a*\342\200\203next", "https://x/a\342\200\203next"},
+        {"*https://x/a*\342\200\257next", "https://x/a\342\200\257next"},
+        {"*https://x/a*\342\201\237next", "https://x/a\342\201\237next"},
+        {"*https://x/a*\343\200\200next", "https://x/a\343\200\200next"},
+        {"*https://x/a*\343\200\201b*", "https://x/a*\343\200\201b"},
+        {"see\342\200\203https://x/a*b*c", "see\342\200\203https://x/a*b*c"},
         {"*https://x/a*\302\240next", "https://x/a\302\240next"},
         {"*https://x/a*¢b*", "https://x/a*¢b"},
         {"*https://x/a*€b*", "https://x/a*€b"},
@@ -3413,6 +3433,8 @@ static int test_styled_url_boundaries(void)
         const char *writes[7];
         size_t count;
     } cases[] = {
+        {"***https://x/a**", " ", "end*",
+         {"\033[1m\033[3m\033[1;35mhttps://x/a", "\033[0m\033[3m\033[34m ", "end", "\033[0m", "\n"}, 5},
         {"**https://x/a**.", " ", "end",
          {"\033[1m\033[1;37mhttps://x/a\033[0m.", " ", "end", "\n"}, 4},
         {"*https://x/a*.ext*,", " ", "end",

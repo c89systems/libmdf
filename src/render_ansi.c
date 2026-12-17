@@ -16,18 +16,20 @@ enum { ANSI_INLINE_URL_ENTITY = 14 };
 enum ansi_punct_state {
     ANSI_PUNCT_NONE,
     ANSI_PUNCT_QUOTE_ASCII,
-    ANSI_PUNCT_SENTENCE,
-    ANSI_PUNCT_UTF8_E2,
-    ANSI_PUNCT_UTF8_E280,
-    ANSI_PUNCT_UTF8_C2
+    ANSI_PUNCT_SENTENCE
 };
 
 static const char *ansi_punct_prefix(int pending)
 {
     switch (pending) {
-    case ANSI_PUNCT_UTF8_E2: return "\342";
-    case ANSI_PUNCT_UTF8_E280: return "\342\200";
-    case ANSI_PUNCT_UTF8_C2: return "\302";
+    case 0xc2: return "\302";
+    case 0xe1: return "\341";
+    case 0xe19a: return "\341\232";
+    case 0xe2: return "\342";
+    case 0xe280: return "\342\200";
+    case 0xe281: return "\342\201";
+    case 0xe3: return "\343";
+    case 0xe380: return "\343\200";
     default: return NULL;
     }
 }
@@ -114,6 +116,7 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
 static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, char c);
 static int ansi_inline_close_streamed_emphasis(mdf_impl *impl, mdf_sink *sink);
 static int ansi_close_nested_emphasis(mdf_impl *impl, mdf_sink *sink, int skip_extra);
+static int ansi_close_triple_part(mdf_impl *impl, mdf_sink *sink, int count);
 static int ansi_inline_emit_streamed_emphasis_literal_char(mdf_impl *impl, mdf_sink *sink, char c);
 static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c);
 static const char *ansi_inline_nested_emphasis_style(mdf_impl *impl, int nested_count, char *buf, size_t buf_cap);
@@ -3920,6 +3923,9 @@ static int ansi_url_closer_count(const mdf_impl *impl)
 
     run = impl->inline_emph_close_count;
     inner = impl->inline_emph_nested_count;
+    /* A triple opener combines strong and italic. A shorter run can
+     * end just one at a boundary, never inside the address. */
+    if (!inner && impl->inline_emph_count == 3 && run < 3) return run;
     if (run == inner + impl->inline_emph_count) return run;
     if (inner && run >= inner && (run == inner || impl->inline_emph_nested_delim == impl->inline_emph_delim))
         return inner;
@@ -3973,7 +3979,9 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
         count -= impl->inline_emph_nested_count;
         if (ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
     }
-    if (count && ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
+    if (count && count < impl->inline_emph_count) {
+        if (ansi_close_triple_part(impl, sink, count) != 0) return -1;
+    } else if (count && ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
     if (punct || boundary == ANSI_URL_ATTACHED_SUFFIX) {
         if (impl->inline_emph_pending && impl->inline_emph_after_word &&
             ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
@@ -8765,11 +8773,27 @@ static int ansi_literal_underscore(mdf_impl *impl)
     return 0;
 }
 
+static int ansi_resume_outer_style(mdf_impl *impl, const char *closed_style)
+{
+    const char *outer_style;
+    char outer_style_buf[160];
+
+    if (MDF_ANSI_STYLED(impl)) {
+        outer_style = ansi_inline_outer_emphasis_prefix(impl, 0, outer_style_buf, sizeof(outer_style_buf));
+        if (impl->heading_open) {
+            outer_style = ansi_store_owned_inline_style(impl, outer_style);
+            if (outer_style == NULL) return -1;
+        }
+        impl->ansi_pending_inline_style = outer_style;
+        impl->ansi_active_inline_style = NULL;
+        if (closed_style != NULL && closed_style[0] != '\0') impl->ansi_pending_style_reset = 1;
+    }
+    return 0;
+}
+
 static int ansi_close_nested_emphasis(mdf_impl *impl, mdf_sink *sink, int skip_extra)
 {
     const char *closed_style;
-    const char *outer_style;
-    char outer_style_buf[160];
     size_t charged;
 
     /* A nested closer decides the styled segment. Emit it now and keep
@@ -8783,17 +8807,22 @@ static int ansi_close_nested_emphasis(mdf_impl *impl, mdf_sink *sink, int skip_e
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = skip_extra ? -1 : 0;
     impl->inline_emph_nested_saw_space = 0;
-    if (MDF_ANSI_STYLED(impl)) {
-        outer_style = ansi_inline_outer_emphasis_prefix(impl, 0, outer_style_buf, sizeof(outer_style_buf));
-        if (impl->heading_open) {
-            outer_style = ansi_store_owned_inline_style(impl, outer_style);
-            if (outer_style == NULL) return -1;
-        }
-        impl->ansi_pending_inline_style = outer_style;
-        impl->ansi_active_inline_style = NULL;
-        if (closed_style != NULL && closed_style[0] != '\0') impl->ansi_pending_style_reset = 1;
-    }
-    return 0;
+    return ansi_resume_outer_style(impl, closed_style);
+}
+
+/* Only the closing run tells us which layer of a triple was inner.
+ * Emit the combined style once, then resume the remaining layer just
+ * as for a pair of separately opened nested styles. */
+static int ansi_close_triple_part(mdf_impl *impl, mdf_sink *sink, int count)
+{
+    size_t charged;
+
+    charged = ansi_word_charge(impl);
+    impl->inline_emph_close_count = 0;
+    if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
+    impl->inline_emph_count -= count;
+    ansi_carry_word_charge(impl, charged);
+    return ansi_resume_outer_style(impl, mdf_theme_emphasis_strong(impl));
 }
 
 /* A nested opener changes the style within this word. A preceding
@@ -9369,33 +9398,28 @@ static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, cha
 
     pending = impl->ansi_punct_pending;
     byte = (unsigned char)c;
-    attached = 0;
-    switch (pending) {
-    case ANSI_PUNCT_SENTENCE:
+    prefix = ansi_punct_prefix(pending);
+    if (!prefix) {
         if (byte == 0xe2 || byte == 0xc2) {
-            impl->ansi_punct_pending = byte == 0xe2 ? ANSI_PUNCT_UTF8_E2 : ANSI_PUNCT_UTF8_C2;
+            impl->ansi_punct_pending = byte;
             return 1;
         }
         attached = ansi_is_quote_char(c) || c == '!' || c == '?';
-        break;
-    case ANSI_PUNCT_UTF8_E2:
-        if (byte == 0x80) {
-            impl->ansi_punct_pending = ANSI_PUNCT_UTF8_E280;
+    } else {
+        int step;
+
+        step = mdf_unicode_space_step(pending, byte);
+        if (step > 0xff && (impl->inline_mode == 5 || step == 0xe280)) {
+            impl->ansi_punct_pending = step;
             return 1;
         }
-        break;
-    case ANSI_PUNCT_UTF8_E280:
-        attached = byte >= 0x80 && byte <= 0xbf &&
-                   ansi_is_quote_codepoint(0x2000u + byte - 0x80u);
-        break;
-    case ANSI_PUNCT_UTF8_C2:
-        attached = byte == 0xa0;
-        break;
+        attached = (pending == 0xe280 && byte >= 0x80 && byte <= 0xbf &&
+                    ansi_is_quote_codepoint(0x2000u + byte - 0x80u)) ||
+                   (step < 0 && (pending == 0xc2 || impl->inline_mode == 5));
     }
-    prefix = ansi_punct_prefix(pending);
     impl->ansi_punct_pending = ANSI_PUNCT_NONE;
     if (prefix && impl->inline_mode == 5 && impl->inline_emph_close_count) {
-        /* A quote or NBSP ends the style. Other code points stay in
+        /* A quote or Unicode space ends the style. Other code points stay in
          * the address together with the preceding literal markers. */
         if (ansi_resolve_url_delimiter(impl, sink, attached ? ANSI_URL_ATTACHED_SUFFIX : ANSI_URL_CONTINUES) != 0)
             return -1;
@@ -9905,8 +9929,8 @@ ansi_case5_reprocess:
                         impl->inline_url_punct = c;
                         break;
                     }
-                    if ((unsigned char)c == 0xc2 || (unsigned char)c == 0xe2) {
-                        impl->ansi_punct_pending = (unsigned char)c == 0xc2 ? ANSI_PUNCT_UTF8_C2 : ANSI_PUNCT_UTF8_E2;
+                    if ((unsigned char)c >= 0x80 && mdf_unicode_space_step(0, (unsigned char)c)) {
+                        impl->ansi_punct_pending = (unsigned char)c;
                         break;
                     }
                     /* Only a space or quote entity can end the style.
@@ -10018,6 +10042,12 @@ ansi_case5_reprocess:
                 goto ansi_case5_reprocess;
             }
 ansi_case5_content:
+            if (impl->inline_emph_count == 3 && !impl->inline_emph_nested_delim &&
+                impl->inline_emph_close_count > 0 && impl->inline_emph_close_count < 3 &&
+                (isspace((unsigned char)c) || ansi_attached_punct_char(c) || ansi_is_closing_punct_char(c))) {
+                if (ansi_close_triple_part(impl, sink, impl->inline_emph_close_count) != 0) return -1;
+                goto ansi_case5_reprocess;
+            }
             if (impl->inline_emph_close_count > 0 && c != impl->inline_emph_delim &&
                 (impl->inline_emph_close_count >= impl->inline_emph_count ||
                  (!impl->inline_emph_nested_delim && c != ' ' && c != '\t' && c != '\n'))) {

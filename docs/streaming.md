@@ -142,7 +142,8 @@ ANSI recognizes a bare address at the start of a word by a contiguous
 `http://`, `https://`, `ftp://`, `git://`, `//` or `www.` prefix. Matching is
 ASCII case-insensitive. This needs at most eight bytes of prefix information
 from the current word. Whitespace ends the address, even when a nonbreaking
-space keeps the following text in the same layout word. Markdown styling
+space keeps the following text in the same layout word. This includes Unicode
+spaces such as U+2003, U+202F and U+3000. Markdown styling
 and address recognition restart after that whitespace. The joined text
 shares one word budget. A dotted path such as
 `example.com/docs` wraps as ordinary text. Use `<https://example.com/docs>`
@@ -234,6 +235,10 @@ Markdown link with a styled label when only part of the text needs emphasis.
 | `**https://example**.com/path` | `https://example**.com/path` |
 | `*https://x/a*?!` | `https://x/a*?!` |
 
+A triple opener applies both bold and italic. At a boundary, one or two
+matching markers close the corresponding style and leave the other active.
+For example, in `***https://x/a**, abc*` the comma and abc stay italic.
+
 A matching run closes the enclosing style at a boundary, optionally before
 one trailing punctuation character (`.`, `,`, `;`, `:`, `!`, `?`, `)`, `]` or `}`).
 That character stays outside the closed style. For example, the period in
@@ -244,7 +249,7 @@ code, an explicit link or the end of input can settle a closing run.
 A no-break space or a recognized space or quote entity can also end the
 style. A query such as `*https://x/a*&q=v*` preserves `*&q=v`.
 
-The last two examples leave the opening style unmatched. As with other
+The last two rows of the table leave the opening style unmatched. As with other
 streamed emphasis, the next ordinary space emits the word immediately.
 The style continues until a matching closer or the block ends. The renderer
 never restores an opener after emission. The terminal-wrapped-links goldens

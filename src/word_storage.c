@@ -1,4 +1,5 @@
 #include "render_internal.h"
+#include "unicode_classify.h"
 
 static int word_fail(mdf_impl *impl, mdf_word_storage *word, const char *message)
 {
@@ -71,9 +72,18 @@ int mdf_word_pending_scheme(const mdf_word_storage *word)
            (word->head_len == 6 && word_prefix_matches(word->head, 6, "https:"));
 }
 
-static void word_note_syntax(mdf_word_storage *word, unsigned char prev, unsigned char byte, size_t offset)
+static void word_note_syntax(mdf_word_storage *word, unsigned char byte, size_t offset)
 {
-    if (byte == ' ' || byte == '\t' || (byte == 0xa0 && prev == 0xc2)) {
+    int space;
+
+    /* Unicode spaces restart address recognition within the same layout
+     * word, even across feed boundaries and discarded bytes. */
+    space = 0;
+    if (word->space_prefix || (byte >= 0xc2 && byte <= 0xe3)) {
+        space = mdf_unicode_space_step(word->space_prefix, byte);
+        word->space_prefix = space > 0 ? (unsigned short)space : 0;
+    }
+    if (byte == ' ' || byte == '\t' || space < 0) {
         if (!word->previous_url)
             word->previous_url = (unsigned char)mdf_word_url_prefix(word->head, word->head_len);
         word->head_offset = offset + 1;
@@ -85,7 +95,7 @@ static void word_note_syntax(mdf_word_storage *word, unsigned char prev, unsigne
 
 static void word_note(mdf_word_storage *word, unsigned char byte, size_t offset)
 {
-    word_note_syntax(word, word->tail[3], byte, offset);
+    word_note_syntax(word, byte, offset);
     if (byte >= 0x80) word->non_ascii = 1;
     if (byte == '<') word->has_angle = 1;
     if (byte == '?') word->has_question = 1;
@@ -112,13 +122,8 @@ static int word_make_file(mdf_impl *impl, mdf_word_storage *word)
 static void word_discard(mdf_word_storage *word, const char *src, size_t len)
 {
     size_t i;
-    unsigned char prev;
 
-    prev = word->truncated ? (unsigned char)word->discarded_tail : word->tail[3];
-    for (i = 0; i < len; i++) {
-        word_note_syntax(word, prev, (unsigned char)src[i], word->len);
-        prev = (unsigned char)src[i];
-    }
+    for (i = 0; i < len; i++) word_note_syntax(word, (unsigned char)src[i], word->len);
     word->truncated = 1;
     if (len) word->discarded_tail = src[len - 1];
 }
@@ -242,6 +247,7 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
     memset(word->head, 0, sizeof(word->head));
     word->head_len = 0;
     memset(word->tail, 0, sizeof(word->tail));
+    word->space_prefix = 0;
     word->head_offset = 0;
     word->previous_url = 0;
     word->has_question = 0;

@@ -22,6 +22,7 @@ typedef struct mdf_word_storage {
     mdf_status status;
     size_t head_offset; /* Start of the current whitespace-delimited prefix. */
     unsigned char head[8]; /* Lexical prefix, even at smaller word limits. */
+    unsigned short space_prefix;
     unsigned char head_len;
     unsigned char tail[4];
     /* Lexical state beyond the cut must not change retained layout metadata. */
