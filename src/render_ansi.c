@@ -9492,6 +9492,7 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
     size_t i;
     char c;
     int consumed;
+    int literal_underscore;
 
     for (i = 0; i < len; i++) {
         c = src[i];
@@ -9687,14 +9688,13 @@ reprocess_inline_char:
                 if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
                 break;
             }
+            /* Classify once in source order. In *a*&nbsp;_label_ the
+             * NBSP opens a new lexical word even though emitting the
+             * earlier style makes 'a' the last byte at the sink. */
+            literal_underscore = c == '_' && ansi_literal_underscore(impl);
             if (impl->inline_emph_pending) {
-                if (!impl->inline_emph_after_word && c == '_' && ansi_literal_underscore(impl)) {
-                    if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
-                    impl->ansi_literal_underscore_run = 1;
-                    continue;
-                }
                 if (impl->inline_emph_after_word || c == ' ' || c == '\n' ||
-                    c == '<' || c == '[' || c == '`' || c == '*' || c == '_') {
+                    c == '<' || c == '[' || c == '`' || c == '*' || (c == '_' && !literal_underscore)) {
                     size_t charged;
 
                     /* A leading style can leave a plain suffix pending. Carry
@@ -9718,7 +9718,7 @@ reprocess_inline_char:
                 ansi_begin_inline_link_text(impl, 0);
             } else if (c == '`') {
                 ansi_begin_inline_code_open(impl);
-            } else if (c == '_' && ansi_literal_underscore(impl)) {
+            } else if (literal_underscore) {
                 /* An intraword underscore run cannot open emphasis. Keep it
                  * in the pending word, including across input fragments. */
                 if (ansi_write_visible_char(impl, sink, c) != 0) {

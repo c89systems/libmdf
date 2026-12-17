@@ -2292,6 +2292,8 @@ static int test_url_transition_decisions(void)
         const char *writes[3];
     } cases[] = {
         {"*https://x/a*&nbsp;", "*", "*next**", {"https://x/a ", "next"}},
+        {"*a*&nbsp;", "_", "www.x/a*b*c_", {"a", " www.x/a*b*c"}},
+        {"*a*\302\240", "_", "www.x/a*b*c_", {"a", "\302\240www.x/a*b*c"}},
         {"ht**tps**", ":", "//example.com", {"https", ":", "//example.com"}},
         {"w*w*", "w", ".example.com", {"ww", "w.example.com"}},
         {"a*b*", "c", "de", {"ab", "cde"}},
@@ -2740,6 +2742,11 @@ static int test_url_transitions(void)
         const char *output;
     } cases[] = {
         {"*https://x/a*&nbsp;**next** plain", "https://x/a next plain\n"},
+        {"*a*&nbsp;_www.x/a*b*c_ end", "a www.x/a*b*c end\n"},
+        {"*a*\302\240_www.x/a*b*c_ end", "a\302\240www.x/a*b*c end\n"},
+        {"**a**&#160;__https://x/a*b*c__ end", "a https://x/a*b*c end\n"},
+        {"*a*&nbsp;_label_ end", "a label end\n"},
+        {"*a*_label_ end", "a_label_ end\n"},
         {"**https://x/a**&#160;next plain", "https://x/a next plain\n"},
         {"*https://x/a*&#xa0;next plain", "https://x/a next plain\n"},
         {"*https://x/a*&#xA0;next plain", "https://x/a next plain\n"},
