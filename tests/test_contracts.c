@@ -1914,6 +1914,9 @@ static int test_punctuation_and_attached_wrapping(void)
          {"here", " ", "ABCD\033[3m\033[34mb", "\033[0m", "\n", "\033[3m\033[34myzabcdef", "\033[0m", "\n", "end", "\n"}},
         {"here ABCDb*yzabcdef* end", 10, 9,
          {"here", "\n", "ABCDb", "\n", "\033[3m\033[34myzabcdef", "\033[0m", "\n", "end", "\n"}},
+        {"**x**<42 is true", 80, 7,
+         {"\033[1m\033[1;37mx", "\033[0m<42", " ", "is", " ", "true", "\n"}},
+        {"*x*<42\n", 80, 3, {"\033[3m\033[34mx", "\033[0m<42", "\n"}},
         {"Near ax*text*\n", 10, 5, {"Near", "\n", "ax\033[3m\033[34mtext", "\033[0m", "\n"}},
     };
     static const size_t fragments[] = {1, 7, 4096};
@@ -1941,6 +1944,48 @@ static int test_punctuation_and_attached_wrapping(void)
             capture_free(&cap);
         }
         if (fails != before) fprintf(stderr, "  input: %s", cases[i].markdown);
+    }
+    return fails;
+}
+
+static int test_less_than_after_emphasis(void)
+{
+    static const char *const writes[] = {"x", "<42", " ", "is", " ", "true", "\n"};
+    static const char *const eof_writes[] = {"x", "<42", "\n"};
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    int eof;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (eof = 0; eof <= 1; eof++) {
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+        fails += feed_bytewise(inst, &sink, &cap, "**x**");
+        fails += expect(cap.write_count == 0, "emphasis can still attach to a suffix");
+        fails += feed_checked_byte(inst, &sink, &cap, "<");
+        fails += expect_write_sequence(&cap, writes, 1, "less-than decides the preceding style");
+        fails += feed_bytewise(inst, &sink, &cap, "42");
+        fails += expect_write_sequence(&cap, writes, 1, "candidate remains pending until its boundary");
+        if (!eof) {
+            fails += feed_checked_byte(inst, &sink, &cap, " ");
+            fails += expect_write_sequence(&cap, writes, 2, "space decides the literal expression");
+            fails += feed_bytewise(inst, &sink, &cap, "is true");
+        }
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish less-than expression");
+        fails += expect_write_sequence(&cap, eof ? eof_writes : writes, eof ? 3 : 7, "preserve less-than expression");
+        fails += expect_trace_matches_writes(&cap, "less-than expression traces match writes");
+        inst->destroy(inst);
+        capture_free(&cap);
     }
     return fails;
 }
@@ -3131,6 +3176,9 @@ static int test_attached_word_storage_decisions(void)
     static const char terminal[] = "https://x.co/*abc*/def\n";
     static const char *const adjacent_words[] = {"here", " ", "ABCDb", "\n", "yzabcdef", "\n", "more", " ", "end", "\n"};
     static const char *const adjacent_words_file[] = {"here", " ", "ABCDb", "\n", "yzabc", "def", "\n", "more", " ", "end", "\n"};
+    static const char *const comparison[] = {"x", "<42", " ", "is", " ", "true", "\n"};
+    static const char *const less_eof[] = {"x", "<42", "\n"};
+    static const char *const less_link[] = {"x", "https://example.com", " ", "next", "\n"};
     static const char *const quoted_file[] = {"\"", "\033[1m\033[1;37mhttps://example.com", "\033[0m\"", "\n"};
     static const char *const scheme_file[] = {"https", "://example.com/abc", "\n"};
     static const char *const literal_path[] = {"https://example.org/R&D/_private", " ", "next", "\n"};
@@ -3216,6 +3264,9 @@ static int test_attached_word_storage_decisions(void)
         {"here ABCD*b**yzabcdef more* end", 4096, 10, 0, adjacent_words, 10},
         {"here ABCD*b**yzabcdef more* end", 5, 10, 0, adjacent_words_file, 11},
         {"**https://example**.com/path\n", 4096, 8, 1, leading_domain, 2},
+        {"**x**<42 is true", 4096, 80, 0, comparison, 7},
+        {"**x**<42", 4096, 80, 0, less_eof, 3},
+        {"**x**<https://example.com> next", 4096, 80, 0, less_link, 5},
         {"**https://x**/z*y*abc\n", 4096, 8, 1, leading_url, 3},
         {"**https://x**/z*y*abc\n", 4, 8, 1, leading_file, 4},
         {"https*://example.com/abc*\n", 4, 14, 1, scheme_file, 3},
@@ -10348,6 +10399,7 @@ int main(int argc, char **argv)
     fails += test_one_column_continuations();
     fails += test_punctuation_display_columns();
     fails += test_punctuation_and_attached_wrapping();
+    fails += test_less_than_after_emphasis();
     fails += test_adjacent_style_boundaries();
     fails += test_punctuation_before_styled_url();
     fails += test_attached_emphasis_left_margin();

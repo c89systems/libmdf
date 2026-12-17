@@ -4215,9 +4215,9 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
     /* Replay can leave the last span pending after emitting its prefix. */
     probing = impl->url_probe.len != 0;
     if (ansi_resolve_inline_probes(impl, sink) != 0) return -1;
-    /* A real space rejects an incomplete entity, including one cut by
-     * the word limit. A geometry change alone cannot make that decision. */
-    if ((impl->inline_mode == 6 || ansi_literal_attached_marker(impl, 0)) &&
+    /* A real space rejects an incomplete entity or autolink. A geometry
+     * change alone cannot make that decision. */
+    if ((impl->inline_mode == 6 || impl->inline_mode == 7 || ansi_literal_attached_marker(impl, 0)) &&
         ansi_inline_flush_literal(impl, sink) != 0) return -1;
     /* The space decides a styled word even while the parser still owns
      * the separator. An open span is not a reason to hold the word. */
@@ -10466,7 +10466,7 @@ reprocess_inline_char:
                         continue;
                     }
                 } else if (impl->inline_emph_after_word || c == ' ' || c == '\n' ||
-                           c == '[' || c == '`' || c == '*' || c == '_') {
+                           c == '<' || c == '[' || c == '`' || c == '*' || c == '_') {
                     if (ansi_inline_emit_pending_emphasis(impl, sink, impl->inline_emph_after_word ? 0 : ansi_pending_word_columns(impl)) != 0) return -1;
                     if (impl->inline_mode == 0 && c != ' ' && c != '\n') {
                         impl->ansi_active_inline_style = NULL;
