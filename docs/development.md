@@ -33,6 +33,9 @@ Bootlin collections; Darwin cross builds use the prepared osxcross SDK and pinne
 host MIG helper. `CPKT_TOOLCHAIN_CACHE` and `CPKT_DEPENDENCY_CACHE` overrides use
 this checkout's owned `build/` or `.cache/` paths, or the declared global cpkt cache
 (default `~/.cache/cpkt`, with separate `toolchains/` and `deps/` directories).
+When `XDG_CACHE_HOME` or `HOME` selects a cache in this checkout, the same
+local ownership and symlink checks apply. An external alias into the checkout
+cannot serve as a shared cache.
 Linux compiler collections resolve under `~/.cache/cpkt/toolchains/roots/` by
 default; dependency archives use `~/.cache/cpkt/deps/`. Clang/LLVM and the
 developer-prepared osxcross/Apple SDK remain workstation prerequisites.

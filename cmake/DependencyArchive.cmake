@@ -47,10 +47,11 @@ function(libmdf_dependency_archive name url digest output)
   set(archive_dir "${cache}/archives/sha256/${digest}")
   set(archive "${archive_dir}/${name}")
   set(lock "${cache}/locks/${digest}.lock")
-  if(NOT cache STREQUAL global_cache)
-    execute_process(COMMAND "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts/require_build_path.sh"
-      --local-cache "${archive}" "${archive}.tmp" "${lock}" COMMAND_ERROR_IS_FATAL ANY)
-  endif()
+  # The environment default can itself be local. Validate it before a
+  # cache hit or a write, using the same ownership rule as toolchains.
+  execute_process(COMMAND "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts/require_build_path.sh"
+    --dependency-cache "${cache}" "${global_cache}" "${archive}" "${archive}.tmp" "${lock}"
+    COMMAND_ERROR_IS_FATAL ANY)
   libmdf_find_cached_archive("${archive}" "${digest}" cached)
   if(cached STREQUAL "")
     file(MAKE_DIRECTORY "${archive_dir}" "${cache}/locks")

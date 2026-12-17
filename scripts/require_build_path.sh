@@ -3,9 +3,10 @@
 set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 kind=build
+shared=
+cache=
 case "${1:-}" in
   --toolchain-cache)
-    shared=
     if [[ -n ${XDG_CACHE_HOME:-} ]]; then
       shared="${XDG_CACHE_HOME%/}/cpkt/toolchains"
     elif [[ -n ${HOME:-} ]]; then
@@ -14,13 +15,12 @@ case "${1:-}" in
     cache=${CPKT_TOOLCHAIN_CACHE:-$shared}
     cache=${cache%/}
     [[ $cache == /* ]] || { printf 'Toolchain cache requires an absolute path\n' >&2; exit 1; }
-    if [[ $cache == "$shared" ]]; then exit 0; fi
     kind=toolchain-cache
     set -- "$cache/roots" "$cache/archives" "$cache/locks"
     ;;
   --artifact) kind=artifact; shift;;
   --artifact-directory) kind=artifact-directory; shift;;
-  --local-cache) kind=local-cache; shift;;
+  --dependency-cache) kind=local-cache; cache=$2; shared=$3; shift 3;;
   --verification-input) kind=verification-input; shift;;
 esac
 outside=
@@ -28,7 +28,19 @@ if [[ $kind == artifact && ${1:-} == --outside && $# -ge 2 ]]; then
   outside=$2
   shift 2
 fi
-[[ $# -ge 1 ]] || { printf 'usage: require_build_path.sh [--artifact [--outside <staging>] | --artifact-directory | --local-cache | --verification-input] <path>...\n' >&2; exit 2; }
+[[ $# -ge 1 ]] || { printf 'usage: require_build_path.sh [--artifact [--outside <staging>] | --artifact-directory | --dependency-cache <selected> <default> | --verification-input] <path>...\n' >&2; exit 2; }
+if [[ -n $cache && $cache == "$shared" && $cache != "$root" && $cache != "$root/"* ]]; then
+  # XDG_CACHE_HOME and HOME select a default, not an ownership exemption.
+  # Resolve aliases even before provisioning has created the final paths.
+  physical=$(realpath -m -- "$cache" "$@")
+  while IFS= read -r entry; do
+    if [[ $entry == "$root" || $entry == "$root/"* ]]; then
+      printf 'Shared cache resolves inside the checkout: %s\n' "$entry" >&2
+      exit 1
+    fi
+  done <<< "$physical"
+  exit 0
+fi
 if [[ $kind == verification-input ]]; then
   for directory; do
     # Follow symlinks before ".." just as the archive reads do. Logical
