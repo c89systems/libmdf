@@ -26,6 +26,7 @@ typedef struct mdf_word_storage {
     /* Lexical state beyond the cut must not change retained layout metadata. */
     char discarded_tail;
     unsigned char has_question;
+    unsigned char url_path; /* Path, query or fragment after a recognized host prefix. */
     size_t numeric_colon;
     int non_ascii;
     size_t last_scheme;

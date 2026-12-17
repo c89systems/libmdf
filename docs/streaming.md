@@ -207,8 +207,10 @@ or `**https://example.com**`. Within a recognized bare address, stars and
 underscores are literal. For example, `**https://example.com/?q=_docs_**`
 displays `https://example.com/?q=_docs_` in bold. A matching closing run can
 end the surrounding style. One punctuation byte may remain undecided
-after that run to distinguish a wildcard before a file extension from a
-sentence-ending period. Each space decides the preceding word even if the
+in a path or query to distinguish a wildcard before a file extension from a
+sentence-ending period. For example, `*https://x/foo*.md*` preserves the
+wildcard in `foo*.md`. The active style supplies the closing delimiter even
+inside nested emphasis. Each space decides the preceding word while the
 style continues.
 
 A prefix split by Markdown, as in `ht**tps**://example.com`, follows ordinary

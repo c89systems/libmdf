@@ -1843,6 +1843,11 @@ static int test_punctuation_and_attached_wrapping(void)
     } cases[] = {
         {"*http://example.com*", 8, 2, {"\033[3m\033[34mhttp://example.com\033[0m", "\n"}},
         {"**https://example.com**", 8, 2, {"\033[1m\033[1;37mhttps://example.com\033[0m", "\n"}},
+        {"*https://x/foo*.md*", 8, 2, {"\033[3m\033[34mhttps://x/foo*.md\033[0m", "\n"}},
+        {"*https://x/foo*.md* next", 80, 4,
+         {"\033[3m\033[34mhttps://x/foo*.md\033[0m", " ", "next", "\n"}},
+        {"*foo _https://x/a*b*c_ end*", 80, 7,
+         {"\033[3m\033[34mfoo", " ", "\033[0mhttps://x/a*b*c", "\033[3m\033[34m ", "end", "\033[0m", "\n"}},
         {"*https://x/*.txt*", 8, 2, {"\033[3m\033[34mhttps://x/*.txt\033[0m", "\n"}},
         {"*https://x/*?foo=1*", 8, 2, {"\033[3m\033[34mhttps://x/*?foo=1\033[0m", "\n"}},
         {"*https://x/*€foo*", 8, 2, {"\033[3m\033[34mhttps://x/*€foo\033[0m", "\n"}},
@@ -2617,6 +2622,11 @@ static int test_url_transitions(void)
         const char *markdown;
         const char *output;
     } cases[] = {
+        {"*foo _https://x/a*b*c_ end*", "foo https://x/a*b*c end\n"},
+        {"**foo *https://x/a*b*c* end**", "foo https://x/a*b*c end\n"},
+        {"*foo _https://x/a_b_c_ end*", "foo https://x/a_b_c end\n"},
+        {"**foo *https://x/foo*.md* end**", "foo https://x/foo*.md end\n"},
+        {"**_https://x/a*b*c_**", "https://x/a*b*c\n"},
         {"https://x/?q=*.txt[link](url) next", "https://x/?q=*.txtlink (url) next\n"},
         {"https://x/_private[docs](dest) next", "https://x/_privatedocs (dest) next\n"},
         {"https://x/?q=*[0][docs](dest) next", "https://x/?q=*[0]docs (dest) next\n"},
@@ -2706,6 +2716,11 @@ static int test_url_markers(void)
         const char *input;
         const char *url;
     } cases[] = {
+        {"*https://x/foo*.md*", "https://x/foo*.md"},
+        {"**https://x/foo**.md**", "https://x/foo**.md"},
+        {"*https://x?q=foo*.txt*", "https://x?q=foo*.txt"},
+        {"*www.example.com/foo*.md*", "www.example.com/foo*.md"},
+        {"*//localhost/foo*.md*", "//localhost/foo*.md"},
         {"*https://x/*.txt*", "https://x/*.txt"},
         {"**https://x/**.txt**", "https://x/**.txt"},
         {"*https://x/*?foo=1*", "https://x/*?foo=1"},
@@ -3087,6 +3102,50 @@ static int test_bare_and_explicit_addresses(void)
             capture_free(&split);
             capture_free(&whole);
         }
+    }
+    return fails;
+}
+
+static int test_nested_url_boundary(void)
+{
+    static const char *const writes[] = {"foo", " ", "https://x/a*b*c", " ", "end", "\n"};
+    static const char *const tails[] = {"_ end*", " end_*"};
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 80;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(tails) / sizeof(tails[0]); i++) {
+        const char *p;
+
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += feed_bytewise(inst, &sink, &cap, "*foo ");
+        fails += expect_write_sequence(&cap, writes, 1, "outer word emits at the first space");
+        fails += feed_bytewise(inst, &sink, &cap, "_https://x/a*b*c");
+        p = tails[i];
+        if (*p == '_') fails += feed_checked_byte(inst, &sink, &cap, p++);
+        fails += expect_write_sequence(&cap, writes, 2, "nested URL waits for the boundary");
+        fails += feed_checked_byte(inst, &sink, &cap, p++);
+        fails += expect_write_sequence(&cap, writes, 3, "space commits address even inside an open style");
+        fails += expect_trace_matches_writes(&cap, "nested URL trace agrees at the deciding byte");
+        fails += feed_bytewise(inst, &sink, &cap, p);
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish nested address");
+        fails += expect_write_sequence(&cap, writes, 6, "resume text after the nested address");
+        fails += expect_trace_matches_writes(&cap, "nested address emissions match writes");
+        inst->destroy(inst);
+        capture_free(&cap);
     }
     return fails;
 }
@@ -10559,6 +10618,7 @@ int main(int argc, char **argv)
     fails += test_markup_after_emphasis();
     fails += test_url_markers();
     fails += test_url_transitions();
+    fails += test_nested_url_boundary();
     fails += test_bare_and_explicit_addresses();
     fails += test_url_span_placements();
     fails += test_attached_url_decisions(0) + test_attached_url_decisions(1);
