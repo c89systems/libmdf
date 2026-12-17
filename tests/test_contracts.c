@@ -2866,6 +2866,59 @@ static int test_url_transitions(void)
     return fails;
 }
 
+static int test_unclosed_url_label(void)
+{
+    static const struct {
+        const char *input;
+        const char *visible;
+    } cases[] = {
+        {"*https://host/foo[abc*&", "https://host/foo[abc*&"},
+        {"*https://host/foo[abc*&n", "https://host/foo[abc*&n"},
+        {"*https://host/foo[abc*.", "https://host/foo[abc."},
+        {"*https://host/foo[abc*\\", "https://host/foo[abc*\\"},
+        {"*https://host/foo[abc*", "https://host/foo[abc"}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    capture cap;
+    mdf *inst;
+    size_t i;
+    int paragraph;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *writes[] = {NULL, "\n", "\n", "next", "\n"};
+
+        writes[0] = cases[i].visible;
+        for (paragraph = 0; paragraph <= 1; paragraph++) {
+            memset(&cap, 0, sizeof(cap));
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+            fails += feed_bytewise(inst, &sink, &cap, cases[i].input);
+            fails += expect(!cap.write_count && !cap.trace_count, "URL label can still become a link");
+            if (paragraph) {
+                fails += feed_bytewise(inst, &sink, &cap, "\n\n");
+                fails += expect_write_sequence(&cap, writes, 1, cases[i].input);
+                fails += expect_trace_matches_writes(&cap, "paragraph decides the URL before the next feed");
+                fails += feed_bytewise(inst, &sink, &cap, "next");
+            }
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish unclosed URL label");
+            fails += expect_write_sequence(&cap, writes, paragraph ? 5 : 2, cases[i].input);
+            fails += expect_trace_matches_writes(&cap, "unclosed URL label writes match traces");
+            inst->destroy(inst);
+            capture_free(&cap);
+        }
+    }
+    return fails;
+}
+
 static int test_url_markers(void)
 {
     static const struct {
@@ -10977,6 +11030,7 @@ int main(int argc, char **argv)
         setlocale(LC_CTYPE, "C");
     }
     fails += test_markup_after_emphasis();
+    fails += test_unclosed_url_label();
     fails += test_url_markers();
     fails += test_url_transitions();
     fails += test_styled_url_boundaries();

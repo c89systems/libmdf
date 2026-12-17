@@ -5342,12 +5342,15 @@ static int ansi_restore_literal_link(mdf_impl *impl, mdf_sink *sink)
 
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
 {
-    if (ansi_resolve_inline_boundary(impl, sink) != 0) return -1;
+    /* At a block boundary even an unclosed label belongs to the URL.
+     * Return its undecided bytes (including a trailing escape) first.
+     * They can end in an entity, punctuation or a closing style run. */
     if (impl->ansi_escape_pending) {
         impl->ansi_escape_pending = 0;
         if (ansi_process_escaped_char(impl, sink, '\\') != 0) return -1;
     }
     if (impl->inline_url_bracket && ansi_restore_url_bracket(impl, sink) != 0) return -1;
+    if (ansi_resolve_inline_boundary(impl, sink) != 0) return -1;
     if (ansi_flush_link_tail(impl, sink) != 0) return -1;
     if (ansi_flush_pending_exact_fallback(impl, sink, '\0') != 0) return -1;
     if (ansi_emit_pending_html_nbsp(impl, sink, '\0') != 0) return -1;
