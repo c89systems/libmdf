@@ -1050,6 +1050,8 @@ static int attached_word_storage(void)
         size_t writes;
         const char *decided;
     } cases[] = {
+        {12, 1, "see\302\240", 0, "https://x/a*b*c", "  see\302\240https:/ after\n", 0, ""},
+        {12, 1, "see&nbsp;", 0, "www.x/a*b*c", "  see www.x/a* after\n", 0, ""},
         {0, 0, "//b?", MDF_WORD_FILE_MAX, "q.xyz", "zzzz after\n", 0, ""},
         {12, 1, "//b?", 4, "q.xyZ", "  //b?zzzzq.xy after\n", 0, ""},
         {4, 0, "//b!", 8, "q.xyz", "  //b!zzzzzzzzq.xyz after\n", 0, ""},

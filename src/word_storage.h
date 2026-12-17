@@ -20,13 +20,14 @@ typedef struct mdf_word_storage {
     int append_position;
     int truncated;
     mdf_status status;
-    unsigned char head[8]; /* First input bytes, even at smaller word limits. */
+    size_t head_offset; /* Start of the current whitespace-delimited prefix. */
+    unsigned char head[8]; /* Lexical prefix, even at smaller word limits. */
     unsigned char head_len;
     unsigned char tail[4];
     /* Lexical state beyond the cut must not change retained layout metadata. */
     char discarded_tail;
     unsigned char has_question;
-    unsigned char url_ended; /* Whitespace within a single layout word. */
+    unsigned char previous_url; /* First URL prefix length before nonbreaking whitespace. */
     unsigned char url_path; /* Path, query or fragment after a recognized host prefix. */
     size_t group_depth; /* Open parentheses, brackets and braces in this word. */
     size_t numeric_colon;
@@ -50,6 +51,8 @@ typedef struct mdf_text_view {
 } mdf_text_view;
 
 struct mdf_impl;
+size_t mdf_word_url_prefix(const unsigned char *s, size_t len);
+int mdf_word_pending_scheme(const mdf_word_storage *word);
 int mdf_word_append(struct mdf_impl *impl, mdf_word_storage *word, const char *src, size_t len);
 /* Include an earlier segment in this word's memory and spool budgets. */
 int mdf_word_append_after(struct mdf_impl *impl, mdf_word_storage *word, size_t prefix_len,

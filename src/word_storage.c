@@ -1,4 +1,5 @@
 #include "render_internal.h"
+#include <ctype.h>
 
 static int word_fail(mdf_impl *impl, mdf_word_storage *word, const char *message)
 {
@@ -33,7 +34,39 @@ static int word_reserve(mdf_impl *impl, mdf_word_storage *word, size_t need)
     return 0;
 }
 
-static void word_note_syntax(mdf_word_storage *word, unsigned char prev, unsigned char byte)
+/* Only the beginning of a single contiguous word can establish a bare
+ * address. The head also covers prefixes cut by the caller's word limit. */
+static int word_prefix_matches(const unsigned char *s, size_t len, const char *prefix)
+{
+    size_t i;
+
+    for (i = 0; prefix[i]; i++) {
+        if (i >= len || tolower(s[i]) != prefix[i]) return 0;
+    }
+    return 1;
+}
+
+size_t mdf_word_url_prefix(const unsigned char *s, size_t len)
+{
+    if (len < 2) return 0;
+    if (s[0] == '/' && s[1] == '/') return 2;
+    if (s[0] == 'w' || s[0] == 'W') return word_prefix_matches(s, len, "www.") ? 4 : 0;
+    if (s[0] == 'f' || s[0] == 'F') return word_prefix_matches(s, len, "ftp://") ? 6 : 0;
+    if (s[0] == 'g' || s[0] == 'G') return word_prefix_matches(s, len, "git://") ? 6 : 0;
+    if (s[0] != 'h' && s[0] != 'H') return 0;
+    if (word_prefix_matches(s, len, "https://")) return 8;
+    return word_prefix_matches(s, len, "http://") ? 7 : 0;
+}
+
+int mdf_word_pending_scheme(const mdf_word_storage *word)
+{
+    return (word->head_len == 4 && (word_prefix_matches(word->head, 4, "ftp:") ||
+                                    word_prefix_matches(word->head, 4, "git:"))) ||
+           (word->head_len == 5 && word_prefix_matches(word->head, 5, "http:")) ||
+           (word->head_len == 6 && word_prefix_matches(word->head, 6, "https:"));
+}
+
+static void word_note_syntax(mdf_word_storage *word, unsigned char prev, unsigned char byte, size_t offset)
 {
     switch (byte) {
     case '(': case '[': case '{':
@@ -43,18 +76,21 @@ static void word_note_syntax(mdf_word_storage *word, unsigned char prev, unsigne
         if (word->group_depth) word->group_depth--;
         break;
     case ' ': case '\t': case 0xa0:
-        if (byte != 0xa0 || prev == 0xc2) word->url_ended = 1;
-        break;
+        if (byte == 0xa0 && prev != 0xc2) break;
+        if (!word->previous_url)
+            word->previous_url = (unsigned char)mdf_word_url_prefix(word->head, word->head_len);
+        word->group_depth = 0;
+        word->url_path = 0;
+        word->head_offset = offset + 1;
+        word->head_len = 0;
+        return;
     }
+    if (word->head_len < sizeof(word->head)) word->head[word->head_len++] = byte;
 }
 
 static void word_note(mdf_word_storage *word, unsigned char byte, size_t offset)
 {
-    if (offset < sizeof(word->head)) {
-        word->head[offset] = byte;
-        word->head_len = (unsigned char)(offset + 1);
-    }
-    word_note_syntax(word, word->tail[3], byte);
+    word_note_syntax(word, word->tail[3], byte, offset);
     if (byte >= 0x80) word->non_ascii = 1;
     if (offset >= 2 && word->tail[2] == ':' && word->tail[3] == '/' && byte == '/') {
         word->last_scheme = offset + 1;
@@ -87,13 +123,11 @@ static void word_discard(mdf_word_storage *word, const char *src, size_t len)
     unsigned char prev;
 
     prev = word->truncated ? (unsigned char)word->discarded_tail : word->tail[3];
-    for (i = 0; i < len && !word->url_ended; i++) {
-        word_note_syntax(word, prev, (unsigned char)src[i]);
+    for (i = 0; i < len; i++) {
+        word_note_syntax(word, prev, (unsigned char)src[i], word->len);
         prev = (unsigned char)src[i];
     }
     word->truncated = 1;
-    for (i = 0; i < len && word->head_len < sizeof(word->head); i++)
-        word->head[word->head_len++] = (unsigned char)src[i];
     if (len) word->discarded_tail = src[len - 1];
 }
 
@@ -181,7 +215,7 @@ int mdf_word_byte(mdf_impl *impl, mdf_word_storage *word, size_t offset)
 
     if (offset >= word->len) return 0;
     if (word->file == NULL) return (unsigned char)word->data[offset];
-    if (offset < sizeof(word->head)) return word->head[offset];
+    if (!word->head_offset && offset < sizeof(word->head)) return word->head[offset];
     if (word->len - offset <= sizeof(word->tail)) return word->tail[4 - (word->len - offset)];
     len = 1;
     data = mdf_word_read(impl, word, offset, &len);
@@ -217,7 +251,8 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
     word->head_len = 0;
     memset(word->tail, 0, sizeof(word->tail));
     word->group_depth = 0;
-    word->url_ended = 0;
+    word->head_offset = 0;
+    word->previous_url = 0;
     word->has_question = 0;
     word->numeric_colon = 0;
     word->non_ascii = 0;

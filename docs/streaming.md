@@ -143,7 +143,8 @@ ANSI recognizes a bare address at the start of a word by a contiguous
 ASCII case-insensitive. This needs at most eight bytes of prefix information
 from the current word. Whitespace ends the address, even when a nonbreaking
 space keeps the following text in the same layout word. Markdown styling
-resumes immediately after that whitespace. A dotted path such as
+and address recognition restart after that whitespace. The joined text
+shares one word budget. A dotted path such as
 `example.com/docs` wraps as ordinary text. Use `<https://example.com/docs>`
 to request an explicit link.
 A later word cannot turn an earlier decision into a URL. For example, with
