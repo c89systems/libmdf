@@ -2304,6 +2304,57 @@ static int test_url_transition_decisions(void)
     return fails;
 }
 
+static int test_streamed_url_suffix(void)
+{
+    static const char *const inputs[] = {
+        "**start https://example.com**/abc end",
+        "**start https://example.com/a**bc end",
+        "**start https://example.com**/abc",
+        "**start https://example.com**/abc\n"
+    };
+    static const char *const writes[] = {"start", " ", "https://example.com/abc", " ", "end", "\n"};
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    capture whole;
+    size_t i;
+    int styled;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 13;
+    opts.osc8 = 0;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (styled = 0; styled <= 1; styled++) {
+        opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+            const char *reference;
+
+            reference = i < 2 ? "**start https://example.com/abc** end" : "**start https://example.com/abc**";
+            fails += expect(incremental_capture(&opts, reference, strlen(reference), &whole) == MDF_OK, reference);
+            fails += expect_trace_matches_writes(&whole, reference);
+            memset(&cap, 0, sizeof(cap));
+            opts.write_trace.userdata = &cap;
+            opts.write_trace.emit = capture_trace;
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+            fails += feed_bytewise(inst, &sink, &cap, inputs[i]);
+            if (i < 2 && !styled)
+                fails += expect_write_sequence(&cap, writes, 3, "the URL emits at the space before end");
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, inputs[i]);
+            fails += expect_capture_writes_equal(&cap, &whole, inputs[i]);
+            fails += expect_trace_matches_writes(&cap, inputs[i]);
+            if (i < 2 && !styled) fails += expect_write_sequence(&cap, writes, 6, "cursor follows terminal autowrap");
+            inst->destroy(inst);
+            capture_free(&cap);
+            capture_free(&whole);
+        }
+    }
+    return fails;
+}
+
 static int test_streamed_url_inside_emphasis(void)
 {
     static const struct {
@@ -10545,6 +10596,7 @@ int main(int argc, char **argv)
     fails += test_interrupted_inline_decisions();
     fails += test_rejected_styled_schemes();
     fails += test_url_transition_decisions();
+    fails += test_streamed_url_suffix();
     fails += test_streamed_url_inside_emphasis();
     fails += test_query_word_budget();
     fails += test_url_query_decisions();
