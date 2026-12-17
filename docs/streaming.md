@@ -189,6 +189,8 @@ inserted left margin.
 Markdown link labels can mix plain and emphasized text. In a visible
 terminal URL, matched emphasis delimiters are consumed without inserting
 style changes between URL bytes. An enclosing style can cover the entire URL.
+For example, `**https://example.com/?q=_docs_**` displays
+`https://example.com/?q=docs` in bold, with no style changes inside it.
 
 Emphasis opened inside a URL must close within the same word. At the first
 whitespace or end of input, an unmatched marker stays literal. For example,
