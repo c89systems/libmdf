@@ -210,8 +210,10 @@ end the surrounding style. One punctuation byte may remain undecided
 in a path or query to distinguish a wildcard before a file extension from a
 sentence-ending period. For example, `*https://x/foo*.md*` preserves the
 wildcard in `foo*.md`. The active style supplies the closing delimiter even
-inside nested emphasis. Each space decides the preceding word while the
-style continues.
+inside nested emphasis. Each ordinary space decides the preceding word
+while the style continues. A literal no-break space after a closing marker
+stays outside the style and keeps the following text attached. An adjacent
+code span or Markdown link starts a separate decision.
 
 A prefix split by Markdown, as in `ht**tps**://example.com`, follows ordinary
 inline rules. The colon decides the preceding styled text immediately.
