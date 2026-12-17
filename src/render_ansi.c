@@ -4031,17 +4031,16 @@ static int ansi_active_delimiter_count(const mdf_impl *impl)
     return impl->inline_emph_nested_count > 0 ? impl->inline_emph_nested_count : impl->inline_emph_count;
 }
 
-static char ansi_active_delimiter(const mdf_impl *impl)
+/* A pending run is always a prefix of the closing sequence. Its
+ * characters are known from the two open styles, even for mixed runs. */
+static char ansi_url_delimiter_at(const mdf_impl *impl, int index)
 {
-    return impl->inline_emph_nested_count > 0 ? impl->inline_emph_nested_delim : impl->inline_emph_delim;
+    return index < impl->inline_emph_nested_count ? impl->inline_emph_nested_delim : impl->inline_emph_delim;
 }
 
-/* Only a shared marker can close both styles in one run. */
 static int ansi_url_delimiter_limit(const mdf_impl *impl)
 {
-    if (impl->inline_emph_nested_count && impl->inline_emph_nested_delim == impl->inline_emph_delim)
-        return impl->inline_emph_nested_count + impl->inline_emph_count;
-    return ansi_active_delimiter_count(impl);
+    return impl->inline_emph_nested_count + impl->inline_emph_count;
 }
 
 /* The same run can end an enclosing style or be a literal wildcard.
@@ -4050,36 +4049,37 @@ static int ansi_url_delimiter_limit(const mdf_impl *impl)
 static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, char next)
 {
     char punct;
-    int closes;
+    int run;
     int count;
+    int i;
 
-    if (impl->inline_mode != 5 || !impl->inline_emph_close_count || !ansi_emphasis_in_url(impl))
-        return 0;
+    run = impl->inline_emph_close_count;
+    if (impl->inline_mode != 5 || !run || !ansi_emphasis_in_url(impl)) return 0;
     punct = impl->inline_url_punct;
     impl->inline_url_punct = 0;
-    count = ansi_active_delimiter_count(impl);
-    closes = impl->inline_emph_close_count >= count &&
-             ((impl->inline_emph_nested_count > 0 && next == impl->inline_emph_delim) ||
-              next == '\0' || isspace((unsigned char)next) ||
-              (ansi_is_closing_punct_char(next) && !ansi_emphasis_payload(impl)->group_depth) ||
-              ansi_is_quote_char(next) || next == '>' || next == '<' || next == '`' ||
-              ansi_attached_punct_char(next));
-    if (!closes) count = 0;
-    else if (impl->inline_emph_close_count == ansi_url_delimiter_limit(impl))
-        count = impl->inline_emph_close_count;
-    while (impl->inline_emph_close_count > count) {
-        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, ansi_active_delimiter(impl)) != 0)
-            return -1;
-        impl->inline_emph_close_count--;
+    count = 0;
+    if (next == '\0' || isspace((unsigned char)next) ||
+        (ansi_is_closing_punct_char(next) && !ansi_emphasis_payload(impl)->group_depth) ||
+        ansi_is_quote_char(next) || next == '>' || next == '<' || next == '`' ||
+        ansi_attached_punct_char(next)) {
+        if (run == ansi_url_delimiter_limit(impl)) count = run;
+        else if (run >= ansi_active_delimiter_count(impl) &&
+                 ansi_url_delimiter_at(impl, 0) == ansi_url_delimiter_at(impl, run - 1))
+            count = ansi_active_delimiter_count(impl);
     }
-    if (closes && punct && impl->inline_emph_streaming == 1 && !impl->inline_emph_after_word &&
+    for (i = 0; i < run - count; i++) {
+        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, ansi_url_delimiter_at(impl, i)) != 0)
+            return -1;
+    }
+    impl->inline_emph_close_count = count;
+    if (count && punct && impl->inline_emph_streaming == 1 && !impl->inline_emph_after_word &&
         !impl->inline_emph_nested_count) {
         /* Preserve the ordinary trailing punctuation and reset decision. */
         if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
         return ansi_write_visible_char(impl, sink, punct);
     }
     if (punct && ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, punct) != 0) return -1;
-    if (!closes) return 0;
+    if (!count) return 0;
     impl->inline_emph_close_count = 0;
     if (impl->inline_emph_nested_count > 0) {
         count -= impl->inline_emph_nested_count;
@@ -9872,21 +9872,29 @@ ansi_case5_reprocess:
                         break;
                     }
                 }
-                if (impl->inline_url_punct || c != ansi_active_delimiter(impl)) {
-                    if (ansi_resolve_url_delimiter(impl, sink, c) != 0) return -1;
-                    if (impl->inline_mode != 5) {
-                        if ((c == '`' || c == '<') && ansi_end_word_before_inline(impl, sink) != 0) return -1;
-                        goto reprocess_inline_char;
+                if (!impl->inline_url_punct && (c == '*' || c == '_')) {
+                    int run;
+
+                    run = impl->inline_emph_close_count;
+                    if (run < ansi_url_delimiter_limit(impl) && c == ansi_url_delimiter_at(impl, run)) {
+                        impl->inline_emph_close_count++;
+                        break;
                     }
-                    if (!ansi_emphasis_in_url(impl)) goto ansi_case5_reprocess;
+                    /* Surplus copies precede the possible closing run. */
+                    if (run && c == ansi_url_delimiter_at(impl, 0) && c == ansi_url_delimiter_at(impl, run - 1)) {
+                        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
+                        break;
+                    }
                 }
-                if (c == ansi_active_delimiter(impl)) {
-                    if (impl->inline_emph_close_count < ansi_url_delimiter_limit(impl)) impl->inline_emph_close_count++;
-                    else if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
-                    break;
+                if (ansi_resolve_url_delimiter(impl, sink, c) != 0) return -1;
+                if (impl->inline_mode != 5) {
+                    if ((c == '`' || c == '<') && ansi_end_word_before_inline(impl, sink) != 0) return -1;
+                    goto reprocess_inline_char;
                 }
+                if (!ansi_emphasis_in_url(impl)) goto ansi_case5_reprocess;
                 if (c == '*' || c == '_') {
-                    if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
+                    if (c == ansi_url_delimiter_at(impl, 0)) impl->inline_emph_close_count = 1;
+                    else if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
                     break;
                 }
             }

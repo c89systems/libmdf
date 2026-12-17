@@ -1860,6 +1860,8 @@ static int test_punctuation_and_attached_wrapping(void)
          {"\033[3m\033[34mhttps://x/a\033[0m\302\240next", " ", "plain", "\n"}},
         {"**https://x/a**`code` plain", 80, 5,
          {"\033[1m\033[1;37mhttps://x/a\033[0m", "\033[35mcode", "\033[0m ", "plain", "\n"}},
+        {"**hello _https://x/abc_**def_** tail", 80, 6,
+         {"\033[1m\033[1;37mhello", " ", "\033[0m\033[1m\033[3m\033[1;35mhttps://x/abc_**def", "\033[0m ", "tail", "\n"}},
         {"**hello *https://x/path*** tail", 80, 6,
          {"\033[1m\033[1;37mhello", " ", "\033[0m\033[1m\033[3m\033[1;35mhttps://x/path", "\033[0m ", "tail", "\n"}},
         {"*hello **https://x/path*** tail", 80, 6,
@@ -2672,6 +2674,11 @@ static int test_url_transitions(void)
         {"**https://x/a**<https://y> plain", "https://x/ahttps://y plain\n"},
         {"*https://x/?a=*[key]=1* plain", "https://x/?a=*[key]=1 plain\n"},
         {"**https://x/a**[key]=1** plain", "https://x/a**[key]=1 plain\n"},
+        {"*foo _https://x/abc_*def_ end*", "foo https://x/abc_*def end\n"},
+        {"_foo *https://x/abc*_def* end_", "foo https://x/abc*_def end\n"},
+        {"**foo _https://x/abc_*def_ end**", "foo https://x/abc_*def end\n"},
+        {"**foo _https://x/abc_**def_ end**", "foo https://x/abc_**def end\n"},
+        {"**foo _https://x/abc_**_** tail", "foo https://x/abc_** tail\n"},
         {"*foo _https://x/a*b*c_ end*", "foo https://x/a*b*c end\n"},
         {"**foo *https://x/a*b*c* end**", "foo https://x/a*b*c end\n"},
         {"*foo _https://x/a_b_c_ end*", "foo https://x/a_b_c end\n"},
@@ -3229,6 +3236,45 @@ static int test_styled_url_boundaries(void)
     return fails;
 }
 
+static int test_nested_url_markers(mdf_options *opts)
+{
+    static const char *const styles[] = {"*", "_", "**", "__"};
+    static const char *const markers[] = {
+        "*", "_", "*_", "_*", "***", "___", "__*", "**_", "*__", "_**",
+        "*_*", "_*_", "__**", "**__", "*.*", "(*)", "[*]", "*.md", "**/a", "_*?q=1"
+    };
+    char url[48];
+    char markdown[96];
+    const char *joined[] = {"foo", " ", NULL, " ", "tail", "\n"};
+    const char *separate[] = {"foo", " ", NULL, " ", "then", " ", "tail", "\n"};
+    capture cap;
+    size_t i;
+    size_t j;
+    size_t k;
+    int split;
+    int fails;
+
+    fails = 0;
+    joined[2] = separate[2] = url;
+    for (i = 0; i < sizeof(styles) / sizeof(styles[0]); i++) {
+        for (j = 0; j < sizeof(styles) / sizeof(styles[0]); j++) {
+            if (i == j) continue;
+            for (k = 0; k < sizeof(markers) / sizeof(markers[0]); k++) {
+                sprintf(url, "https://x/a%sb", markers[k]);
+                for (split = 0; split <= 1; split++) {
+                    sprintf(markdown, "%sfoo %s%s%s%s%s tail", styles[i], styles[j], url,
+                            styles[j], split ? " then" : "", styles[i]);
+                    fails += expect(incremental_capture(opts, markdown, 1, &cap) == MDF_OK, markdown);
+                    fails += expect_write_sequence(&cap, split ? separate : joined, split ? 8 : 6, markdown);
+                    fails += expect_trace_matches_writes(&cap, markdown);
+                    capture_free(&cap);
+                }
+            }
+        }
+    }
+    return fails;
+}
+
 static int test_nested_url_boundary(void)
 {
     static const char *const writes[] = {"foo", " ", "https://x/a*b*c", " ", "end", "\n"};
@@ -3242,7 +3288,10 @@ static int test_nested_url_boundary(void)
         {"*foo ", "**https://x/a*b*c***", " end"},
         {"**foo ", "*https://x/a*b*c***", " end"},
         {"__foo ", "_https://x/a*b*c___", " end"},
-        {"_foo ", "__https://x/a*b*c___", " end"}
+        {"_foo ", "__https://x/a*b*c___", " end"},
+        {"*foo ", "_https://x/a*b*c_*", " end"},
+        {"**foo ", "_https://x/a*b*c_**", " end"},
+        {"__foo ", "*https://x/a*b*c*__", " end"}
     };
     mdf_options opts;
     mdf_sink sink;
@@ -3280,7 +3329,7 @@ static int test_nested_url_boundary(void)
         inst->destroy(inst);
         capture_free(&cap);
     }
-    return fails;
+    return fails + test_nested_url_markers(&opts);
 }
 
 static int test_attached_url_decisions(int styled)
