@@ -10608,7 +10608,10 @@ ansi_case5_content:
                     break;
                 }
                 if (ansi_inline_emit_streamed_emphasis_char(impl, sink, c) != 0) return -1;
-            } else if (c == '[' && !ansi_at_url_host(impl)) {
+            } else if (c == '[' && !ansi_at_url_host(impl) &&
+                       !(ansi_in_url_query(impl) && ansi_literal_attached_marker(impl, 0))) {
+                /* A bracket inside a pending query value belongs to the URL.
+                 * Starting a link label here would commit its marker early. */
                 if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
                 if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
                 impl->inline_mode = 10;

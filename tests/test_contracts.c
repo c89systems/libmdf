@@ -2354,6 +2354,8 @@ static int test_url_transitions(void)
         const char *markdown;
         const char *output;
     } cases[] = {
+        {"https://x.com/?key=1&filter=*[0] next", "https://x.com/?key=1&filter=*[0] next\n"},
+        {"https://x.com/?key=1&filter=*[0]* next", "https://x.com/?key=1&filter=[0] next\n"},
         {"https://x/?q=*abc*&z=_def*.txt next", "https://x/?q=abc&z=_def*.txt next\n"},
         {"https://x*y*_1 end", "https://xy_1 end\n"},
         {"https://x/?q=*abc*&z=*_*.txt next", "https://x/?q=abc&z=*_*.txt next\n"},
@@ -2422,6 +2424,9 @@ static int test_url_query_markers(void)
         const char *input;
         const char *url;
     } cases[] = {
+        {"https://x.com/?filter=*a[0]", "https://x.com/?filter=*a[0]"},
+        {"https://x.com/?key=1&filter=*[0]", "https://x.com/?key=1&filter=*[0]"},
+        {"https://x.com/?filter=_[0]_", "https://x.com/?filter=[0]"},
         {"https://example.com/?x=1&_page=2", "https://example.com/?x=1&_page=2"},
         {"https://x*y*/?x=1&__page=2", "https://xy/?x=1&__page=2"},
         {"https://x/?_page=2", "https://x/?_page=2"},
@@ -2809,6 +2814,7 @@ static int test_attached_urls_in_quotes(void)
 static int test_attached_word_storage_decisions(void)
 {
     static const char terminal[] = "https://x.co/*abc*/def\n";
+    static const char *const bracket_query[] = {"https://x.com/?key=1&filter=*[0]", " ", "next", "\n"};
     static const char *const terminal_memory[] = {"https://x.co/abc/def", "\n"};
     static const char *const leading_domain[] = {"\033[1m\033[1;37mhttps://example.com/path\033[0m", "\n"};
     static const char *const leading_url[] = {"https://x/z", "yabc", "\n"};
@@ -2890,6 +2896,7 @@ static int test_attached_word_storage_decisions(void)
         {"**https://example**.com/path\n", 4096, 8, 1, leading_domain, 2},
         {"**https://x**/z*y*abc\n", 4096, 8, 1, leading_url, 3},
         {"**https://x**/z*y*abc\n", 4, 8, 1, leading_file, 4},
+        {"https://x.com/?key=1&filter=*[0] next", 4096, 80, 1, bracket_query, 4},
         {terminal, 4096, 8, 1, terminal_memory, 2},
         {terminal, 4, 8, 1, terminal_file, 4},
         {heading, 4096, 80, 1, memory_writes, 8},
