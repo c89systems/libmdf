@@ -7,6 +7,7 @@ dist=${LIBMDF_DIST_DIR:-$root/dist}
 dist=${dist%/}
 workspace=${LIBMDF_PACKAGE_WORK_DIR:-$root/build/package}
 "$root/scripts/require_build_path.sh" "$workspace"
+"$root/scripts/require_build_path.sh" --toolchain-cache
 "$root/scripts/require_build_path.sh" --artifact-directory "$dist"
 archives=()
 for target in "${release_targets[@]}"; do

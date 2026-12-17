@@ -7,6 +7,8 @@ if(NOT DEFINED LIBMDF_BOOTLIN_TARGET)
 endif()
 
 get_filename_component(LIBMDF_SOURCE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+execute_process(COMMAND "${LIBMDF_SOURCE_ROOT}/scripts/require_build_path.sh" --toolchain-cache
+  COMMAND_ERROR_IS_FATAL ANY)
 set(CPKT_LIFECYCLE_SCRIPTS_DIR "${LIBMDF_SOURCE_ROOT}/scripts" CACHE PATH "Pinned lifecycle helper collection")
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES CPKT_LIFECYCLE_SCRIPTS_DIR)
 set(LIBMDF_BOOTLIN_RESOLVER "${CPKT_LIFECYCLE_SCRIPTS_DIR}/cpkt-toolchains.sh")

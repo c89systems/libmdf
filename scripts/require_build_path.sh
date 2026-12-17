@@ -15,7 +15,7 @@ case "${1:-}" in
     cache=${cache%/}
     [[ $cache == /* ]] || { printf 'Toolchain cache requires an absolute path\n' >&2; exit 1; }
     if [[ $cache == "$shared" ]]; then exit 0; fi
-    kind=local-cache
+    kind=toolchain-cache
     set -- "$cache/roots" "$cache/archives" "$cache/locks"
     ;;
   --artifact) kind=artifact; shift;;
@@ -31,7 +31,9 @@ fi
 [[ $# -ge 1 ]] || { printf 'usage: require_build_path.sh [--artifact [--outside <staging>] | --artifact-directory | --local-cache | --verification-input] <path>...\n' >&2; exit 2; }
 if [[ $kind == verification-input ]]; then
   for directory; do
-    physical=$(CDPATH= cd -- "$directory" && pwd -P) || exit 1
+    # Follow symlinks before ".." just as the archive reads do. Logical
+    # cd can otherwise hide an input inside the scratch about to be reset.
+    physical=$(CDPATH= cd -P -- "$directory" && pwd -P) || exit 1
     case "$physical" in
       "$root/build/package-verify"|"$root/build/package-verify/"*)
         printf 'Verification inputs must be outside build/package-verify: %s\n' "$directory" >&2
@@ -45,6 +47,7 @@ for path; do
     build:"$root"/build/*|artifact:"$root"/build/*|artifact-directory:"$root"/build/*) ;;
     artifact:"$root"/dist|artifact:"$root"/dist/*|artifact-directory:"$root"/dist|artifact-directory:"$root"/dist/*) ;;
     local-cache:"$root"/build/*|local-cache:"$root"/.cache/*) ;;
+    toolchain-cache:"$root"/build/*|toolchain-cache:"$root"/.cache/*) ;;
     *) printf 'Expected an owned %s path under %s: %s\n' "$kind" "$root" "$path" >&2; exit 2;;
   esac
   case "/${path#"$root"/}/" in
@@ -70,6 +73,14 @@ for path; do
     [[ ! -L $ancestor ]] || { printf 'Owned path cannot use a symlink: %s\n' "$ancestor" >&2; exit 1; }
     ancestor=${ancestor%/*}
   done
+  if [[ $kind == toolchain-cache ]]; then
+    # The resolver trusts each collection root and can reuse any archive
+    # by digest. Check these entries and locks, leaving toolchain-internal
+    # links (such as compiler aliases) to the pinned resolver.
+    for entry in "$path"/*; do
+      [[ ! -L $entry ]] || { printf 'Local toolchain cache entry cannot be a symlink: %s\n' "$entry" >&2; exit 1; }
+    done
+  fi
   if [[ $kind == artifact && -e $path && ! -f $path ]]; then
     printf 'Expected a regular artifact file: %s\n' "$path" >&2; exit 1
   fi

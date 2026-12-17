@@ -4,6 +4,7 @@
 set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 build_root=$root
+"$root/scripts/require_build_path.sh" --toolchain-cache
 target=${LIBMDF_TARGET_ID:-}
 preset= cache=
 while [[ $# -gt 1 ]]; do

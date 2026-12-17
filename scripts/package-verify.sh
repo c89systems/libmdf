@@ -18,7 +18,7 @@ mkdir -p "$work"
 printf '%s\n' "$expected" | sort > "$work/expected"
 awk '{print $2}' "$manifest" | sort > "$work/actual"
 cmp "$work/expected" "$work/actual"
-(cd "$dist" && sha256sum -c "$manifest")
+(cd -P "$dist" && sha256sum -c "$manifest")
 abi=$(sed -n 's/^set(LIBMDF_ABI_VERSION \([0-9]*\))$/\1/p' "$root/CMakeLists.txt")
 # Check CLI payloads before compiling SDK consumers. The already validated
 # sorted inventory puts cmdf first, so a missing CLI notice fails immediately.

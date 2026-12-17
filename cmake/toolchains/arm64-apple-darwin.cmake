@@ -1,6 +1,8 @@
 set(CMAKE_SYSTEM_NAME Darwin)
 set(CMAKE_SYSTEM_PROCESSOR arm64)
 get_filename_component(_LIBMDF_SOURCE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+execute_process(COMMAND "${_LIBMDF_SOURCE_ROOT}/scripts/require_build_path.sh" --toolchain-cache
+  COMMAND_ERROR_IS_FATAL ANY)
 set(CPKT_LIFECYCLE_SCRIPTS_DIR "${_LIBMDF_SOURCE_ROOT}/scripts" CACHE PATH "Pinned lifecycle helper collection")
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES CPKT_LIFECYCLE_SCRIPTS_DIR)
 execute_process(

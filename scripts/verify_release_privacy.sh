@@ -12,6 +12,7 @@ TMP="$ROOT/build/package-verify/privacy"
 HITS="$ROOT/build/package-verify/privacy-hits.txt"
 
 test -f "$MANIFEST"
+"$ROOT/scripts/require_build_path.sh" --toolchain-cache
 "$ROOT/scripts/require_build_path.sh" --verification-input "$DIST" "$(dirname -- "$MANIFEST")"
 "$ROOT/scripts/require_build_path.sh" "$TMP"
 "$ROOT/scripts/require_build_path.sh" "$HITS"
@@ -64,7 +65,7 @@ fi
 while IFS= read -r artifact_name; do
   case "$artifact_name" in ''|*/*|*\\*|..|.) printf 'Invalid artifact basename: %s\n' "$artifact_name" >&2; exit 1;; esac
 done < "$artifact_list"
-(cd "$DIST" && sha256sum -c "$MANIFEST")
+(cd -P "$DIST" && sha256sum -c "$MANIFEST")
 
 if [ "$SCOPE" = complete ]; then
 stale_release_like="$TMP/stale-release-like.txt"

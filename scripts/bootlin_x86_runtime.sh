@@ -8,6 +8,7 @@ fi
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 resolver="$root/scripts/cpkt-toolchains.sh"
+"$root/scripts/require_build_path.sh" --toolchain-cache
 description=$("$resolver" discover x86_64-linux-gnu)
 grep -Fxq 'status=ready' <<< "$description" || {
   printf 'Pinned runtime unavailable; prepare with: %s ensure x86_64-linux-gnu\n' "$resolver" >&2
