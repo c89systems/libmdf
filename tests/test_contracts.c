@@ -10514,9 +10514,58 @@ static int test_emphasis_escape_newline_contract(void)
     return fails;
 }
 
-static int test_token_link_label_escapes(void)
+static int test_rejected_emphasis_syntax(void)
+{
+    static const struct {
+        const char *prefix;
+        const char *writes[5];
+        size_t count;
+    } cases[] = {
+        {":**[foo]é", {":", "[foo]é", " ", "tail", "\n"}, 5},
+        {":**[foo]bar", {":", "[foo]bar", " ", "tail", "\n"}, 5},
+        {"**[foo]", {"[foo]", " ", "tail", "\n"}, 4},
+        {"**<foo", {"<foo", " ", "tail", "\n"}, 4},
+        {"**_", {"_", " ", "tail", "\n"}, 4},
+        {"**a_", {"a_", " ", "tail", "\n"}, 4}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    capture cap;
+    mdf *inst;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].prefix);
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count - 4, cases[i].prefix);
+        fails += feed_checked_byte(inst, &sink, &cap, " ");
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count - 3, cases[i].prefix);
+        fails += expect_trace_matches_writes(&cap, "rejected syntax emits at the first space");
+        fails += feed_bytewise(inst, &sink, &cap, "tail**");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish enclosing emphasis");
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count, cases[i].prefix);
+        fails += expect_trace_matches_writes(&cap, "rejected syntax preserves the next decision");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
+static int test_inline_token_splits(void)
 {
     static const char *const inputs[] = {
+        ":**[foo]é**", ":**[foo]bar**", "**[foo]**", "**[foo] there**",
+        "**_ required**", "__* required__", "**a_ required**",
+        "**[foo bar]尾**", "**<foo é**", "**a__ required**", "**a_**(bcdef)",
         "[a\\:b](https://example.com)", "**[a\\:b](https://example.com)**",
         "[a\\!b\\?c](https://example.com)", "**[a\\!b\\?c](https://example.com)**",
         "[a\\q](https://example.com)", "[a\\", "**[a\\",
@@ -10526,6 +10575,9 @@ static int test_token_link_label_escapes(void)
         "[a\\\\b](https://example.com)"
     };
     static const char *const outputs[] = {
+        ":[foo]é\n", ":[foo]bar\n", "[foo]\n", "[foo] there\n",
+        "_ required\n", "* required\n", "a_ required\n",
+        "[foo bar]尾\n", "<foo é\n", "a__ required\n", "a_(bcdef)\n",
         "a:b (https://example.com)\n", "a:b (https://example.com)\n",
         "a!b?c (https://example.com)\n", "a!b?c (https://example.com)\n",
         "a\\q (https://example.com)\n", "[a\\\n", "[a\\\n",
@@ -10556,7 +10608,7 @@ static int test_token_link_label_escapes(void)
             memset(&reference, 0, sizeof(reference));
             length = strlen(inputs[i]);
             /* Whole TEXT, byte TEXT, and every two-token split, including
-             * immediately after each backslash. These exercise label modes
+             * immediately after each backslash. These exercise inline modes
              * directly instead of relying on the source parser's token cuts. */
             for (split = 0; split <= length; split++) {
                 memset(&cap, 0, sizeof(cap));
@@ -10579,19 +10631,18 @@ static int test_token_link_label_escapes(void)
                     st = r->write_token(r, &token);
                 }
                 if (st == MDF_OK) st = r->finish(r);
-                fails += expect(st == MDF_OK && cap.out != NULL, "escaped token label renders successfully");
-                fails += expect_trace_matches_writes(&cap, "escaped label sink writes match traces");
+                fails += expect(st == MDF_OK && cap.out != NULL, "inline tokens render successfully");
+                fails += expect_trace_matches_writes(&cap, "inline sink writes match traces");
                 plain = cap.out == NULL ? NULL : strip_ansi(cap.out);
                 if (plain == NULL || strcmp(plain, outputs[i]) != 0)
-                    fprintf(stderr, "label escape case=%lu split=%lu styled=%d output=%s\n",
+                    fprintf(stderr, "inline token case=%lu split=%lu styled=%d output=%s\n",
                             (unsigned long)i, (unsigned long)split, styled, plain == NULL ? "(none)" : plain);
                 fails += expect(plain != NULL && strcmp(plain, outputs[i]) == 0,
-                                "escaped label punctuation and trailing backslashes retain their token semantics");
+                                "fragmentation preserves literal labels, escapes and emphasis");
                 free(plain);
                 if (split == 0) reference = cap;
                 else {
-                    fails += expect_capture_writes_equal(&cap, &reference,
-                                                         "every label token split preserves exact emission decisions");
+                    fails += expect_capture_writes_equal(&cap, &reference, inputs[i]);
                     capture_free(&cap);
                 }
                 if (r != NULL) r->destroy(r);
@@ -11025,7 +11076,7 @@ int main(int argc, char **argv)
         fails += test_literal_escape_api_contract();
         fails += test_literal_html_contract();
         fails += test_emphasis_escape_newline_contract();
-        fails += test_token_link_label_escapes();
+        fails += test_inline_token_splits();
         fails += test_nested_emphasis_word_limits();
         fails += test_spooled_emphasis_suffix_contract();
         fails += test_token_escape_finish(MDF_FORMAT_ANSI);
@@ -11099,7 +11150,8 @@ int main(int argc, char **argv)
     fails += test_literal_escape_api_contract();
     fails += test_literal_html_contract();
     fails += test_emphasis_escape_newline_contract();
-    fails += test_token_link_label_escapes();
+    fails += test_rejected_emphasis_syntax();
+    fails += test_inline_token_splits();
     fails += test_nested_emphasis_word_limits();
     fails += test_spooled_emphasis_suffix_contract();
     fails += test_token_escape_finish(MDF_FORMAT_ANSI);
