@@ -1850,6 +1850,8 @@ static int test_punctuation_and_attached_wrapping(void)
         {"**https://x.co/?q=abc[link](url)**\n", 80, 6,
          {"\033[1m\033[1;37mhttps://x.co/?q=abc", "\033[0m\033[1m\033[1;37m\033[4m\033[1;34mlink",
           "\033[0m ", "(\033[90murl\033[0m)", "\033[0m", "\n"}},
+        {"*_*_example.com/_foo next\n", 80, 4, {"\033[0m_example.com/foo", " ", "next", "\n"}},
+        {"*_*_example.com/_foo/abc\n", 6, 2, {"\033[0m_example.com/foo/abc", "\n"}},
         {"**https**:/*/*[::1]/docs\n", 12, 3, {"https:/", "/[::1]/docs", "\n"}},
         {"https://example.com?q=1.[docs](dest)\n", 80, 5,
          {"https://example.com?q=1.", "\033[4m\033[1;34mdocs", "\033[0m ", "(\033[90mdest\033[0m)", "\n"}},
@@ -2475,6 +2477,15 @@ static int test_url_markers(void)
         {"https://x.co/?q=[\\&lt;]", "https://x.co/?q=[&lt;]"},
         {"https://x.co/?q=[\\[text\\]]", "https://x.co/?q=[[text]]"},
         {"https://x.co/?q=[foo[bar]]", "https://x.co/?q=[foo[bar]]"},
+        {"https://x.co/?q=[a([b]]", "https://x.co/?q=[a([b]]"},
+        {"https://x.co/?q=[a\\[b]]", "https://x.co/?q=[a[b]]"},
+        {"https://x.co/?q=[a&[b]]", "https://x.co/?q=[a&[b]]"},
+        {"https://x.co/?q=[a&am[b]]", "https://x.co/?q=[a&am[b]]"},
+        {"https://x.co/?q=*abc*&b[a([c]]=1", "https://x.co/?q=abc&b[a([c]]=1"},
+        {"https://x.co/?q=*abc*&b[a&[c]]=1", "https://x.co/?q=abc&b[a&[c]]=1"},
+        {"*_*_example.com/_foo", "_example.com/foo"},
+        {"*_*_example.com/_foo/abc", "_example.com/foo/abc"},
+        {"*_*_example.com/_&amp;foo", "_example.com/&foo"},
         {"https://x.co/?q=[&lt;]", "https://x.co/?q=[<]"},
         {"https://x.co/?q=[\\\\]", "https://x.co/?q=[\\]"},
         {"https://x.co/?q=[\\*text\\*]", "https://x.co/?q=[*text*]"},
@@ -2699,6 +2710,7 @@ static int test_url_span_placements(void)
     opts.ansi_mode = MDF_ANSI_OFF;
     opts.osc8 = 0;
     opts.width = 6;
+    fails += test_url_span_limits(opts, "*_*_example.com/_foo", "_example.com/foo");
     fails += test_url_span_limits(opts, "**https**:/*/*[::1]/docs", "https://[::1]/docs");
     fails += test_url_span_limits(opts, "https://x?q=*foo*&a[key][0]=1", "https://x?q=foo&a[key][0]=1");
     fails += test_url_span_limits(opts, "**example**.**com**/path", "example.com/path");

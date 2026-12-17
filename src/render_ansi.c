@@ -105,7 +105,7 @@ static const char *ansi_inline_emphasis_prefix(mdf_impl *impl, int continuation,
 static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, size_t reserve_cols);
 static int ansi_finish_url_probe(mdf_impl *impl, mdf_sink *sink, int confirmed);
 static int ansi_url_bracket_context(mdf_impl *impl);
-static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len);
+static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len, int query_index);
 static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink *sink);
 static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink);
 static int ansi_inline_emit_streamed_emphasis_literal_char(mdf_impl *impl, mdf_sink *sink, char c);
@@ -3765,6 +3765,14 @@ static int ansi_can_wrap_after_space(mdf_impl *impl, mdf_text_view word)
            ansi_source_has_break_before_cols(impl, word, impl->opts.width - impl->ansi_col - 1);
 }
 
+static void ansi_clear_final_emphasis(mdf_impl *impl)
+{
+    impl->ansi_pending_final_emph_style = NULL;
+    impl->ansi_pending_final_emph_suffix = 0;
+    impl->ansi_pending_final_emph_word_suffix = 0;
+    impl->ansi_pending_final_emph_base_len = 0;
+}
+
 static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trailing_reserve)
 {
     const char *punct_prefix;
@@ -3807,10 +3815,7 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
     impl->ansi_punct_pending = ANSI_PUNCT_NONE;
     final_emph_style = impl->ansi_pending_final_emph_style;
     if (final_emph_style != NULL && !impl->ansi_pending_final_emph_suffix) {
-        impl->ansi_pending_final_emph_style = NULL;
-        impl->ansi_pending_final_emph_suffix = 0;
-        impl->ansi_pending_final_emph_word_suffix = 0;
-        impl->ansi_pending_final_emph_base_len = 0;
+        ansi_clear_final_emphasis(impl);
         if (MDF_ANSI_STYLED(impl) &&
             impl->ansi_active_inline_style != final_emph_style &&
             impl->ansi_pending_inline_style != final_emph_style) {
@@ -3903,10 +3908,7 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
             impl->ansi_flushing_word = 0;
             return -1;
         }
-        impl->ansi_pending_final_emph_style = NULL;
-        impl->ansi_pending_final_emph_suffix = 0;
-        impl->ansi_pending_final_emph_word_suffix = 0;
-        impl->ansi_pending_final_emph_base_len = 0;
+        ansi_clear_final_emphasis(impl);
         impl->ansi_active_inline_style = NULL;
         impl->ansi_pending_inline_style = NULL;
         if (impl->heading_open) {
@@ -4067,7 +4069,7 @@ static int ansi_finish_scheme_markup(mdf_impl *impl, mdf_sink *sink, int confirm
     if (!confirmed && ansi_flush_word(impl, sink) != 0) return -1;
     if (confirmed) impl->word.confirmed_url = 1;
     if (slash && ansi_write_visible_char(impl, sink, '/') != 0) return -1;
-    return ansi_process_text(impl, sink, impl->ansi_scheme_markup, len);
+    return ansi_process_text(impl, sink, impl->ansi_scheme_markup, len, 0);
 }
 
 static int ansi_query_index_pending(const mdf_impl *impl)
@@ -4111,8 +4113,6 @@ static int ansi_query_link_label(mdf_impl *impl, mdf_sink *sink)
 static int ansi_restore_query_index(mdf_impl *impl, mdf_sink *sink)
 {
     size_t len;
-    size_t start;
-    size_t i;
     int closed;
 
     len = impl->inline_text_len;
@@ -4121,16 +4121,8 @@ static int ansi_restore_query_index(mdf_impl *impl, mdf_sink *sink)
     impl->inline_text_len = 0;
     impl->inline_mode = impl->inline_mode >= 10 ? 5 : 0;
     if (ansi_process_escaped_char(impl, sink, '[') != 0) return -1;
-    start = 0;
-    for (i = 0; i < len; i++) {
-        if (impl->inline_text[i] != '[') continue;
-        if (ansi_process_text(impl, sink, impl->inline_text + start, i - start) != 0) return -1;
-        impl->ansi_escape_pending = 0;
-        if (ansi_process_escaped_char(impl, sink, '[') != 0) return -1;
-        start = i + 1;
-    }
-    if (len > start && ansi_process_text(impl, sink, impl->inline_text + start, len - start) != 0) return -1;
-    return closed ? ansi_process_text(impl, sink, "]", 1) : 0;
+    if (len && ansi_process_text(impl, sink, impl->inline_text, len, 1) != 0) return -1;
+    return closed ? ansi_process_text(impl, sink, "]", 1, 0) : 0;
 }
 
 /* Resolve retained text in source order before a structural boundary can
@@ -4360,10 +4352,7 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
             if (ansi_emit_styled_source_reset_suffix(impl, sink, emit_style,
                     mdf_text_word(&impl->word), mdf_text_memory(&next, 1)) != 0) return -1;
             mdf_word_clear(&impl->word);
-            impl->ansi_pending_final_emph_style = NULL;
-            impl->ansi_pending_final_emph_suffix = 0;
-            impl->ansi_pending_final_emph_word_suffix = 0;
-            impl->ansi_pending_final_emph_base_len = 0;
+            ansi_clear_final_emphasis(impl);
             impl->ansi_active_inline_style = NULL;
             impl->ansi_pending_inline_style = NULL;
             *consumed = 1;
@@ -4399,18 +4388,12 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
                 mdf_text_slice(mdf_text_word(&impl->word), 0, impl->ansi_pending_final_emph_base_len),
                 mdf_text_slice(mdf_text_word(&impl->word), impl->ansi_pending_final_emph_base_len, impl->word.len - impl->ansi_pending_final_emph_base_len)) != 0) return -1;
         mdf_word_clear(&impl->word);
-        impl->ansi_pending_final_emph_style = NULL;
-        impl->ansi_pending_final_emph_suffix = 0;
-        impl->ansi_pending_final_emph_word_suffix = 0;
-        impl->ansi_pending_final_emph_base_len = 0;
+        ansi_clear_final_emphasis(impl);
         impl->ansi_active_inline_style = NULL;
         impl->ansi_pending_inline_style = NULL;
         return 0;
     }
-    impl->ansi_pending_final_emph_style = NULL;
-    impl->ansi_pending_final_emph_suffix = 0;
-    impl->ansi_pending_final_emph_word_suffix = 0;
-    impl->ansi_pending_final_emph_base_len = 0;
+    ansi_clear_final_emphasis(impl);
     if (MDF_ANSI_STYLED(impl) &&
         impl->ansi_active_inline_style != style &&
         impl->ansi_pending_inline_style != style) {
@@ -4425,8 +4408,12 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
 
 static void ansi_begin_attached_url_suffix(mdf_impl *impl)
 {
-    if (impl->inline_emph_url_suffix_start == 0)
+    if (impl->inline_emph_url_suffix_start == 0) {
+        /* The URL now owns the prefix. A preceding emphasis must not
+         * flush or extend it independently when the suffix arrives. */
+        ansi_clear_final_emphasis(impl);
         impl->inline_emph_url_suffix_start = impl->emph_word.len + 1;
+    }
 }
 
 static int ansi_append_attached_url_suffix(mdf_impl *impl, char c)
@@ -8401,6 +8388,7 @@ static int ansi_try_attached_word(mdf_impl *impl, mdf_sink *sink, const char *st
         (impl->word.tail[3] != '?' && impl->word.tail[3] != '!') || !ansi_source_is_url_like(impl, text)))
         style = NULL;
     if (terminal_url) {
+        ansi_clear_final_emphasis(impl);
         /* The suffix already occupies the end of the emphasis store. */
         if (ansi_flush_space_before_url(impl, sink, columns, plain,
                 suffix.len ? mdf_text_word(&impl->emph_word) : text) != 0) return -1;
@@ -8732,10 +8720,7 @@ void ansi_inline_clear_emphasis_state(mdf_impl *impl)
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = 0;
     impl->inline_emph_nested_saw_space = 0;
-    impl->ansi_pending_final_emph_style = NULL;
-    impl->ansi_pending_final_emph_suffix = 0;
-    impl->ansi_pending_final_emph_word_suffix = 0;
-    impl->ansi_pending_final_emph_base_len = 0;
+    ansi_clear_final_emphasis(impl);
 }
 
 int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int closing)
@@ -9805,7 +9790,7 @@ static int ansi_replay_probe_markers(mdf_impl *impl, mdf_sink *sink, unsigned in
     delim = (markers & ANSI_PROBE_UNDERSCORE) ? "_" : "*";
     count = markers / ANSI_PROBE_MARKER;
     while (count > 0) {
-        if (ansi_process_text(impl, sink, delim, 1) != 0) return -1;
+        if (ansi_process_text(impl, sink, delim, 1, 0) != 0) return -1;
         count--;
     }
     return 0;
@@ -9842,17 +9827,17 @@ static int ansi_replay_probe(mdf_impl *impl, mdf_sink *sink)
         if (tag & ANSI_PROBE_ENCODED) {
             if ((size_t)token < sizeof(ansi_entities) / sizeof(ansi_entities[0])) {
                 source = ansi_entities[token].source;
-                if (ansi_process_text(impl, sink, source, strlen(source)) != 0) return -1;
+                if (ansi_process_text(impl, sink, source, strlen(source), 0) != 0) return -1;
                 continue;
             }
-            if (ansi_process_text(impl, sink, "\\", 1) != 0) return -1;
+            if (ansi_process_text(impl, sink, "\\", 1, 0) != 0) return -1;
         } else if (token == '&' && impl->url_probe_replay == ANSI_REPLAY_URL) {
             /* The probe already ruled out an entity. Keep the query separator
              * literal without reopening an entity across the next boundary. */
-            if (ansi_process_text(impl, sink, "\\", 1) != 0) return -1;
+            if (ansi_process_text(impl, sink, "\\", 1, 0) != 0) return -1;
         }
         c = (char)token;
-        if (ansi_process_text(impl, sink, &c, 1) != 0) return -1;
+        if (ansi_process_text(impl, sink, &c, 1, 0) != 0) return -1;
     }
     if (impl->url_probe.truncated) {
         /* Only a real discarded closer ends a retained emphasis span. */
@@ -10084,7 +10069,7 @@ static int ansi_url_bracket_kind(mdf_impl *impl)
     return context == ANSI_URL_FIRST_SLASH ? 0 : context;
 }
 
-static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len)
+static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len, int query_index)
 {
     size_t i;
     char c;
@@ -10264,12 +10249,12 @@ reprocess_inline_char:
                 goto reprocess_inline_char;
             }
             if (impl->inline_outer_paren_candidate) {
-                if (impl->inline_emph_pending && (c == '[' || c == '`')) {
+                if (impl->inline_emph_pending && ((c == '[' && !query_index) || c == '`')) {
                     if (ansi_inline_emit_pending_emphasis(impl, sink,
                             impl->inline_emph_after_word ? 0 : ansi_pending_word_columns(impl)) != 0 ||
                         ansi_resolve_pending_punctuation(impl, sink, '(') < 0) return -1;
                 }
-                if (c == '[') {
+                if (c == '[' && !query_index) {
                     impl->inline_outer_paren_candidate = 0;
                     ansi_begin_inline_link_text(impl, 1);
                     break;
@@ -10299,6 +10284,10 @@ reprocess_inline_char:
             if (c == '[') {
                 int context;
 
+                if (query_index) {
+                    if (ansi_process_escaped_char(impl, sink, c) != 0) return -1;
+                    break;
+                }
                 context = ansi_url_bracket_kind(impl);
                 if (context) {
                     if (impl->inline_emph_pending && impl->inline_emph_after_word)
@@ -10784,7 +10773,7 @@ ansi_case5_content:
                     break;
                 }
                 if (ansi_inline_emit_streamed_emphasis_char(impl, sink, c) != 0) return -1;
-            } else if (c == '[' && !ansi_literal_attached_marker(impl, 0)) {
+            } else if (c == '[' && !query_index && !ansi_literal_attached_marker(impl, 0)) {
                 int context;
 
                 context = ansi_url_bracket_kind(impl);
@@ -12452,7 +12441,7 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         }
         if (token->type == MDF_TOKEN_LITERAL_TEXT)
             return ansi_process_literal_text(self, sink, token->text, token->len);
-        return ansi_process_text(impl, sink, token->text, token->len);
+        return ansi_process_text(impl, sink, token->text, token->len, 0);
     case MDF_TOKEN_NEWLINE:
         if (ansi_flush_pending_list_marker_if_any(impl, sink) != 0) return -1;
         if (token->level < 0 && impl->list_item_open && !impl->in_pre) {
