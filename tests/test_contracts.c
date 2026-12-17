@@ -10531,15 +10531,19 @@ static int test_rejected_emphasis_syntax(void)
 {
     static const struct {
         const char *prefix;
-        const char *writes[5];
+        const char *rest;
+        const char *writes[6];
+        size_t before_space;
         size_t count;
     } cases[] = {
-        {":**[foo]é", {":", "[foo]é", " ", "tail", "\n"}, 5},
-        {":**[foo]bar", {":", "[foo]bar", " ", "tail", "\n"}, 5},
-        {"**[foo]", {"[foo]", " ", "tail", "\n"}, 4},
-        {"**<foo", {"<foo", " ", "tail", "\n"}, 4},
-        {"**_", {"_", " ", "tail", "\n"}, 4},
-        {"**a_", {"a_", " ", "tail", "\n"}, 4}
+        {":**[foo]é", "tail**", {":", "[foo]é", " ", "tail", "\n"}, 1, 5},
+        {":**[foo]bar", "tail**", {":", "[foo]bar", " ", "tail", "\n"}, 1, 5},
+        {"**[foo]", "tail**", {"[foo]", " ", "tail", "\n"}, 0, 4},
+        {"**<foo", "tail**", {"<foo", " ", "tail", "\n"}, 0, 4},
+        {"**_", "tail**", {"_", " ", "tail", "\n"}, 0, 4},
+        {"**a_", "tail**", {"a_", " ", "tail", "\n"}, 0, 4},
+        {"*hello world*-test*", "tail", {"hello", " ", "world-test*", " ", "tail", "\n"}, 1, 6},
+        {"*hello world**", "tail", {"hello", " ", "world", " ", "tail", "\n"}, 1, 6}
     };
     mdf_options opts;
     mdf_sink sink;
@@ -10559,11 +10563,11 @@ static int test_rejected_emphasis_syntax(void)
         memset(&cap, 0, sizeof(cap));
         if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
         fails += feed_bytewise(inst, &sink, &cap, cases[i].prefix);
-        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count - 4, cases[i].prefix);
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].before_space, cases[i].prefix);
         fails += feed_checked_byte(inst, &sink, &cap, " ");
         fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count - 3, cases[i].prefix);
         fails += expect_trace_matches_writes(&cap, "rejected syntax emits at the first space");
-        fails += feed_bytewise(inst, &sink, &cap, "tail**");
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].rest);
         fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish enclosing emphasis");
         fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count, cases[i].prefix);
         fails += expect_trace_matches_writes(&cap, "rejected syntax preserves the next decision");
@@ -10576,6 +10580,8 @@ static int test_rejected_emphasis_syntax(void)
 static int test_inline_token_splits(void)
 {
     static const char *const inputs[] = {
+        "*hello world*-test*", "*hello world*-test* next", "*hello world*-test** next",
+        "*hello world**", "*hello world** next",
         "a**_foo bar_** next", "a**_ab_** next", "a**__ab__** next",
         ":**[foo]é**", ":**[foo]bar**", "**[foo]**", "**[foo] there**",
         "**_ required**", "__* required__", "**a_ required**",
@@ -10589,6 +10595,8 @@ static int test_inline_token_splits(void)
         "[a\\\\b](https://example.com)"
     };
     static const char *const outputs[] = {
+        "hello world-test*\n", "hello world-test* next\n", "hello world-test** next\n",
+        "hello world\n", "hello world next\n",
         "afoo bar next\n", "aab next\n", "a_ab_ next\n",
         ":[foo]é\n", ":[foo]bar\n", "[foo]\n", "[foo] there\n",
         "_ required\n", "* required\n", "a_ required\n",

@@ -4028,13 +4028,15 @@ static int ansi_word_ends_sentence(const mdf_word_storage *word)
     return last == '?' || last == '!';
 }
 
+enum { ANSI_EMPH_TEXT_SUFFIX = 1, ANSI_EMPH_ESCAPED_MARKER_SUFFIX };
+
 /* Whitespace rejects an attached opener with no content. Preserve
  * both the marker and the separator, as for a dangling opener at EOF. */
 static int ansi_empty_attached_emphasis(const mdf_impl *impl)
 {
     return impl->inline_mode == 5 && impl->inline_emph_after_word &&
            !impl->ansi_escape_pending && !impl->inline_emph_streaming &&
-           !impl->ansi_pending_final_emph_style;
+           impl->ansi_pending_final_emph_suffix != ANSI_EMPH_ESCAPED_MARKER_SUFFIX;
 }
 
 int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
@@ -4046,11 +4048,12 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
      * label without closing the outer emphasis or waiting for more text. */
     if ((impl->inline_mode == 11 || impl->inline_mode == 13) &&
         ansi_recover_inline_literal(impl, sink) != 0) return -1;
-    /* A pending sentence mark has a decision at the first space. Other
-     * openers (hello* ) stay unresolved while the parser owns trailing
+    /* A sentence mark or a pending final style resolves at the first
+     * space. Other openers (hello* ) stay unresolved while parsing trailing
      * whitespace, including across mdf_flush(). */
     if ((impl->inline_mode == 6 || impl->inline_mode == 7 ||
-         (ansi_empty_attached_emphasis(impl) && ansi_word_ends_sentence(&impl->word))) &&
+         (ansi_empty_attached_emphasis(impl) &&
+          (impl->ansi_pending_final_emph_style || ansi_word_ends_sentence(&impl->word)))) &&
         ansi_inline_flush_literal(impl, sink) != 0) return -1;
     /* The first space rules out a pending nested opener, even while the
      * parser is still deciding what kind of separator the space becomes. */
@@ -4231,6 +4234,7 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
     charged = next && next != ' ' && next != '\n' ? ansi_word_charge(impl) : 0;
     if (impl->ansi_pending_final_emph_suffix &&
         next != '\0' && next != ' ' && next != '\n') {
+        impl->ansi_pending_final_emph_suffix = ANSI_EMPH_TEXT_SUFFIX;
         if (ansi_inline_append(impl, &impl->word.data, &impl->word.len, &impl->word.cap, &next, 1) != 0) return -1;
         *consumed = 1;
         return 0;
@@ -4244,7 +4248,10 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
              (!isalnum(u) &&
               ((next == ')' && impl->ansi_pending_final_emph_word_suffix) ||
                !ansi_emphasis_suffix_trailing_only(&next, 1))))) {
-            impl->ansi_pending_final_emph_suffix = 1;
+            /* Unescaped emphasis markers are handled by the inline parser.
+             * Remember one escaped marker even if the word was truncated. */
+            impl->ansi_pending_final_emph_suffix = next == '*' || next == '_' ?
+                ANSI_EMPH_ESCAPED_MARKER_SUFFIX : ANSI_EMPH_TEXT_SUFFIX;
             impl->ansi_pending_final_emph_word_suffix = 0;
             impl->ansi_pending_final_emph_base_len = impl->word.len;
             if (ansi_inline_append(impl, &impl->word.data, &impl->word.len, &impl->word.cap, &next, 1) != 0) return -1;
@@ -5375,10 +5382,11 @@ static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
     if (impl->inline_mode == 5) {
         int i;
 
-        /* A delimiter run immediately after a streamed span's final
-         * word belongs to its closer until new span content arrives.
-         * Do not restore an opener after earlier words were emitted. */
-        if (!impl->inline_emph_streaming && impl->ansi_pending_final_emph_style != NULL) {
+        /* Plain text ends the closer. In *hello world*-test* the final
+         * star is literal. Preserve the existing malformed-run recovery
+         * across one escaped marker (_*(_\*__ ] renders as *(*]). */
+        if (!impl->inline_emph_streaming && impl->ansi_pending_final_emph_style &&
+            impl->ansi_pending_final_emph_suffix != ANSI_EMPH_TEXT_SUFFIX) {
             if (ansi_flush_word(impl, sink) != 0) return -1;
             ansi_inline_clear_emphasis_state(impl);
             return 0;

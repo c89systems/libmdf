@@ -168,6 +168,11 @@ After a question mark or exclamation mark, the first space resolves
 the word. Other openers such as `hello*` stay undecided while the parser
 holds trailing whitespace across `mdf_flush()`. A marker with content, such
 as `What?_now_`, still styles that content.
+After a streamed style, a longer closing run stays part of that closer.
+Plain text ends the run. In `*hello world*-test* next`, the first space
+after `-test*` commits `world-test*` and leaves the separator for `next`.
+The existing escape recovery for a malformed mixed run still treats a
+single escaped marker as part of the run (`_*(_\*__ ]` gives `*(*]`).
 
 Nested emphasis emits decided words at word boundaries, so its storage limits
 apply to each word rather than the complete span. Once nested words have been
