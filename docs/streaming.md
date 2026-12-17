@@ -190,10 +190,11 @@ Markdown link labels can mix plain and emphasized text. In a visible
 terminal URL, matched emphasis delimiters are consumed without inserting
 style changes between URL bytes. An enclosing style can cover the entire URL.
 
-In a URL query, emphasis must close within the same word. At the first
+Emphasis opened inside a URL must close within the same word. At the first
 whitespace or end of input, an unmatched marker stays literal. For example,
-`?file=*.txt` keeps the wildcard and `?q=*docs*` renders as `?q=docs`. The
-renderer never reads the following word to decide the query.
+`/_private` keeps the underscore, `?file=*.txt` keeps the wildcard and
+`?q=*docs*` renders as `?q=docs`. The renderer never reads the following
+word to decide the URL.
 
 Set `width` to the terminal's physical column count so subsequent words wrap
 from the actual cursor, including delayed wrapping at an exact right edge.

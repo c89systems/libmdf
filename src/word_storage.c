@@ -81,7 +81,6 @@ static void word_discard(mdf_word_storage *word, const char *src, size_t len)
     }
     for (i = 0; i < len; i++) {
         if (word->head_len < sizeof(word->head)) word->head[word->head_len++] = (unsigned char)src[i];
-        if (src[i] == '?') word->query_outside = 1;
         if (src[i] == '.') word->discarded_dot = 1;
         if (src[i] == '/') {
             word->discarded_slash = 1;

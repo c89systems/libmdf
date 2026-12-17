@@ -24,7 +24,6 @@ typedef struct mdf_word_storage {
     unsigned char tail[4];
     /* Lexical state beyond the cut must not change retained layout metadata. */
     char discarded_tail;
-    unsigned char query_outside; /* A previous span or discarded tail contained '?'. */
     size_t url_prefix_len; /* Visible URL bytes already emitted in this word. */
     unsigned char discarded_dot;
     unsigned char discarded_slash;

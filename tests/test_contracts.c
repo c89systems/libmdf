@@ -2354,6 +2354,10 @@ static int test_url_transitions(void)
         const char *markdown;
         const char *output;
     } cases[] = {
+        {"https://example.org/R&D/_private next", "https://example.org/R&D/_private next\n"},
+        {"https://example.org/R&D/_private", "https://example.org/R&D/_private\n"},
+        {"https://example.org/*docs more* next", "https://example.org/*docs more* next\n"},
+        {"https://x/a*b*/_private next", "https://x/ab/_private next\n"},
         {"https://x.com/?key=1&filter=*[0] next", "https://x.com/?key=1&filter=*[0] next\n"},
         {"https://x.com/?key=1&filter=*[0]* next", "https://x.com/?key=1&filter=[0] next\n"},
         {"https://x/?q=*abc*&z=_def*.txt next", "https://x/?q=abc&z=_def*.txt next\n"},
@@ -2418,12 +2422,22 @@ static int test_url_transitions(void)
     return fails;
 }
 
-static int test_url_query_markers(void)
+static int test_url_markers(void)
 {
     static const struct {
         const char *input;
         const char *url;
     } cases[] = {
+        {"example.org/_private", "example.org/_private"},
+        {"example.org/*[0]", "example.org/*[0]"},
+        {"//localhost/_private", "//localhost/_private"},
+        {"www.example.org/_private", "www.example.org/_private"},
+        {"https://example.org/R&D/_private", "https://example.org/R&D/_private"},
+        {"https://example.org/_private", "https://example.org/_private"},
+        {"https://example.org/_private_", "https://example.org/private"},
+        {"https://example.org/_a*.txt", "https://example.org/_a*.txt"},
+        {"https://example.org/*[0]", "https://example.org/*[0]"},
+        {"https://example.org/*docs", "https://example.org/*docs"},
         {"https://x.com/?filter=*a[0]", "https://x.com/?filter=*a[0]"},
         {"https://x.com/?key=1&filter=*[0]", "https://x.com/?key=1&filter=*[0]"},
         {"https://x.com/?filter=_[0]_", "https://x.com/?filter=[0]"},
@@ -2495,11 +2509,11 @@ static int test_url_query_markers(void)
             fails += expect(cap.write_count == 0 && cap.trace_count == 0, cases[i].input);
             fails += feed_checked_byte(inst, &sink, &cap, " ");
             fails += expect_write_sequence(&cap, writes, 1, cases[i].input);
-            fails += expect_trace_matches_writes(&cap, "query marker resolved at the space");
+            fails += expect_trace_matches_writes(&cap, "URL marker resolved at the space");
             fails += feed_bytewise(inst, &sink, &cap, "next_word");
-            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish after query marker");
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish after URL marker");
             fails += expect_write_sequence(&cap, writes, 4, cases[i].input);
-            fails += expect_trace_matches_writes(&cap, "query marker preserves the next word");
+            fails += expect_trace_matches_writes(&cap, "URL marker preserves the next word");
             inst->destroy(inst);
             capture_free(&cap);
         }
@@ -2508,12 +2522,12 @@ static int test_url_query_markers(void)
         token.text = cases[i].input;
         token.len = strlen(token.text);
         fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK && !cap.write_count,
-                        "token end cannot decide a query marker");
+                        "token end cannot decide a URL marker");
         token.text = " next_word";
         token.len = strlen(token.text);
-        fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, "manual query boundary");
+        fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, "manual URL boundary");
         fails += expect_write_sequence(&cap, writes, 1, cases[i].input);
-        fails += expect(mdf_finish(inst, &sink) == MDF_OK, "finish manual query");
+        fails += expect(mdf_finish(inst, &sink) == MDF_OK, "finish manual URL");
         fails += expect_write_sequence(&cap, writes, 4, cases[i].input);
         fails += expect_trace_matches_writes(&cap, "manual URL trace matches sink");
         inst->destroy(inst);
@@ -2698,9 +2712,8 @@ static int test_attached_emphasis_left_margin(void)
                                    "  ", "\033[3m\033[34mnext", "\033[0m", "\n"}},
         {"https://example.com/*docs* next\n", 11, 5,
          {"  ", "https://example.com/docs", " ", "next", "\n"}},
-        {"https://example.com/*docs more* next\n", 11, 9,
-         {"  ", "https://example.com/docs", "\033[3m\033[34m ", "more", "\033[0m",
-          "\n", "  ", "next", "\n"}},
+        {"https://example.com/*docs more* next\n", 11, 8,
+         {"  ", "https://example.com/*docs", " ", "more*", "\n", "  ", "next", "\n"}},
         {"example.com*/docs* next\n", 11, 6,
          {"  ", "example.com/docs", "\n", "  ", "next", "\n"}},
         {"**https**://example.org ok\n", 14, 5,
@@ -2774,12 +2787,12 @@ static int test_attached_urls_in_quotes(void)
         int width;
         int margin;
         size_t count;
-        const char *writes[10];
+        const char *writes[11];
     } cases[] = {
         {"> https://x*y*/z next\n", NULL, 13, 1, 7,
          {" ", ">", " ", "https://xy/z", " ", "next", "\n"}},
-        {"> https://long*y more* next\n", NULL, 13, 1, 9,
-         {" ", ">", " ", "https://longy", " ", "more", " ", "next", "\n"}},
+        {"> https://long*y more* next\n", NULL, 13, 1, 11,
+         {" ", ">", " ", "https://long*y", " ", "more*", "\n", " ", "> ", "next", "\n"}},
         {"> Intro https://x*y*/z next\n", "monokai-vibrant", 80, 0, 10,
          {"\033[38;5;240m>", "\033[0m", " ", "\033[38;5;186mIntro", " ",
           "https://xy/z", " ", "next", "\033[0m", "\n"}},
@@ -2814,6 +2827,7 @@ static int test_attached_urls_in_quotes(void)
 static int test_attached_word_storage_decisions(void)
 {
     static const char terminal[] = "https://x.co/*abc*/def\n";
+    static const char *const literal_path[] = {"https://example.org/R&D/_private", " ", "next", "\n"};
     static const char *const bracket_query[] = {"https://x.com/?key=1&filter=*[0]", " ", "next", "\n"};
     static const char *const terminal_memory[] = {"https://x.co/abc/def", "\n"};
     static const char *const leading_domain[] = {"\033[1m\033[1;37mhttps://example.com/path\033[0m", "\n"};
@@ -2896,6 +2910,7 @@ static int test_attached_word_storage_decisions(void)
         {"**https://example**.com/path\n", 4096, 8, 1, leading_domain, 2},
         {"**https://x**/z*y*abc\n", 4096, 8, 1, leading_url, 3},
         {"**https://x**/z*y*abc\n", 4, 8, 1, leading_file, 4},
+        {"https://example.org/R&D/_private next", 4096, 80, 1, literal_path, 4},
         {"https://x.com/?key=1&filter=*[0] next", 4096, 80, 1, bracket_query, 4},
         {terminal, 4096, 8, 1, terminal_memory, 2},
         {terminal, 4, 8, 1, terminal_file, 4},
@@ -10030,7 +10045,7 @@ int main(int argc, char **argv)
     fails += test_query_word_budget();
     fails += test_url_query_decisions();
     fails += test_markup_after_emphasis();
-    fails += test_url_query_markers();
+    fails += test_url_markers();
     fails += test_url_transitions();
     fails += test_url_span_placements();
     fails += test_attached_url_decisions(0) + test_attached_url_decisions(1);

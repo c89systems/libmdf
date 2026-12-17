@@ -4061,13 +4061,8 @@ static int ansi_resolve_inline_probes(mdf_impl *impl, mdf_sink *sink)
     return ansi_finish_scheme_markup(impl, sink, 0);
 }
 
-static int ansi_in_url_query(const mdf_impl *impl)
-{
-    return impl->word.question || impl->word.query_outside;
-}
-
-/* A trailing opener is literal. In a query even a nonempty span must
- * close within the URL word. Never wait for a later word to decide it. */
+/* Emphasis started inside a URL must close within that word. Resolve
+ * unmatched markers at its boundary before emitting any following prose. */
 static int ansi_literal_attached_marker(mdf_impl *impl, int committed_space)
 {
     if (impl->inline_mode != 5 || !impl->inline_emph_after_word || impl->ansi_escape_pending) return 0;
@@ -4075,8 +4070,7 @@ static int ansi_literal_attached_marker(mdf_impl *impl, int committed_space)
      * that space, a trailing asterisk run in plain text is literal too. */
     if (committed_space && !impl->inline_emph_streaming && impl->inline_emph_delim == '*' &&
         !impl->ansi_pending_final_emph_style) return 1;
-    return impl->inline_emph_streaming < 2 && (!impl->inline_emph_streaming || ansi_in_url_query(impl)) &&
-           ansi_word_in_url(impl);
+    return impl->inline_emph_streaming < 2 && ansi_word_in_url(impl);
 }
 
 int ansi_resolve_before_block(mdf_impl *impl, mdf_sink *sink)
@@ -8333,7 +8327,6 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
     mdf_text_view suffix;
     size_t deferred_suffix;
     size_t emitted;
-    int query;
     size_t text_len;
     size_t first_word_cols;
     size_t first_word_reserve;
@@ -8346,7 +8339,6 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
     impl->inline_emph_pending = 0;
     deferred_suffix = 0;
     emitted = 0;
-    query = 0;
     wrap_attached_word = 0;
     consumed_trailing_suffix = 0;
     text = mdf_text_word(&impl->emph_word);
@@ -8361,7 +8353,6 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
         } else {
             deferred_suffix = text.len - start;
             emitted = impl->word.url_prefix_len + impl->word.len + start;
-            query = ansi_in_url_query(impl) || impl->emph_word.question || impl->emph_word.query_outside;
             suffix = mdf_text_memory(NULL, 0);
         }
         text = mdf_text_slice(text, 0, start);
@@ -8555,7 +8546,6 @@ finish_emphasis:
         impl->word = impl->emph_word;
         impl->emph_word = empty;
         impl->word.url_prefix_len = emitted;
-        impl->word.query_outside = (unsigned char)query;
         impl->ansi_prev_char = (char)impl->word.tail[3];
     }
     impl->ansi_pending_attached_style = NULL;
@@ -9372,6 +9362,10 @@ static void ansi_begin_inline_code_open(mdf_impl *impl)
 static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim)
 {
     if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE) impl->ansi_punct_pending = ANSI_PUNCT_NONE;
+    /* The marker proves the last separator in a bare address such as
+     * example.org/_private is internal, even at the storage cutoff. */
+    if (ansi_word_has_dot(&impl->word) && ansi_word_has_slash(&impl->word))
+        impl->word.confirmed_url = 1;
     impl->inline_mode = 5;
     impl->inline_emph_delim = delim;
     impl->inline_emph_count = 1;
@@ -9393,9 +9387,7 @@ static int ansi_continue_url(mdf_impl *impl, mdf_sink *sink, char delim)
 {
     size_t emitted;
     int at_host;
-    int query;
 
-    query = ansi_in_url_query(impl) || impl->emph_word.question || impl->emph_word.query_outside;
     at_host = ansi_at_url_host(impl);
     emitted = impl->word.url_prefix_len + impl->word.len;
     if (impl->inline_emph_pending) {
@@ -9409,7 +9401,6 @@ static int ansi_continue_url(mdf_impl *impl, mdf_sink *sink, char delim)
     }
     impl->word.url_prefix_len = emitted;
     impl->inline_emph_url_host = (unsigned char)at_host;
-    impl->word.query_outside = (unsigned char)query;
     if (delim) ansi_begin_inline_emphasis(impl, delim);
     return 0;
 }
@@ -10343,10 +10334,10 @@ ansi_case5_reprocess:
                     impl->inline_emph_nested_close_count = 1;
                     break;
                 }
-                /* A different marker inside a query value cannot start
+                /* A different marker inside a URL cannot start
                  * a streamed nested span. Only a pair adjoining the outer
                  * delimiters can be nested here. */
-                if (!impl->inline_emph_nested_delim && ansi_in_url_query(impl)) {
+                if (!impl->inline_emph_nested_delim) {
                     if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0 ||
                         ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
                     break;
@@ -10608,10 +10599,7 @@ ansi_case5_content:
                     break;
                 }
                 if (ansi_inline_emit_streamed_emphasis_char(impl, sink, c) != 0) return -1;
-            } else if (c == '[' && !ansi_at_url_host(impl) &&
-                       !(ansi_in_url_query(impl) && ansi_literal_attached_marker(impl, 0))) {
-                /* A bracket inside a pending query value belongs to the URL.
-                 * Starting a link label here would commit its marker early. */
+            } else if (c == '[' && !ansi_at_url_host(impl) && !ansi_literal_attached_marker(impl, 0)) {
                 if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
                 if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
                 impl->inline_mode = 10;
