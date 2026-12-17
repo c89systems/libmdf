@@ -186,12 +186,13 @@ indentation or style reset is inserted inside a URL. The terminal wraps long
 URLs naturally, allowing direct terminals to detect the complete address. This
 applies regardless of the left margin; natural continuation rows have no
 inserted left margin.
-Styled URLs follow the same rule. For recognized URL words, emphasis resets
-are deferred until the complete word has been emitted.
+Markdown link labels can mix plain and emphasized text. In a visible
+terminal URL, matched emphasis delimiters are consumed without inserting
+style changes between URL bytes. An enclosing style can cover the entire URL.
 
 In a URL query, emphasis must close within the same word. At the first
 whitespace or end of input, an unmatched marker stays literal. For example,
-`?file=*.txt` keeps the wildcard and `?q=*docs*` emphasizes `docs`. The
+`?file=*.txt` keeps the wildcard and `?q=*docs*` renders as `?q=docs`. The
 renderer never reads the following word to decide the query.
 
 Set `width` to the terminal's physical column count so subsequent words wrap

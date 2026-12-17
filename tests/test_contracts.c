@@ -1846,17 +1846,17 @@ static int test_punctuation_and_attached_wrapping(void)
         {"abc/d!efgh\n", 8, 4, {"abc/d!", "\n", "efgh", "\n"}},
         {"abc/d?efgh\n", 80, 3, {"abc/d?", "efgh", "\n"}},
         {"example.com/?next=/a/long/path\n", 15, 2, {"example.com/?next=/a/long/path", "\n"}},
-        {"example.*com*/long/path\n", 8, 2, {"example.\033[3m\033[34mcom\033[0m/long/path", "\n"}},
-        {"example.*com*/\n", 8, 2, {"example.\033[3m\033[34mcom\033[0m/", "\n"}},
+        {"example.*com*/long/path\n", 8, 2, {"example.com/long/path", "\n"}},
+        {"example.*com*/\n", 8, 2, {"example.com/", "\n"}},
         {"exa*mple*.com/abcdefghijklmnop\n", 8, 2,
-         {"exa\033[3m\033[34mmple\033[0m.com/abcdefghijklmnop", "\n"}},
-        {"ex*am*ple.com/path\n", 8, 2, {"ex\033[3m\033[34mam\033[0mple.com/path", "\n"}},
+         {"example.com/abcdefghijklmnop", "\n"}},
+        {"ex*am*ple.com/path\n", 8, 2, {"example.com/path", "\n"}},
         {"exa*mple*.com\n", 8, 5, {"exa\033[3m\033[34mmple", "\033[0m", "\n", ".com", "\n"}},
         {"https://x*y*/z**a**/b\n", 14, 3,
-         {"https://x\033[3m\033[34my\033[0m/z", "\033[1m\033[1;37ma\033[0m/b", "\n"}},
+         {"https://xy/z", "a/b", "\n"}},
         {"example.com/!next=/a/long/path\n", 15, 2, {"example.com/!next=/a/long/path", "\n"}},
         {"# https://*abc*\n", 8, 6, {"\033[1;32m#", " ", "\033[0m",
-                                    "\033[1;32mhttps://\033[1;32m\033[3m\033[34mabc", "\033[0m", "\n"}},
+                                    "\033[1;32mhttps://abc", "\033[0m", "\n"}},
         {"example.COM/some/long/path\n", 10, 2, {"example.COM/some/long/path", "\n"}},
         {"Hi, and x.USB\n", 10, 6, {"Hi,", " ", "and", "\n", "x.USB", "\n"}},
         {"Hi, and a!&quot;\n", 10, 6, {"Hi,", " ", "and", "\n", "a!\"", "\n"}},
@@ -2623,7 +2623,7 @@ static int test_url_span_placements(void)
     return fails;
 }
 
-static int test_attached_url_decisions(void)
+static int test_attached_url_decisions(int styled)
 {
     static const char *const writes[] = {"https://xy/z", "a/b", " ", "next", "\n"};
     static const char *const bare[] = {" ", "abcdefghi", "jkl.com/path", "\n"};
@@ -2635,7 +2635,7 @@ static int test_attached_url_decisions(void)
 
     memset(&cap, 0, sizeof(cap));
     mdf_options_init(&opts);
-    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
     opts.osc8 = 0;
     opts.width = 14;
     opts.write_trace.userdata = &cap;
@@ -2692,23 +2692,23 @@ static int test_attached_emphasis_left_margin(void)
         {"ax*text next*\n", 8, 8, {"  ", "ax\033[3m\033[34mtext", "\033[0m", "\n",
                                    "  ", "\033[3m\033[34mnext", "\033[0m", "\n"}},
         {"https://example.com/*docs* next\n", 11, 5,
-         {"  ", "https://example.com/\033[3m\033[34mdocs", "\033[0m ", "next", "\n"}},
+         {"  ", "https://example.com/docs", " ", "next", "\n"}},
         {"https://example.com/*docs more* next\n", 11, 9,
-         {"  ", "https://example.com/\033[3m\033[34mdocs", " ", "more", "\033[0m",
+         {"  ", "https://example.com/docs", "\033[3m\033[34m ", "more", "\033[0m",
           "\n", "  ", "next", "\n"}},
-        {"example.com*/docs* next\n", 11, 7,
-         {"  ", "example.com\033[3m\033[34m/docs", "\033[0m", "\n", "  ", "next", "\n"}},
+        {"example.com*/docs* next\n", 11, 6,
+         {"  ", "example.com/docs", "\n", "  ", "next", "\n"}},
         {"**https**://example.org ok\n", 14, 5,
-         {"  ", "\033[1m\033[1;37mhttps\033[0m://example.org", " ", "ok", "\n"}},
+         {"  ", "https://example.org", " ", "ok", "\n"}},
         {"*/*/localhost ok\n", 10, 5,
-         {"  ", "\033[3m\033[34m/\033[0m/localhost", " ", "ok", "\n"}},
+         {"  ", "//localhost", " ", "ok", "\n"}},
         {"https://x*y*/z ok\n", 13, 5,
-         {"  ", "https://x\033[3m\033[34my\033[0m/z", " ", "ok", "\n"}},
+         {"  ", "https://xy/z", " ", "ok", "\n"}},
         {"https://x*y*/z**a**/b*c*/d ok\n", 14, 7,
-         {"  ", "https://x\033[3m\033[34my\033[0m/z", "\033[1m\033[1;37ma\033[0m/b",
-          "\033[3m\033[34mc\033[0m/d", " ", "ok", "\n"}},
+         {"  ", "https://xy/z", "a/b",
+          "c/d", " ", "ok", "\n"}},
         {"https://x*y*/z_1?a&amp;b ok\n", 13, 5,
-         {"  ", "https://x\033[3m\033[34my\033[0m/z_1?a&b", " ", "ok", "\n"}},
+         {"  ", "https://xy/z_1?a&b", " ", "ok", "\n"}},
         {"https://x/?q=*docs more* next\n", 80, 7,
          {"  ", "https://x/?q=*docs", " ", "more*", " ", "next", "\n"}},
         {"https://x/?q=**docs more** next\n", 80, 7,
@@ -2716,23 +2716,23 @@ static int test_attached_emphasis_left_margin(void)
         {"https://x/?q=*docs next\n", 80, 5,
          {"  ", "https://x/?q=*docs", " ", "next", "\n"}},
         {"https://x*y*/?q=*.txt", 10, 4,
-         {"  ", "https://x\033[3m\033[34my\033[0m/?q=", "*.txt", "\n"}},
+         {"  ", "https://xy/?q=", "*.txt", "\n"}},
         {"https://x/?q=*y*&k=*.txt", 10, 4,
-         {"  ", "https://x/?q=\033[3m\033[34my\033[0m&k=", "*.txt", "\n"}},
+         {"  ", "https://x/?q=y&k=", "*.txt", "\n"}},
         {"https://x*y*/z?e=1&x", 13, 3,
-         {"  ", "https://x\033[3m\033[34my\033[0m/z?e=1&x", "\n"}},
+         {"  ", "https://xy/z?e=1&x", "\n"}},
         {"https://x**_y**/z\n", 13, 3,
-         {"  ", "https://x\033[1m\033[1;37m_y\033[0m/z", "\n"}},
+         {"  ", "https://x_y/z", "\n"}},
         {"https://x**_y_**/z\n", 13, 3,
-         {"  ", "https://x\033[1m\033[3m\033[1;35my\033[0m/z", "\n"}},
+         {"  ", "https://xy/z", "\n"}},
         {"https://x*y*//example.com/(界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界) ok\n", 59, 5,
-         {"  ", "https://x\033[3m\033[34my\033[0m//example.com/(界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界)",
+         {"  ", "https://xy//example.com/(界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界)",
           " ", "ok", "\n"}},
         {"https://x*y*/z(`code`) tail\n", 80, 7,
-         {"  ", "https://x\033[3m\033[34my\033[0m/z", "(\033[35mcode",
+         {"  ", "https://xy/z", "(\033[35mcode",
           "\033[0m)", " ", "tail", "\n"}},
         {"https://x*y*/z(", 80, 3,
-         {"  ", "https://x\033[3m\033[34my\033[0m/z(", "\n"}},
+         {"  ", "https://xy/z(", "\n"}},
     };
     static const size_t fragments[] = {1, 7, 4096};
     size_t i;
@@ -2777,7 +2777,7 @@ static int test_attached_urls_in_quotes(void)
          {" ", ">", " ", "https://longy", " ", "more", " ", "next", "\n"}},
         {"> Intro https://x*y*/z next\n", "monokai-vibrant", 80, 0, 10,
          {"\033[38;5;240m>", "\033[0m", " ", "\033[38;5;186mIntro", " ",
-          "https://x\033[3m\033[38;5;121my\033[0m/z", "\033[38;5;186m ", "next", "\033[0m", "\n"}},
+          "https://xy/z", " ", "next", "\033[0m", "\n"}},
     };
     static const size_t fragments[] = {1, 7, 4096};
     mdf_options opts;
@@ -2808,33 +2808,39 @@ static int test_attached_urls_in_quotes(void)
 
 static int test_attached_word_storage_decisions(void)
 {
+    static const char terminal[] = "https://x.co/*abc*/def\n";
+    static const char *const terminal_memory[] = {"https://x.co/abc/def", "\n"};
+    static const char *const leading_domain[] = {"\033[1m\033[1;37mhttps://example.com/path\033[0m", "\n"};
+    static const char *const leading_url[] = {"https://x/z", "yabc", "\n"};
+    static const char *const leading_file[] = {"https://x", "/z", "yabc", "\n"};
+    static const char *const terminal_file[] = {"https://x.co/", "abc", "/def", "\n"};
     static const char heading[] = "# https://*a*/b next\n";
     static const char *const memory_writes[] = {
         "\033[1;32m#", " ", "\033[0m",
-        "\033[1;32mhttps://\033[1;32m\033[3m\033[34ma\033[0m\033[1;32m/b",
+        "\033[1;32mhttps://a/b",
         " ", "next", "\033[0m", "\n"
     };
     static const char *const file_writes[] = {
         "\033[1;32m#", " ", "\033[0m",
-        "\033[1;32mhttps://", "\033[1;32m\033[3m\033[34ma", "\033[0m\033[1;32m/b",
+        "\033[1;32mhttps://", "a", "/b",
         " ", "next", "\033[0m", "\n"
     };
     static const char heading_end[] = "# https://x*y* next\n";
     static const char *const heading_end_memory[] = {
         "\033[1;32m#", " ", "\033[0m",
-        "\033[1;32mhttps://x\033[1;32m\033[3m\033[34my",
-        "\033[0m\033[1;32m ", "next", "\033[0m", "\n"
+        "\033[1;32mhttps://xy",
+        " ", "next", "\033[0m", "\n"
     };
     static const char *const heading_end_file[] = {
         "\033[1;32m#", " ", "\033[0m",
-        "\033[1;32mhttps://x", "\033[1;32m\033[3m\033[34my",
-        "\033[0m\033[1;32m ", "next", "\033[0m", "\n"
+        "\033[1;32mhttps://x", "y",
+        " ", "next", "\033[0m", "\n"
     };
     static const char *const heading_adjacent[] = {
         "\033[1;32m#", " ", "\033[0m",
-        "\033[1;32mhttps://x\033[1;32m\033[3m\033[34my",
-        "\033[0m\033[1;32m\033[1m\033[1;37mz",
-        "\033[0m\033[1;32m ", "next", "\033[0m", "\n"
+        "\033[1;32mhttps://xy",
+        "z",
+        " ", "next", "\033[0m", "\n"
     };
     static const char entities[] = "x*y*foo&nbsp;&nbsp;bar\n";
     static const char *const wide_entities[] = {"xy", "foo  bar", "\n"};
@@ -2845,10 +2851,10 @@ static int test_attached_word_storage_decisions(void)
     static const char *const punctuation_entity[] = {"xy", "\n", "foo! bar", "\n"};
     static const char adjacent[] = "https://x*y***z**/end\n";
     static const char *const adjacent_memory[] = {
-        "https://x\033[3m\033[34my", "\033[0m\033[1m\033[1;37mz\033[0m/end", "\n"
+        "https://xy", "z/end", "\n"
     };
     static const char *const adjacent_file[] = {
-        "https://x", "\033[3m\033[34my", "\033[0m\033[1m\033[1;37mz", "\033[0m/end", "\n"
+        "https://x", "y", "z", "/end", "\n"
     };
     static const char *const punctuation[] = {"xy", "foo!", "\n", "bar", "\n"};
     static const char *const styled_tail[] = {"x\033[3m\033[34my", "\033[0mfoo!", "\n", "bar", "\n"};
@@ -2864,16 +2870,13 @@ static int test_attached_word_storage_decisions(void)
     static const char *const escaped_tail[] = {"foox", "abc\\bold", "\n"};
     static const char *const escaped_file[] = {"foox", "abc\\", "bold", "\n"};
     static const char *const underscore[] = {"https://x/y_1", "\n"};
-    static const char *const underscore_run[] = {"https://x/\033[3m\033[34my\033[0m__1", "\n"};
+    static const char *const underscore_run[] = {"https://x/y__1", "\n"};
     static const char *const rejected_escape[] = {"foox", ":y", "*", "end", "\n"};
     static const char *const rejected_entity[] = {"foox", ":y", "&", "end", "\n"};
     static const char *const www_file[] = {"w", "w", "w.example.com", "\n"};
-    static const char *const www_styled[] = {"w\033[3m\033[34mw\033[0mw.example.com", "\n"};
+    static const char *const www_styled[] = {"www.example.com", "\n"};
     static const char *const late_url[] = {"abcdefghi", "jkl.com/path", "\n"};
     static const char *const late_url_file[] = {"abc", "def", "ghi", "jkl", ".com/path", "\n"};
-    static const char *const late_url_styled[] = {
-        "abc\033[3m\033[34mdef\033[0mghi", "\033[3m\033[34mjkl\033[0m.com/path", "\n"
-    };
     static const char *const escaped_mark[] = {"abcdef", "\n", "ghi!jkl", "\n"};
     static const char *const escaped_mark_file[] = {"abc", "def", "\n", "ghi!", "jkl", "\n"};
     static const struct {
@@ -2884,6 +2887,11 @@ static int test_attached_word_storage_decisions(void)
         const char *const *writes;
         size_t count;
     } cases[] = {
+        {"**https://example**.com/path\n", 4096, 8, 1, leading_domain, 2},
+        {"**https://x**/z*y*abc\n", 4096, 8, 1, leading_url, 3},
+        {"**https://x**/z*y*abc\n", 4, 8, 1, leading_file, 4},
+        {terminal, 4096, 8, 1, terminal_memory, 2},
+        {terminal, 4, 8, 1, terminal_file, 4},
         {heading, 4096, 80, 1, memory_writes, 8},
         {"w*w*w.example.com\n", 2, 6, 0, www_file, 4},
         {"w*w*w.example.com\n", 4096, 6, 1, www_styled, 2},
@@ -2895,7 +2903,7 @@ static int test_attached_word_storage_decisions(void)
         {"https://x/*y*__1\n", 4096, 80, 1, underscore_run, 2},
         {"abc*def*ghi*jkl*.com/path\n", 4096, 6, 0, late_url, 3},
         {"abc*def*ghi*jkl*.com/path\n", 4, 6, 0, late_url_file, 6},
-        {"abc*def*ghi*jkl*.com/path\n", 4096, 6, 1, late_url_styled, 3},
+        {"abc*def*ghi*jkl*.com/path\n", 4096, 6, 1, late_url, 3},
         {"abc*def*ghi\\!jkl\n", 4096, 10, 0, escaped_mark, 4},
         {"abc*def*ghi\\!jkl\n", 4, 10, 0, escaped_mark_file, 6},
         {heading, 7, 80, 1, file_writes, 10},
@@ -7200,6 +7208,21 @@ static int test_ansi_nested_emphasis_edge_contract(void)
     fails += expect_not_contains(cap.out, "**strong**", "ansi osc8 strong link label consumes strong delimiters");
     capture_free(&cap);
 
+    {
+        int osc8;
+
+        for (osc8 = 0; osc8 <= 1; osc8++) {
+            opts.osc8 = osc8;
+            st = render_capture(MDF_FORMAT_ANSI, &opts, "[This **is** a link](https://example.com)\n", 1, &cap);
+            fails += expect(st == MDF_OK && !cap.failed, "mixed-style link label renders");
+            fails += expect_trace_matches_writes(&cap, "mixed-style label writes match traces");
+            fails += expect_contains(cap.out, "\033[1m\033[1;37mis \033[0m\033[4m\033[1;34ma link",
+                                     "bold applies only to the emphasized label word");
+            fails += expect_contains(cap.out, "https://example.com", "link destination stays contiguous");
+            capture_free(&cap);
+        }
+    }
+
     mdf_options_init(&opts);
     opts.ansi_mode = MDF_ANSI_ON;
     opts.osc8 = 1;
@@ -9945,7 +9968,7 @@ int main(int argc, char **argv)
         fails += test_attached_emphasis_left_margin();
         fails += test_interrupted_inline_decisions();
         fails += test_url_transition_decisions();
-        fails += test_attached_url_decisions();
+        fails += test_attached_url_decisions(0) + test_attached_url_decisions(1);
         fails += test_attached_urls_in_quotes();
         fails += test_attached_word_storage_decisions();
         fails += test_quoted_list_attached_emphasis();
@@ -10003,7 +10026,7 @@ int main(int argc, char **argv)
     fails += test_url_query_markers();
     fails += test_url_transitions();
     fails += test_url_span_placements();
-    fails += test_attached_url_decisions();
+    fails += test_attached_url_decisions(0) + test_attached_url_decisions(1);
     fails += test_attached_urls_in_quotes();
     fails += test_attached_word_storage_decisions();
     fails += test_quoted_list_attached_emphasis();

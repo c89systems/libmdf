@@ -2707,36 +2707,41 @@ static int ansi_emit_attached_sources(mdf_impl *impl, mdf_sink *sink,
                                       mdf_text_view first, const char *style, mdf_text_view second,
                                       mdf_text_view suffix, int terminal_url)
 {
-    const char *heading;
     const char *leading;
     int leading_reset;
-    int reset;
+    int quote;
     int file_backed;
 
     if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
-    reset = suffix.len > 0 && MDF_ANSI_STYLED(impl);
-    heading = MDF_ANSI_STYLED(impl) && impl->heading_open && (terminal_url || reset) ?
-              ansi_heading_style(impl, impl->heading_level) : NULL;
-    leading = first.len > 0 && (impl->heading_style_pending_prefix || impl->heading_style_suspended) ?
-              heading : NULL;
+    /* A terminal URL may cross several decisions. Apply enclosing styles
+     * before its first byte, never between the visible pieces. */
     leading_reset = MDF_ANSI_STYLED(impl) && impl->ansi_pending_style_reset;
+    leading = NULL;
+    quote = 0;
+    if (terminal_url && MDF_ANSI_STYLED(impl)) {
+        if (impl->heading_open && (impl->heading_style_pending_prefix || impl->heading_style_suspended)) {
+            leading = ansi_heading_style(impl, impl->heading_level);
+        } else if ((!impl->quote_text_open || leading_reset) && ansi_quote_text_active(impl)) {
+            leading = mdf_theme_quote_text(impl);
+            quote = 1;
+        }
+    }
+    if (!MDF_ANSI_STYLED(impl)) style = NULL;
     file_backed = (first.parts[0].word != NULL && first.parts[0].word->file != NULL) ||
                   (second.parts[0].word != NULL && second.parts[0].word->file != NULL) ||
                   (suffix.parts[0].word != NULL && suffix.parts[0].word->file != NULL);
     if (file_backed && first.len + second.len + suffix.len > impl->word_memory_limit) {
         if ((first.len > 0 && ansi_emit_raw_source(impl, sink, leading_reset, leading, first) != 0) ||
             ansi_emit_raw_source(impl, sink, first.len == 0 && leading_reset,
-                                 MDF_ANSI_STYLED(impl) ? style : NULL, second) != 0 ||
-            (suffix.len > 0 && ansi_emit_raw_source(impl, sink, reset, heading, suffix) != 0)) return -1;
+                                 first.len == 0 ? leading : style, second) != 0 ||
+            (suffix.len > 0 && ansi_emit_raw_source(impl, sink, 0, NULL, suffix) != 0)) return -1;
     } else {
         if (mdf_emit_buffer_reset(impl) != 0 ||
             (leading_reset && mdf_emit_buffer_append_cstr(impl, "\033[0m") != 0) ||
             (leading != NULL && mdf_emit_buffer_append_cstr(impl, leading) != 0) ||
             ansi_append_text(impl, first) != 0 ||
-            (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append_cstr(impl, style) != 0) ||
+            (style != NULL && mdf_emit_buffer_append_cstr(impl, style) != 0) ||
             ansi_append_text(impl, second) != 0 ||
-            (reset && mdf_emit_buffer_append_cstr(impl, "\033[0m") != 0) ||
-            (reset && heading != NULL && mdf_emit_buffer_append_cstr(impl, heading) != 0) ||
             (suffix.len > 0 && ansi_append_text(impl, suffix) != 0)) {
             mdf_impl_mark_oom(impl);
             return -1;
@@ -2744,11 +2749,10 @@ static int ansi_emit_attached_sources(mdf_impl *impl, mdf_sink *sink,
         if (mdf_emit_buffer_commit(impl, sink) != 0) return -1;
     }
     if (leading_reset) impl->ansi_pending_style_reset = 0;
-    if (leading_reset || reset) impl->quote_text_open = 0;
-    if (heading != NULL) {
+    if (leading_reset || quote) impl->quote_text_open = quote;
+    if (leading != NULL && impl->heading_open) {
         impl->heading_style_pending_prefix = 0;
-        /* Only a plain suffix has already restored the heading after emphasis. */
-        impl->heading_style_suspended = suffix.len == 0;
+        impl->heading_style_suspended = 0;
     }
     if (terminal_url) {
         ansi_update_source_output_state(impl, first, 1);
@@ -8270,6 +8274,8 @@ static int ansi_inline_append_link_destination(mdf_impl *impl, char c)
                               &impl->inline_url_cap, &c, 1);
 }
 
+enum { ANSI_ATTACHED_STYLED = 1, ANSI_ATTACHED_URL };
+
 /* Both completed and still-open emphasis use the same word decision.
  * Return zero without writing if the pieces need separate layout. */
 static int ansi_try_attached_word(mdf_impl *impl, mdf_sink *sink, const char *style,
@@ -8285,6 +8291,10 @@ static int ansi_try_attached_word(mdf_impl *impl, mdf_sink *sink, const char *st
         if (ansi_word_needs_split(impl, columns)) return 0;
         if (!impl->ansi_pending_space && ansi_emit_newline(impl, sink) != 0) return -1;
     }
+    /* Emphasis enclosing a complete URL after punctuation starts outside
+     * the URL. A partial span must never interrupt its bytes. */
+    if (terminal_url && (suffix.len || ansi_word_in_url(impl) || !ansi_source_is_url_like(impl, text)))
+        style = NULL;
     if (terminal_url && impl->ansi_col + 1 == ansi_current_rendered_prefix_width(impl)) {
         /* This separator completes the structural prefix of the fresh line. */
         columns = 0;
@@ -8297,7 +8307,7 @@ static int ansi_try_attached_word(mdf_impl *impl, mdf_sink *sink, const char *st
         ansi_update_visible_source_state(impl, suffix);
     }
     mdf_word_clear(&impl->word);
-    return 1;
+    return style == NULL ? ANSI_ATTACHED_URL : ANSI_ATTACHED_STYLED;
 }
 
 static int ansi_flush_attached_emphasis_prefix(mdf_impl *impl, mdf_sink *sink, size_t suffix_cols,
@@ -8398,7 +8408,7 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
         if (emitted < 0) return -1;
         if (emitted) {
             if (MDF_ANSI_STYLED(impl)) {
-                impl->ansi_pending_style_reset = suffix.len == 0;
+                impl->ansi_pending_style_reset = emitted == ANSI_ATTACHED_STYLED;
             }
             impl->ansi_active_inline_style = NULL;
             impl->ansi_pending_inline_style = NULL;
@@ -8438,8 +8448,10 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
     }
     if (!ansi_source_contains_space(impl, text) &&
         ansi_attached_word_is_terminal_url(impl, text, mdf_text_word(&impl->word))) {
-        if (impl->word.len && !ansi_source_is_url_like(impl, text)) {
-            if (ansi_emit_attached_sources(impl, sink, mdf_text_memory(NULL, 0), effective_prefix,
+        /* A leading styled address can carry its style to the end of
+         * the word only when no further URL span is pending. */
+        if (impl->word.confirmed_url || (impl->word.len && !ansi_source_is_url_like(impl, text))) {
+            if (ansi_emit_attached_sources(impl, sink, mdf_text_memory(NULL, 0), NULL,
                                            text, mdf_text_word(&impl->word), 1) != 0) return -1;
         } else {
             if (ansi_emit_styled_source_reset_suffix(impl, sink, effective_prefix,
@@ -8671,7 +8683,8 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
         if (emitted < 0) return -1;
         if (emitted) {
             if (MDF_ANSI_STYLED(impl)) {
-                impl->ansi_active_inline_style = active_prefix;
+                if (emitted == ANSI_ATTACHED_URL) impl->ansi_pending_inline_style = active_prefix;
+                else impl->ansi_active_inline_style = active_prefix;
             }
             impl->inline_emph_after_word = 0;
             mdf_word_clear(&impl->emph_word);
@@ -9387,6 +9400,9 @@ static int ansi_continue_url(mdf_impl *impl, mdf_sink *sink, char delim)
     emitted = impl->word.url_prefix_len + impl->word.len;
     if (impl->inline_emph_pending) {
         emitted += impl->emph_word.len;
+        /* The next span is part of this URL even if the current span
+         * already looks like a complete address. */
+        impl->word.confirmed_url = 1;
         if (ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
     } else if (ansi_flush_word(impl, sink) != 0) {
         return -1;

@@ -1112,7 +1112,6 @@ static int attached_url_storage(void)
         {MDF_WORD_FILE_MAX + 32, MDF_WORD_FILE_MAX, 4096, 0, 0},
         {MDF_WORD_FILE_MAX + 32, MDF_WORD_FILE_MAX, 4096, 0, 1}
     };
-    static const char span[] = "\033[3m\033[34mx\033[0m";
     static const char following[] = " after\n";
     render_capture *c;
     char *input;
@@ -1131,14 +1130,11 @@ static int attached_url_storage(void)
     if (c == NULL || input == NULL) { free(c); free(input); return 1; }
     fails = 0;
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        size_t styles;
-
         if (memory_checks && cases[i].length > MDF_WORD_MEMORY_DEFAULT * 2) continue;
         memset(c, 0, sizeof(*c));
         c->output = (char *)calloc(1, 1);
         c->cap = 1;
         if (c->output == NULL) { fails++; break; }
-        styles = cases[i].multiple ? 2 : !cases[i].disable_spooling;
         length = cases[i].length + (cases[i].multiple ? 4 : 2);
         memset(input, 'x', length);
         memcpy(input, "https://", 8);
@@ -1168,12 +1164,12 @@ static int attached_url_storage(void)
         fails += check(st == MDF_OK && !c->bad && !c->nul_output && c->writes == c->traces,
                        "attached URL finishes within the default emission limit with exact traces");
         fails += check(c->xs == cases[i].retained - 8 &&
-                       c->len == cases[i].retained + sizeof(following) - 1 +
-                                 styles * (sizeof(span) - 2),
+                       c->len == cases[i].retained + sizeof(following) - 1,
                        "the plain prefix, emphasized byte and URL tail share one storage quota");
         if (st == MDF_OK) {
-            fails += check((strstr(c->output, span) != NULL) == (styles != 0),
-                           "retained URL bytes preserve the style boundary");
+            fails += check(c->len >= 8 && memcmp(c->output, "https://", 8) == 0 &&
+                           memchr(c->output, '\033', c->len) == NULL,
+                           "retained URL bytes contain no terminal style escapes");
             fails += check(c->len >= sizeof(following) - 1 &&
                            strchr(c->output, ' ') == c->output + c->len - (sizeof(following) - 1) &&
                            strchr(c->output, '\n') == c->output + c->len - 1 &&
