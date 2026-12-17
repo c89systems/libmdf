@@ -325,9 +325,9 @@ static int check_fragments(mdf_format format, const mdf_options *opts,
     }
     free_capture(&baseline);
     if (rc != 0)
-        fprintf(stderr, "%s: format=%d width=%d theme=%s boring=%d buffer=%d wire=%d\n",
+        fprintf(stderr, "%s: format=%d width=%d theme=%s ansi=%d boring=%d buffer=%d wire=%d\n",
                 input, (int)format, opts->width, opts->theme_name ? opts->theme_name : "default",
-                opts->boring, (int)opts->table_buffer_mode, (int)opts->table_wire_mode);
+                (int)opts->ansi_mode, opts->boring, (int)opts->table_buffer_mode, (int)opts->table_wire_mode);
     return rc;
 }
 
@@ -363,13 +363,21 @@ static int check_corpus_file(const char *input, int extended)
         opts.width = 80;
         if (rc == 0) rc = check_fragments(MDF_FORMAT_HTML, &opts, input, data, len);
     }
-    /* Exercise themes and plain rendering independently of table layout. */
+    /* Exercise themes and boring mode independently of table layout. */
     opts.table_buffer_mode = MDF_TABLE_BUFFER_FULL;
     for (i = 0; extended && rc == 0 && i <= mdf_theme_count(); i++) {
         opts.boring = i == mdf_theme_count();
         opts.theme_name = opts.boring ? NULL : mdf_theme_name(i);
         rc = check_fragments(MDF_FORMAT_ANSI, &opts, input, data, len);
         if (rc == 0) rc = check_fragments(MDF_FORMAT_HTML, &opts, input, data, len);
+    }
+    /* Boring mode still uses ANSI input. Explicit OFF exercises the
+     * plain input filter and token path across the same fragment cuts. */
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.boring = 0;
+    for (row = 0; extended && rc == 0 && row < 2; row++) {
+        opts.table_buffer_mode = row ? MDF_TABLE_BUFFER_ROW : MDF_TABLE_BUFFER_FULL;
+        rc = check_fragments(MDF_FORMAT_ANSI, &opts, input, data, len);
     }
     free(data);
     return rc;
