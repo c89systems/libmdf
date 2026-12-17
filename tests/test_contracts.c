@@ -1847,6 +1847,11 @@ static int test_punctuation_and_attached_wrapping(void)
          {"\033[1m\033[1;37mhttps://x/_private\033[0m", " ", "next", "\n"}},
         {"**hello**.**world** next\n", 80, 5,
          {"\033[1m\033[1;37mhello\033[0m.", "\033[1m\033[1;37mworld", "\033[0m ", "next", "\n"}},
+        {"**https**:/*/*[::1]/docs\n", 12, 3, {"https:/", "/[::1]/docs", "\n"}},
+        {"https://example.com?q=1.[docs](dest)\n", 80, 5,
+         {"https://example.com?q=1.", "\033[4m\033[1;34mdocs", "\033[0m ", "(\033[90mdest\033[0m)", "\n"}},
+        {"https://example.com?q=*abc*&b[x]=1[docs](dest)\n", 80, 5,
+         {"https://example.com?q=abc&b[x]=1", "\033[4m\033[1;34mdocs", "\033[0m ", "(\033[90mdest\033[0m)", "\n"}},
         {"**example**.**com**/path\n", 6, 3, {"example.", "com/path", "\n"}},
         {"start *https*://example.com/?q=foo&a[]=1 end\n", 14, 6,
          {"start", " ", "https://example.com/?q=foo&a[]=1", " ", "end", "\n"}},
@@ -2080,6 +2085,8 @@ static int test_url_transition_decisions(void)
         {"**ht**t**ps:**/", "/", "localhost", {"htt", "ps://localhost", "\n"}},
         {"**example**.**com**", "/", "path", {"example.", "com/path", "\n"}},
         {"**https://example.com/?file=*.txt**", " ", "", {"https://example.com/?file=*.txt", "\n"}},
+        {"**https**:/*", "/", "*[::1]/docs", {"https:/", "/[::1]/docs", "\n"}},
+        {"https*:*/*", "/", "*[::1]/docs", {"https:/", "/[::1]/docs", "\n"}},
         {"**https**://example.", "*", "*com**/longpath", {"https://example.", "com/longpath", "\n"}},
         {"**https**://", "*", "*[::1]**:8080/path", {"https://", "[::1]:8080/path", "\n"}},
         {"http*s*://", "*", "[::1]*/path", {"https://", "[::1]/path", "\n"}},
@@ -2374,6 +2381,10 @@ static int test_url_transitions(void)
         const char *markdown;
         const char *output;
     } cases[] = {
+        {"https://x?q=1([docs]oops)", "https://x?q=1([docs]oops)\n"},
+        {"https://x?q=1.[This **is** a link](dest)", "https://x?q=1.This is a link (dest)\n"},
+        {"https://x?q=*foo*&x=1.[label](broken", "https://x?q=foo&x=1.[label](broken\n"},
+        {"https://x?q=*foo*&x=1.[label", "https://x?q=foo&x=1.[label\n"},
         {"**https://example.com/?file=*.txt** next", "https://example.com/?file=*.txt next\n"},
         {"**https://example.org/R&D/_private** next", "https://example.org/R&D/_private next\n"},
         {"**example**.**com**/path next", "example.com/path next\n"},
@@ -2454,6 +2465,8 @@ static int test_url_markers(void)
         const char *url;
     } cases[] = {
         {"https://example.com/?q=*foo*&a[]=1", "https://example.com/?q=foo&a[]=1"},
+        {"https://example.com/?q=*foo*&a[key][0]=1", "https://example.com/?q=foo&a[key][0]=1"},
+        {"https://example.com/?q=*foo*&a[key]", "https://example.com/?q=foo&a[key]"},
         {"https://example.com/?q=*foo*&a[key]=1", "https://example.com/?q=foo&a[key]=1"},
         {"https://x.com/?x=1&q=__file_name", "https://x.com/?x=1&q=__file_name"},
         {"https://x.com/?x=1&q=__file_name__", "https://x.com/?x=1&q=file_name"},
@@ -2581,6 +2594,21 @@ static int test_url_markers(void)
         capture_free(&cap);
     }
 
+    /* The closing ')' decides the adjacent link even if the query was cut. */
+    memset(&cap, 0, sizeof(cap));
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+    fails += expect(mdf_set_word_buffer(inst, 8, 1) == MDF_OK, "truncate a URL query");
+    fails += feed_bytewise(inst, &sink, &cap, "www.a?q=1.[docs](url");
+    fails += expect(!cap.write_count && !cap.trace_count, "query or link still undecided");
+    fails += feed_checked_byte(inst, &sink, &cap, ")");
+    fails += expect_output_equals(&cap, "www.a?q=docs ", "adjacent label is decided at the link closer");
+    fails += expect_trace_matches_writes(&cap, "adjacent label decision matches sink");
+    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish adjacent link after a query");
+    fails += expect_output_equals(&cap, "www.a?q=docs (url)\n", "a truncated query keeps an adjacent link");
+    fails += expect_trace_matches_writes(&cap, "truncated query and adjacent link traces match");
+    inst->destroy(inst);
+    capture_free(&cap);
+
     /* A path cut by the word budget does not become a query. */
     memset(&cap, 0, sizeof(cap));
     if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
@@ -2655,6 +2683,8 @@ static int test_url_span_placements(void)
     opts.ansi_mode = MDF_ANSI_OFF;
     opts.osc8 = 0;
     opts.width = 6;
+    fails += test_url_span_limits(opts, "**https**:/*/*[::1]/docs", "https://[::1]/docs");
+    fails += test_url_span_limits(opts, "https://x?q=*foo*&a[key][0]=1", "https://x?q=foo&a[key][0]=1");
     fails += test_url_span_limits(opts, "**example**.**com**/path", "example.com/path");
     fails += test_url_span_limits(opts, "**w**w**w**.example.com", "www.example.com");
     fails += test_url_span_limits(opts, "www.a**_b**/c", "www.a_b/c");

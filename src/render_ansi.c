@@ -10,6 +10,8 @@
 #define ANSI_URI_SCHEME_PENDING_COLON 1
 #define ANSI_URI_SCHEME_PENDING_SLASH 2
 
+enum { ANSI_URL_HOST = 1, ANSI_URL_QUERY, ANSI_URL_FIRST_SLASH };
+
 enum ansi_punct_state {
     ANSI_PUNCT_NONE,
     ANSI_PUNCT_QUOTE_ASCII,
@@ -4068,10 +4070,37 @@ static int ansi_finish_scheme_markup(mdf_impl *impl, mdf_sink *sink, int confirm
     return ansi_process_text(impl, sink, impl->ansi_scheme_markup, len);
 }
 
+static int ansi_query_index_pending(mdf_impl *impl)
+{
+    return impl->inline_mode == 2 && !impl->inline_outer_paren_pending &&
+           ansi_url_bracket_context(impl) == ANSI_URL_QUERY;
+}
+
+/* Until the byte after ']' arrives a query index can still be a
+ * Markdown link label. Once rejected, its contents belong to the URL.
+ * Pass simple indexes through the same parser for embedded emphasis.
+ * Nested '[' could reopen the label store while it is being read. */
+static int ansi_restore_query_index(mdf_impl *impl, mdf_sink *sink)
+{
+    size_t len;
+
+    len = impl->inline_text_len;
+    impl->inline_text_len = 0;
+    impl->inline_mode = 0;
+    if (ansi_write_visible_char(impl, sink, '[') != 0) return -1;
+    if (len && !memchr(impl->inline_text, '[', len)) {
+        if (ansi_process_text(impl, sink, impl->inline_text, len) != 0) return -1;
+        return ansi_process_text(impl, sink, "]", 1);
+    }
+    if (ansi_write_visible(impl, sink, impl->inline_text, len) != 0) return -1;
+    return ansi_write_visible_char(impl, sink, ']');
+}
+
 /* Resolve retained text in source order before a structural boundary can
  * flush the word or change the inline context used to interpret it. */
 static int ansi_resolve_inline_probes(mdf_impl *impl, mdf_sink *sink)
 {
+    if (ansi_query_index_pending(impl) && ansi_restore_query_index(impl, sink) != 0) return -1;
     if (ansi_finish_url_probe(impl, sink, 0) != 0) return -1;
     return ansi_finish_scheme_markup(impl, sink, 0);
 }
@@ -5360,6 +5389,32 @@ static int ansi_append_literal_entity(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
+/* A rejected label can be a bracketed query parameter. Put its bytes
+ * back into the pending word before resolving any surrounding style. */
+static int ansi_restore_literal_link(mdf_impl *impl, mdf_sink *sink)
+{
+    int mode;
+
+    mode = impl->inline_mode;
+    impl->inline_mode = 0;
+    if (impl->inline_outer_paren_pending) {
+        if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;
+        impl->inline_outer_paren_pending = 0;
+    }
+    if (ansi_write_visible_cstr(impl, sink, "[") != 0) return -1;
+    if (impl->inline_text_len > 0 && ansi_write_visible(impl, sink, impl->inline_text, impl->inline_text_len) != 0) return -1;
+    if (mode >= 2) {
+        if (ansi_write_visible_cstr(impl, sink, "]") != 0) return -1;
+    }
+    if (mode >= 3) {
+        if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;
+        if (impl->inline_url_len > 0 && ansi_write_visible(impl, sink, impl->inline_url, impl->inline_url_len) != 0) return -1;
+    }
+    impl->inline_text_len = 0;
+    impl->inline_url_len = 0;
+    return 0;
+}
+
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
 {
     if (ansi_resolve_inline_probes(impl, sink) != 0) return -1;
@@ -5370,6 +5425,8 @@ static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
     if (ansi_flush_link_tail(impl, sink) != 0) return -1;
     if (ansi_flush_pending_exact_fallback(impl, sink, '\0') != 0) return -1;
     if (ansi_emit_pending_html_nbsp(impl, sink, '\0') != 0) return -1;
+    if (impl->inline_emph_pending && impl->inline_mode >= 1 && impl->inline_mode <= 3 &&
+        ansi_restore_literal_link(impl, sink) != 0) return -1;
     if (impl->inline_mode == 6 && ansi_append_literal_entity(impl, sink) != 0) return -1;
     if (impl->inline_outer_paren_candidate) {
         if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;
@@ -5467,22 +5524,7 @@ static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
         impl->inline_url_len = 0;
         return 0;
     }
-    if (impl->inline_outer_paren_pending) {
-        if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;
-        impl->inline_outer_paren_pending = 0;
-    }
-    if (ansi_write_visible_cstr(impl, sink, "[") != 0) return -1;
-    if (impl->inline_text_len > 0 && ansi_write_visible(impl, sink, impl->inline_text, impl->inline_text_len) != 0) return -1;
-    if (impl->inline_mode >= 2) {
-        if (ansi_write_visible_cstr(impl, sink, "]") != 0) return -1;
-    }
-    if (impl->inline_mode >= 3) {
-        if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;
-        if (impl->inline_url_len > 0 && ansi_write_visible(impl, sink, impl->inline_url, impl->inline_url_len) != 0) return -1;
-    }
-    impl->inline_mode = 0;
-    impl->inline_text_len = 0;
-    impl->inline_url_len = 0;
+    if (ansi_restore_literal_link(impl, sink) != 0) return -1;
     impl->inline_code_len = 0;
     impl->inline_code_delim_len = 0;
     impl->inline_code_pending_ticks = 0;
@@ -9964,8 +10006,6 @@ static int ansi_probe_scheme_markup(mdf_impl *impl, mdf_sink *sink, char c)
     return 1;
 }
 
-enum { ANSI_URL_HOST = 1, ANSI_URL_QUERY };
-
 /* Brackets can enclose an IPv6 host or index a query parameter. A query
  * continues across spans, whereas the host must immediately follow //. */
 static int ansi_url_bracket_context(mdf_impl *impl)
@@ -9986,8 +10026,24 @@ static int ansi_url_bracket_context(mdf_impl *impl)
     if (first->truncated || last->truncated)
         return ansi_attached_word_is_url(impl, mdf_text_word(first), mdf_text_word(last)) ? ANSI_URL_HOST : 0;
     if (mdf_text_join(&text, mdf_text_word(first), mdf_text_word(last)) != 0) return 0;
-    return text.len >= 2 && ansi_source_byte(impl, text, text.len - 2) == '/' &&
+    /* A style transition can emit the first slash by itself. Only a
+     * second slash immediately after it opens the host. */
+    if (text.len == 1) {
+        if (impl->word.url_bracket == ANSI_URL_FIRST_SLASH) return ANSI_URL_HOST;
+        return impl->word.url_prefix_len ? 0 : ANSI_URL_FIRST_SLASH;
+    }
+    if (ansi_source_byte(impl, text, text.len - 2) == ':') return ANSI_URL_FIRST_SLASH;
+    return ansi_source_byte(impl, text, text.len - 2) == '/' &&
            (text.len == 2 || ansi_source_byte(impl, text, text.len - 3) == ':') ? ANSI_URL_HOST : 0;
+}
+
+static int ansi_url_bracket_kind(mdf_impl *impl)
+{
+    int context;
+
+    if (!ansi_terminal_link_wrap(impl)) return 0;
+    context = ansi_url_bracket_context(impl);
+    return context == ANSI_URL_FIRST_SLASH ? 0 : context;
 }
 
 static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len)
@@ -9998,6 +10054,8 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
 
     for (i = 0; i < len; i++) {
         c = src[i];
+        if (impl->inline_mode == 2 && c != '(' && ansi_query_index_pending(impl) &&
+            ansi_restore_query_index(impl, sink) != 0) return -1;
         if (impl->ansi_scheme_markup_len ||
             (impl->ansi_uri_scheme_pending && (c == '*' || c == '_') && ansi_terminal_link_wrap(impl))) {
             consumed = ansi_probe_scheme_markup(impl, sink, c);
@@ -10005,6 +10063,7 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
             if (consumed) continue;
         }
         if (!impl->url_probe_replay && impl->inline_emph_pending &&
+            (impl->inline_mode == 0 || impl->inline_mode == 6) &&
             (impl->inline_emph_after_word || impl->url_probe.len || impl->url_probe.truncated ||
              impl->url_probe_markers || (!impl->ansi_escape_pending &&
              (c == '*' || (c == '_' && !ansi_literal_underscore(impl)))))) {
@@ -10200,11 +10259,19 @@ reprocess_inline_char:
                 impl->inline_outer_paren_candidate = 0;
                 goto reprocess_inline_char;
             }
-            if (c == '[' && ansi_terminal_link_wrap(impl) && ansi_url_bracket_context(impl)) {
-                if (impl->inline_emph_pending && impl->inline_emph_after_word)
-                    ansi_begin_attached_url_suffix(impl);
-                if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
-                break;
+            if (c == '[') {
+                int context;
+
+                context = ansi_url_bracket_kind(impl);
+                if (context) {
+                    if (impl->inline_emph_pending && impl->inline_emph_after_word)
+                        ansi_begin_attached_url_suffix(impl);
+                    /* Only the host is unambiguous. Query brackets can
+                     * still start a link, so use the normal label parser. */
+                    if (context == ANSI_URL_QUERY) ansi_begin_inline_link_text(impl, 0);
+                    else if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
+                    break;
+                }
             }
             if (impl->inline_emph_pending) {
                 int literal_underscore;
@@ -10303,6 +10370,8 @@ reprocess_inline_char:
             destination_end = ansi_inline_append_link_destination(impl, c);
             if (destination_end < 0) return -1;
             if (destination_end) {
+                if (impl->inline_emph_pending && ansi_inline_emit_pending_emphasis(impl, sink,
+                        impl->inline_emph_after_word ? 0 : ansi_pending_word_columns(impl)) != 0) return -1;
                 if (ansi_inline_emit_link(impl, sink) != 0) return -1;
             }
             break;
@@ -10667,7 +10736,7 @@ ansi_case5_content:
                 }
                 if (ansi_inline_emit_streamed_emphasis_char(impl, sink, c) != 0) return -1;
             } else if (c == '[' && !ansi_literal_attached_marker(impl, 0) &&
-                       !(ansi_terminal_link_wrap(impl) && ansi_url_bracket_context(impl))) {
+                       !ansi_url_bracket_kind(impl)) {
                 if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
                 if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
                 impl->inline_mode = 10;
