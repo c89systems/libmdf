@@ -4068,6 +4068,14 @@ static char ansi_active_delimiter(const mdf_impl *impl)
     return impl->inline_emph_nested_count > 0 ? impl->inline_emph_nested_delim : impl->inline_emph_delim;
 }
 
+/* Only a shared marker can close both styles in one run. */
+static int ansi_url_delimiter_limit(const mdf_impl *impl)
+{
+    if (impl->inline_emph_nested_count && impl->inline_emph_nested_delim == impl->inline_emph_delim)
+        return impl->inline_emph_nested_count + impl->inline_emph_count;
+    return ansi_active_delimiter_count(impl);
+}
+
 /* The same run can end an enclosing style or be a literal wildcard.
  * A bracket closing a group in the address belongs to the URL. Keep
  * one possible sentence mark to distinguish a period from an extension. */
@@ -4075,18 +4083,23 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, char next)
 {
     char punct;
     int closes;
+    int count;
 
     if (impl->inline_mode != 5 || !impl->inline_emph_close_count || !ansi_emphasis_in_url(impl))
         return 0;
     punct = impl->inline_url_punct;
     impl->inline_url_punct = 0;
-    closes = impl->inline_emph_close_count == ansi_active_delimiter_count(impl) &&
+    count = ansi_active_delimiter_count(impl);
+    closes = impl->inline_emph_close_count >= count &&
              ((impl->inline_emph_nested_count > 0 && next == impl->inline_emph_delim) ||
               next == '\0' || isspace((unsigned char)next) ||
               (ansi_is_closing_punct_char(next) && !ansi_emphasis_payload(impl)->group_depth) ||
               ansi_is_quote_char(next) || next == '>' || next == '<' || next == '`' ||
               ansi_attached_punct_char(next));
-    while (!closes && impl->inline_emph_close_count > 0) {
+    if (!closes) count = 0;
+    else if (impl->inline_emph_close_count == ansi_url_delimiter_limit(impl))
+        count = impl->inline_emph_close_count;
+    while (impl->inline_emph_close_count > count) {
         if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, ansi_active_delimiter(impl)) != 0)
             return -1;
         impl->inline_emph_close_count--;
@@ -4100,7 +4113,11 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, char next)
     if (punct && ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, punct) != 0) return -1;
     if (!closes) return 0;
     impl->inline_emph_close_count = 0;
-    if (impl->inline_emph_nested_count > 0) return ansi_close_nested_emphasis(impl, sink, 0);
+    if (impl->inline_emph_nested_count > 0) {
+        count -= impl->inline_emph_nested_count;
+        if (ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
+        if (!count) return 0;
+    }
     return ansi_inline_close_streamed_emphasis(impl, sink);
 }
 
@@ -9857,7 +9874,7 @@ ansi_case5_reprocess:
             if ((c == '/' || c == '?' || c == '#') && ansi_emphasis_in_url(impl))
                 ansi_emphasis_payload(impl)->url_path = 1;
             if ((impl->inline_emph_close_count || c == '*' || c == '_') && ansi_emphasis_in_url(impl)) {
-                if (impl->inline_emph_close_count == ansi_active_delimiter_count(impl)) {
+                if (impl->inline_emph_close_count >= ansi_active_delimiter_count(impl)) {
                     if ((unsigned char)c == 0xc2 || (unsigned char)c == 0xe2) {
                         impl->ansi_punct_pending = (unsigned char)c == 0xc2 ? ANSI_PUNCT_UTF8_C2 : ANSI_PUNCT_UTF8_E2;
                         break;
@@ -9874,7 +9891,7 @@ ansi_case5_reprocess:
                 }
                 /* In a path or query even a marker after a filename stem
                  * can be a wildcard. A host label can close before a dot. */
-                if (!impl->inline_url_punct && impl->inline_emph_close_count == ansi_active_delimiter_count(impl) &&
+                if (!impl->inline_url_punct && impl->inline_emph_close_count >= ansi_active_delimiter_count(impl) &&
                     ansi_attached_punct_char(c) && ansi_emphasis_payload(impl)->url_path) {
                     impl->inline_url_punct = c;
                     break;
@@ -9888,7 +9905,7 @@ ansi_case5_reprocess:
                     if (!ansi_emphasis_in_url(impl)) goto ansi_case5_reprocess;
                 }
                 if (c == ansi_active_delimiter(impl)) {
-                    if (impl->inline_emph_close_count < ansi_active_delimiter_count(impl)) impl->inline_emph_close_count++;
+                    if (impl->inline_emph_close_count < ansi_url_delimiter_limit(impl)) impl->inline_emph_close_count++;
                     else if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
                     break;
                 }

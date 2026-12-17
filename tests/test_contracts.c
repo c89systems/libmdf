@@ -1860,6 +1860,12 @@ static int test_punctuation_and_attached_wrapping(void)
          {"\033[3m\033[34mhttps://x/a\033[0m\302\240next", " ", "plain", "\n"}},
         {"**https://x/a**`code` plain", 80, 5,
          {"\033[1m\033[1;37mhttps://x/a\033[0m", "\033[35mcode", "\033[0m ", "plain", "\n"}},
+        {"**hello *https://x/path*** tail", 80, 6,
+         {"\033[1m\033[1;37mhello", " ", "\033[0m\033[1m\033[3m\033[1;35mhttps://x/path", "\033[0m ", "tail", "\n"}},
+        {"*hello **https://x/path*** tail", 80, 6,
+         {"\033[3m\033[34mhello", " ", "\033[0m\033[1m\033[3m\033[1;35mhttps://x/path", "\033[0m ", "tail", "\n"}},
+        {"**hello *https://x/a***b**** tail", 80, 6,
+         {"\033[1m\033[1;37mhello", " ", "\033[0m\033[1m\033[3m\033[1;35mhttps://x/a***b*", "\033[0m ", "tail", "\n"}},
         {"*https://example.org/a(*)/b*", 8, 2,
          {"\033[3m\033[34mhttps://example.org/a(*)/b\033[0m", "\n"}},
         {"label=**https://example.com/a**", 8, 3,
@@ -3208,7 +3214,18 @@ static int test_styled_url_boundaries(void)
 static int test_nested_url_boundary(void)
 {
     static const char *const writes[] = {"foo", " ", "https://x/a*b*c", " ", "end", "\n"};
-    static const char *const tails[] = {"_ end*", " end_*"};
+    static const struct {
+        const char *outer;
+        const char *address;
+        const char *tail;
+    } cases[] = {
+        {"*foo ", "_https://x/a*b*c_", " end*"},
+        {"*foo ", "_https://x/a*b*c", " end_*"},
+        {"*foo ", "**https://x/a*b*c***", " end"},
+        {"**foo ", "*https://x/a*b*c***", " end"},
+        {"__foo ", "_https://x/a*b*c___", " end"},
+        {"_foo ", "__https://x/a*b*c___", " end"}
+    };
     mdf_options opts;
     mdf_sink sink;
     mdf *inst;
@@ -3225,16 +3242,15 @@ static int test_nested_url_boundary(void)
     opts.write_trace.emit = capture_trace;
     sink.userdata = &cap;
     sink.write = capture_write;
-    for (i = 0; i < sizeof(tails) / sizeof(tails[0]); i++) {
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const char *p;
 
         memset(&cap, 0, sizeof(cap));
         if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
-        fails += feed_bytewise(inst, &sink, &cap, "*foo ");
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].outer);
         fails += expect_write_sequence(&cap, writes, 1, "outer word emits at the first space");
-        fails += feed_bytewise(inst, &sink, &cap, "_https://x/a*b*c");
-        p = tails[i];
-        if (*p == '_') fails += feed_checked_byte(inst, &sink, &cap, p++);
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].address);
+        p = cases[i].tail;
         fails += expect_write_sequence(&cap, writes, 2, "nested URL waits for the boundary");
         fails += feed_checked_byte(inst, &sink, &cap, p++);
         fails += expect_write_sequence(&cap, writes, 3, "space commits address even inside an open style");
