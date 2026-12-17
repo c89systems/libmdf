@@ -335,18 +335,9 @@ static int ansi_is_quote_codepoint(unsigned long cp)
            cp == 0x201c || cp == 0x201d;
 }
 
-static int ansi_is_punct_boundary_char(char c, char next)
+static int ansi_word_punctuation(char c)
 {
-    if (ansi_is_quote_char(c)) {
-        return 0;
-    }
-    if (c == '.') {
-        return next >= 'A' && next <= 'Z';
-    }
-    if (c == ',' || c == ';' || c == ':' || c == '!' || c == '?') {
-        return !ansi_is_quote_char(next);
-    }
-    return 0;
+    return c == ',' || c == ';' || c == ':' || c == '!' || c == '?';
 }
 
 static int ansi_is_closing_punct_char(char c)
@@ -398,7 +389,10 @@ static int ansi_source_has_break_before_cols(mdf_impl *impl, mdf_text_view text,
             if (++cols > limit) return 0;
             next = i + 1 < text.len ? (char)ansi_source_byte(impl, text, i + 1) :
                    tail && tail->len ? (char)ansi_source_byte(impl, *tail, 0) : '\0';
-            if (ansi_is_punct_boundary_char(c, next) ||
+            /* A capital after a dot is a layout hint inside a retained
+             * word. It never gives a dotted name a second word budget. */
+            if ((c == '.' && next >= 'A' && next <= 'Z') ||
+                (ansi_word_punctuation(c) && !ansi_is_quote_char(next)) ||
                 (offset + i > 0 && ((c == '/' && !(offset + i == 1 && first == '/')) ||
                                     c == '\\' || c == ':' || c == '?' || c == '&'))) return 1;
         }
@@ -9518,14 +9512,26 @@ static int autolink_is_email(const char *s, size_t len)
 
 static int ansi_inline_emit_autolink(mdf_impl *impl, mdf_sink *sink)
 {
+    int emphasis;
+
+    emphasis = impl->inline_mode == 13;
     if (autolink_likely(impl->inline_url, impl->inline_url_len)) {
-        if (ansi_emit_autolink_text(impl, sink, impl->inline_url, impl->inline_url_len, 0) != 0) return -1;
+        if (ansi_emit_autolink_text(impl, sink, impl->inline_url, impl->inline_url_len, emphasis) != 0) return -1;
+        if (emphasis) impl->inline_emph_streaming = 2;
+    } else if (emphasis) {
+        size_t i;
+
+        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '<') != 0) return -1;
+        for (i = 0; i < impl->inline_url_len; i++) {
+            if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, impl->inline_url[i]) != 0) return -1;
+        }
+        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '>') != 0) return -1;
     } else {
         if (ansi_write_visible_cstr(impl, sink, "<") != 0) return -1;
         if (impl->inline_url_len > 0 && ansi_write_visible(impl, sink, impl->inline_url, impl->inline_url_len) != 0) return -1;
         if (ansi_write_visible_cstr(impl, sink, ">") != 0) return -1;
     }
-    impl->inline_mode = 0;
+    impl->inline_mode = emphasis ? 5 : 0;
     impl->inline_url_len = 0;
     return 0;
 }
@@ -9713,7 +9719,7 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
     if (ansi_write_visible_char(impl, sink, c) != 0) {
         return -1;
     }
-    if (!ansi_is_punct_boundary_char(c, '\0')) return 0;
+    if (!ansi_word_punctuation(c)) return 0;
     /* Decide from the address before the punctuation. A slash or dot in
      * the following word must never retroactively join two decisions. */
     if (ansi_punctuation_in_url(impl)) return 0;
@@ -10129,7 +10135,7 @@ check_url:
      * inline parsing decide the boundary. A colon can still start ://. */
     if ((impl->url_probe_evidence & ANSI_PROBE_URL) || ansi_probe_has_url_prefix(impl)) {
         if (ansi_finish_url_probe(impl, sink, 1) != 0) return -1;
-    } else if (!escaped && !impl->url_probe_open && c != ':' && ansi_is_punct_boundary_char(c, '\0')) {
+    } else if (!escaped && !impl->url_probe_open && c != ':' && ansi_word_punctuation(c)) {
         int discarded;
 
         discarded = probe->truncated;
@@ -10307,21 +10313,21 @@ process_inline_input:
         if (impl->inline_html_nbsp_pending) {
             if (ansi_emit_pending_html_nbsp(impl, sink, c) != 0) return -1;
         }
+        if (impl->inline_mode == 0 && impl->ansi_pending_fallback_emit_valid) {
+            if (c == ')' || c == '.') {
+                if (ansi_emit_pending_fallback_with_char(impl, sink, c) != 0) return -1;
+                continue;
+            }
+            if (ansi_flush_pending_fallback_emit(impl, sink) != 0) return -1;
+        }
+        if (impl->ansi_pending_autolink_emit_valid) {
+            if (ansi_char_attaches_to_pending_code(c)) {
+                if (ansi_emit_pending_autolink_with_punct(impl, sink, c) != 0) return -1;
+                continue;
+            }
+            if (ansi_flush_pending_autolink_emit(impl, sink) != 0) return -1;
+        }
         if (impl->inline_mode == 0) {
-            if (impl->ansi_pending_fallback_emit_valid) {
-                if (c == ')' || c == '.') {
-                    if (ansi_emit_pending_fallback_with_char(impl, sink, c) != 0) return -1;
-                    continue;
-                }
-                if (ansi_flush_pending_fallback_emit(impl, sink) != 0) return -1;
-            }
-            if (impl->ansi_pending_autolink_emit_valid) {
-                if (ansi_char_attaches_to_pending_code(c)) {
-                    if (ansi_emit_pending_autolink_with_punct(impl, sink, c) != 0) return -1;
-                    continue;
-                }
-                if (ansi_flush_pending_autolink_emit(impl, sink) != 0) return -1;
-            }
             if (impl->ansi_pending_emit_valid) {
                 if (ansi_char_attaches_to_pending_code(c)) {
                     if (ansi_emit_pending_code_with_punct(impl, sink, c) != 0) return -1;
@@ -11026,15 +11032,7 @@ ansi_case5_content:
         }
         case 13:
             if (c == '>') {
-                if (autolink_likely(impl->inline_url, impl->inline_url_len)) {
-                    if (ansi_emit_autolink_text(impl, sink, impl->inline_url, impl->inline_url_len, 1) != 0) return -1;
-                } else {
-                    if (ansi_write_visible_cstr(impl, sink, "<") != 0) return -1;
-                    if (impl->inline_url_len > 0 && ansi_write_visible(impl, sink, impl->inline_url, impl->inline_url_len) != 0) return -1;
-                    if (ansi_write_visible_cstr(impl, sink, ">") != 0) return -1;
-                }
-                impl->inline_mode = 5;
-                impl->inline_url_len = 0;
+                if (ansi_inline_emit_autolink(impl, sink) != 0) return -1;
             } else if (c == ' ' || c == '\t') {
                 if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
             } else if (c == '\n' || impl->inline_url_len >= 2048) {

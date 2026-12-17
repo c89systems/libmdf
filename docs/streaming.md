@@ -145,6 +145,16 @@ a four-byte limit and spooling disabled, `a.b?one:two` emits `a.b?` on the
 `o`, `one:` on the `t`, and `two` at the final boundary. In contrast,
 `https://example.com?one:two` is one URL and shares one word limit.
 
+A period before a capital stays inside the same word for source input,
+incremental feeds and manual text tokens. This keeps names like `x.USB` and
+hosts like `example.COM/path` intact. For example, `abc.Def` uses one word
+budget even if the caller splits the tokens after the dot. With a four-byte
+limit and spooling disabled, the retained prefix is `abc.`. The next word
+gets a fresh budget. This is an intentional exception to the earlier manual
+token behavior that split the word only when the capital was in the same
+token. Revisit it only if the dotted-word rule changes across all input
+paths. The native contract tests cover both the list and manual token cases.
+
 Nested emphasis emits decided words at word boundaries, so its storage limits
 apply to each word rather than the complete span. Once nested words have been
 emitted, a missing closing marker ends the style at the outer boundary or EOF;

@@ -1914,6 +1914,12 @@ static int test_punctuation_and_attached_wrapping(void)
          {"here", " ", "ABCD\033[3m\033[34mb", "\033[0m", "\n", "\033[3m\033[34myzabcdef", "\033[0m", "\n", "end", "\n"}},
         {"here ABCDb*yzabcdef* end", 10, 9,
          {"here", "\n", "ABCDb", "\n", "\033[3m\033[34myzabcdef", "\033[0m", "\n", "end", "\n"}},
+        {"a*<https://example.com>* next", 80, 5,
+         {"a", "\033[4m\033[1;34mhttps://example.com", "\033[0m ", "next", "\n"}},
+        {"a*<https://example.com>.* next", 80, 5,
+         {"a", "\033[4m\033[1;34mhttps://example.com\033[0m.", "\033[0m ", "next", "\n"}},
+        {"a*<42>* next", 80, 4,
+         {"a\033[3m\033[34m<42>", "\033[0m ", "next", "\n"}},
         {"**x**<42 is true", 80, 7,
          {"\033[1m\033[1;37mx", "\033[0m<42", " ", "is", " ", "true", "\n"}},
         {"*x*<42\n", 80, 3, {"\033[3m\033[34mx", "\033[0m<42", "\n"}},
@@ -1945,6 +1951,39 @@ static int test_punctuation_and_attached_wrapping(void)
         }
         if (fails != before) fprintf(stderr, "  input: %s", cases[i].markdown);
     }
+    return fails;
+}
+
+static int test_autolink_inside_attached_emphasis(void)
+{
+    static const char *const writes[] = {"a", "https://example.com", " ", "next", "\n"};
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    int fails;
+
+    fails = 0;
+    memset(&cap, 0, sizeof(cap));
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+    fails += feed_bytewise(inst, &sink, &cap, "a*<https://example.com>");
+    fails += expect_write_sequence(&cap, writes, 1, "autolink may still attach punctuation");
+    fails += feed_checked_byte(inst, &sink, &cap, "*");
+    fails += expect_write_sequence(&cap, writes, 2, "closing emphasis decides the autolink");
+    fails += expect_trace_matches_writes(&cap, "autolink traces match at the closer");
+    fails += feed_bytewise(inst, &sink, &cap, " next");
+    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish attached autolink");
+    fails += expect_write_sequence(&cap, writes, 5, "attached autolink consumes its emphasis markers");
+    fails += expect_trace_matches_writes(&cap, "attached autolink trace matches writes");
+    inst->destroy(inst);
+    capture_free(&cap);
     return fails;
 }
 
@@ -3178,6 +3217,9 @@ static int test_attached_word_storage_decisions(void)
     static const char *const adjacent_words_file[] = {"here", " ", "ABCDb", "\n", "yzabc", "def", "\n", "more", " ", "end", "\n"};
     static const char *const comparison[] = {"x", "<42", " ", "is", " ", "true", "\n"};
     static const char *const less_eof[] = {"x", "<42", "\n"};
+    static const char *const strong_link[] = {"a", "https://example.com", " ", "next", "\n"};
+    static const char *const linked_end[] = {"a", "https://example.com", "\n"};
+    static const char *const comparison_span[] = {"a<42>", " ", "next", "\n"};
     static const char *const less_link[] = {"x", "https://example.com", " ", "next", "\n"};
     static const char *const quoted_file[] = {"\"", "\033[1m\033[1;37mhttps://example.com", "\033[0m\"", "\n"};
     static const char *const scheme_file[] = {"https", "://example.com/abc", "\n"};
@@ -3264,6 +3306,9 @@ static int test_attached_word_storage_decisions(void)
         {"here ABCD*b**yzabcdef more* end", 4096, 10, 0, adjacent_words, 10},
         {"here ABCD*b**yzabcdef more* end", 5, 10, 0, adjacent_words_file, 11},
         {"**https://example**.com/path\n", 4096, 8, 1, leading_domain, 2},
+        {"a**<https://example.com>** next", 4096, 80, 0, strong_link, 5},
+        {"a*<https://example.com>*", 4096, 80, 0, linked_end, 3},
+        {"a*<42>* next", 4096, 80, 0, comparison_span, 4},
         {"**x**<42 is true", 4096, 80, 0, comparison, 7},
         {"**x**<42", 4096, 80, 0, less_eof, 3},
         {"**x**<https://example.com> next", 4096, 80, 0, less_link, 5},
@@ -5848,6 +5893,56 @@ static int test_probe_entity_limits(void)
                 inst->destroy(inst);
                 capture_free(&cap);
             }
+        }
+    }
+    return fails;
+}
+
+static int test_manual_dotted_word(void)
+{
+    static const char *const writes[] = {"abc.Def", " ", "ok", "\n"};
+    static const char *const limited[] = {"abc.", " ", "ok", "\n"};
+    static const char text[] = "abc.Def";
+    mdf_options opts;
+    mdf_token token;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t off;
+    size_t fragment;
+    int truncate;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    memset(&token, 0, sizeof(token));
+    token.type = MDF_TOKEN_TEXT;
+    for (truncate = 0; truncate <= 1; truncate++) {
+        for (fragment = 1; fragment < sizeof(text); fragment++) {
+            memset(&cap, 0, sizeof(cap));
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+            if (truncate) fails += expect(mdf_set_word_buffer(inst, 4, 1) == MDF_OK, "set four-byte prefix");
+            for (off = 0; off < sizeof(text) - 1; off += token.len) {
+                token.text = text + off;
+                token.len = sizeof(text) - 1 - off;
+                if (token.len > fragment) token.len = fragment;
+                fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK &&
+                                !cap.write_count && !cap.trace_count, "capital after a dot continues the word");
+            }
+            token.text = " ok";
+            token.len = 3;
+            fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, "space decides the dotted word");
+            fails += expect_write_sequence(&cap, truncate ? limited : writes, 1, "one budget per dotted word");
+            fails += expect(mdf_finish(inst, &sink) == MDF_OK, "finish manual dotted word");
+            fails += expect_write_sequence(&cap, truncate ? limited : writes, 4, "next word gets a fresh budget");
+            fails += expect_trace_matches_writes(&cap, "manual dotted word traces match sink writes");
+            inst->destroy(inst);
+            capture_free(&cap);
         }
     }
     return fails;
@@ -10399,6 +10494,8 @@ int main(int argc, char **argv)
     fails += test_one_column_continuations();
     fails += test_punctuation_display_columns();
     fails += test_punctuation_and_attached_wrapping();
+    fails += test_manual_dotted_word();
+    fails += test_autolink_inside_attached_emphasis();
     fails += test_less_than_after_emphasis();
     fails += test_adjacent_style_boundaries();
     fails += test_punctuation_before_styled_url();
