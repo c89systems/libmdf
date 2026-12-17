@@ -1876,6 +1876,12 @@ static int test_punctuation_and_attached_wrapping(void)
          {"\033[1m\033[1;37mhttps://x/a\033[0m next", " ", "plain", "\n"}},
         {"*https://x/a*&q=v* plain", 80, 4,
          {"\033[3m\033[34mhttps://x/a*&q=v\033[0m", " ", "plain", "\n"}},
+        {"**https://example**.com/path next\n\nPlain", 80, 8,
+         {"\033[1m\033[1;37mhttps://example**.com/path", " ", "next", "\033[0m", "\n", "\n", "Plain", "\n"}},
+        {"**hello more\n\nPlain", 80, 8,
+         {"\033[1m\033[1;37mhello", " ", "more", "\033[0m", "\n", "\n", "Plain", "\n"}},
+        {"*https://cdn*.example.com/path*", 8, 2,
+         {"\033[3m\033[34mhttps://cdn*.example.com/path\033[0m", "\n"}},
         {"*https://*.example.com/path*", 8, 2,
          {"\033[3m\033[34mhttps://*.example.com/path\033[0m", "\n"}},
         {"see\302\240https://example.com/a*b*c", 10, 2, {"see\302\240https://example.com/a*b*c", "\n"}},
@@ -2794,6 +2800,12 @@ static int test_url_markers(void)
         {"*https://x/a*¢b*", "https://x/a*¢b"},
         {"*https://x/a*€b*", "https://x/a*€b"},
         {"**https://x/a**[key]=1**", "https://x/a**[key]=1"},
+        {"**https://example**.com/path", "https://example**.com/path"},
+        {"*https://x/a*?!", "https://x/a*?!"},
+        {"*https://cdn*.example.com/path*", "https://cdn*.example.com/path"},
+        {"**https://example**.com/path**", "https://example**.com/path"},
+        {"*https://x/a*.ext*", "https://x/a*.ext"},
+        {"*https://x/a*.ext*.", "https://x/a*.ext."},
         {"*https://*.example.com/path*", "https://*.example.com/path"},
         {"*https://a.*.example.com/path*", "https://a.*.example.com/path"},
         {"*https://*.example.com*.", "https://*.example.com."},
@@ -5373,7 +5385,9 @@ static int test_styled_prefixed_terminal_urls_contract(void)
          "  " STYLED_URL "\n  a b c d e\n  f\n"},
         {"***" STYLED_URL "***. a b c d e f\n", STYLED_URL, 12, NULL},
         {"__" STYLED_URL "__ a b c d e f\n", STYLED_URL, 12, NULL},
-        {"**https://example**.com/abcdefghijklmnopqrstuvwxyz a b c d e f\n", STYLED_URL, 12, NULL},
+        /* Partial host styling is unsupported. The stars are address bytes. */
+        {"**https://example**.com/abcdefghijklmnopqrstuvwxyz a b c d e f\n",
+         "https://example**.com/abcdefghijklmnopqrstuvwxyz", 12, NULL},
         {"**https://example.com/a*b*c** next\n", "https://example.com/a*b*c", 12, NULL},
         {"- **" STYLED_URL "** a b c d e f\n", STYLED_URL, 12, NULL},
         {"> **" STYLED_URL "** a b c d e f\n", STYLED_URL, 12, NULL},
@@ -5446,11 +5460,19 @@ static int test_styled_prefixed_terminal_urls_contract(void)
         opts.width = 12;
         opts.margin_left = 2;
         opts.margin_right = 2;
-        st = render_capture(MDF_FORMAT_ANSI, &opts, cases[0].markdown, 1, &whole);
-        fails += expect(st == MDF_OK && !whole.failed, "positive right margin still wraps styled URLs");
-        fails += expect_line_margins(whole.out, 2, 10, "styled URL respects a positive right margin");
-        fails += expect_trace_matches_writes(&whole, "hard-wrapped styled URL writes match traces");
-        capture_free(&whole);
+        /* Cover whole styles, trailing punctuation and literal internal markers. */
+        for (i = 0; i < 6; i++) {
+            st = render_capture(MDF_FORMAT_ANSI, &opts, cases[i].markdown, 1, &whole);
+            fails += expect(st == MDF_OK && !whole.failed, "positive right margin still wraps styled URLs");
+            fails += expect_line_margins(whole.out, 2, 10, cases[i].markdown);
+            fails += expect_trace_matches_writes(&whole, "hard-wrapped styled URL writes match traces");
+            st = incremental_capture(&opts, cases[i].markdown, 1, &split);
+            fails += expect(st == MDF_OK && !split.failed, cases[i].markdown);
+            fails += expect_trace_matches_writes(&split, cases[i].markdown);
+            fails += expect_capture_writes_equal(&split, &whole, cases[i].markdown);
+            capture_free(&split);
+            capture_free(&whole);
+        }
         opts.margin_right = 0;
         opts.emission_buffer.initial_cap = 16;
         opts.emission_buffer.max_cap = 32;

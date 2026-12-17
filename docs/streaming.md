@@ -206,20 +206,37 @@ inserted left margin.
 
 Markdown link labels can mix plain and emphasized text, as in
 `[This **is** a link](https://example.com/a*b*c)`. The target stays intact.
-Emphasis can also surround a whole address, as in `*http://example.com*`
-or `**https://example.com**`. Within a recognized bare address, stars and
-underscores are literal. For example, `**https://example.com/?q=_docs_**`
-displays `https://example.com/?q=_docs_` in bold. A matching closing run can
-end the surrounding style. One punctuation byte may remain undecided
-in a path or query to distinguish a wildcard before a file extension from a
-sentence-ending period. For example, `*https://x/foo*.md*` preserves the
-wildcard in `foo*.md`. The active style supplies the closing delimiter even
-inside nested emphasis. Each ordinary space decides the preceding word
-while the style continues. A literal no-break space after a closing marker
-stays outside the style and keeps the following text attached. The supported
-no-break space entities and `&quot;` also end the style. An ampersand in a query
-remains literal if it cannot start one of those entities. An adjacent
-code span or Markdown link starts a separate decision.
+
+### Bare address boundaries
+
+ANSI supports emphasis around a whole address. **Partial styling inside a
+bare address is intentionally unsupported.** Stars and underscores there
+are literal. The same rule applies in a hostname, path and query. Use a
+Markdown link with a styled label when only part of the text needs emphasis.
+
+| Markdown | Visible text |
+| --- | --- |
+| `*https://example.com*` | `https://example.com` in italics |
+| `https://x/a*b*c` | `https://x/a*b*c` |
+| `*https://cdn*.example.com/path*` | `https://cdn*.example.com/path` in italics |
+| `**https://example**.com/path` | `https://example**.com/path` |
+| `*https://x/a*?!` | `https://x/a*?!` |
+
+A matching run closes the enclosing style at a boundary, optionally before
+one trailing punctuation character (`.`, `,`, `;`, `:`, `!`, `?`, `)`, `]` or `}`).
+A second punctuation character continues the address. In `cdn*.example` the
+`e` settles `*.` as literal. The renderer never searches the rest of the
+address for another delimiter. Whitespace, a closing quote, adjacent inline
+code, an explicit link or the end of input can settle a closing run.
+A no-break space or a recognized space or quote entity can also end the
+style. A query such as `*https://x/a*&q=v*` preserves `*&q=v`.
+
+The last two examples leave the opening style unmatched. As with other
+streamed emphasis, the next ordinary space emits the word immediately.
+The style continues until a matching closer or the block ends. The renderer
+never restores an opener after emission. The terminal-wrapped-links goldens
+and native sink and trace tests pin this behavior. Revisit it only if the
+project explicitly adopts partial URL styling.
 
 A prefix split by Markdown, as in `ht**tps**://example.com`, follows ordinary
 inline rules. The colon decides the preceding styled text immediately.

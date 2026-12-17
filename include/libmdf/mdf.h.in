@@ -761,8 +761,8 @@ mdf_status mdf_set_width(mdf *renderer, int width);
  * boundary. With spooling disabled, only the memory-limit prefix is retained.
  * ANSI bare addresses require a contiguous http://, https://, ftp://, git://,
  * // or www. prefix. Stars and underscores inside the address are literal.
- * Emphasis around the whole address is supported. A change of style does
- * not restart the word limit or defer an already decided emission.
+ * Emphasis may surround the whole address. Partial address styling is
+ * unsupported. Style changes preserve the word limit and emission timing.
  * Replays use bounded reads through the normal emitter; filling storage never
  * forces a rendering decision or changes wrapping. Nested emphasis uses the
  * same per-word limits and emits decided words without retaining the span.

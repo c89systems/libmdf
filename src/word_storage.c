@@ -68,19 +68,9 @@ int mdf_word_pending_scheme(const mdf_word_storage *word)
 
 static void word_note_syntax(mdf_word_storage *word, unsigned char prev, unsigned char byte, size_t offset)
 {
-    switch (byte) {
-    case '(': case '[': case '{':
-        word->group_depth++;
-        break;
-    case ')': case ']': case '}':
-        if (word->group_depth) word->group_depth--;
-        break;
-    case ' ': case '\t': case 0xa0:
-        if (byte == 0xa0 && prev != 0xc2) break;
+    if (byte == ' ' || byte == '\t' || (byte == 0xa0 && prev == 0xc2)) {
         if (!word->previous_url)
             word->previous_url = (unsigned char)mdf_word_url_prefix(word->head, word->head_len);
-        word->group_depth = 0;
-        word->url_path = 0;
         word->head_offset = offset + 1;
         word->head_len = 0;
         return;
@@ -250,7 +240,6 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
     memset(word->head, 0, sizeof(word->head));
     word->head_len = 0;
     memset(word->tail, 0, sizeof(word->tail));
-    word->group_depth = 0;
     word->head_offset = 0;
     word->previous_url = 0;
     word->has_question = 0;
