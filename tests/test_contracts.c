@@ -2936,6 +2936,39 @@ static int test_url_span_limits(mdf_options opts, const char *markdown, const ch
     return fails;
 }
 
+static int test_discarded_url_span(mdf_options opts)
+{
+    static const char *const writes[] = {"http", "\n", "next", "\n"};
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    int fails;
+
+    fails = 0;
+    memset(&cap, 0, sizeof(cap));
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+    fails += expect(mdf_set_word_buffer(inst, 4, 1) == MDF_OK, "cut before second styled URL span");
+    fails += feed_bytewise(inst, &sink, &cap, "h*t*tps:/*");
+    fails += expect(!cap.write_count && !cap.trace_count, "first slash leaves the scheme undecided");
+    fails += feed_checked_byte(inst, &sink, &cap, "/");
+    fails += expect_write_sequence(&cap, writes, 1, "second slash decides retained URL prefix");
+    fails += feed_bytewise(inst, &sink, &cap, "*foo.org/abc ");
+    fails += expect_write_sequence(&cap, writes, 1, "discarded span cannot restart the URL budget");
+    fails += expect_trace_matches_writes(&cap, "only the retained prefix has a trace");
+    fails += feed_bytewise(inst, &sink, &cap, "next ");
+    fails += expect_write_sequence(&cap, writes, 3, "next word gets a fresh budget at its boundary");
+    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish after discarded URL span");
+    fails += expect_write_sequence(&cap, writes, 4, "discarded span never emits again");
+    fails += expect_trace_matches_writes(&cap, "discarded URL span traces match writes");
+    inst->destroy(inst);
+    capture_free(&cap);
+    return fails;
+}
+
 /* Move the style boundary across each part of the scheme, host and path.
  * The visible URL and the actual writes must survive input fragmentation. */
 static int test_url_span_placements(void)
@@ -2964,6 +2997,15 @@ static int test_url_span_placements(void)
     opts.ansi_mode = MDF_ANSI_OFF;
     opts.osc8 = 0;
     opts.width = 6;
+    fails += test_discarded_url_span(opts);
+    fails += test_url_span_limits(opts, "h*t*tps:/*/*foo.org/abc", "https://foo.org/abc");
+    fails += test_url_span_limits(opts, "h*t*tps:/*/*x/a?*b*=1", "https://x/a?b=1");
+    fails += test_url_span_limits(opts, "*https:*/*/*x/ab?c=d", "https://x/ab?c=d");
+    fails += test_url_span_limits(opts, "*https:*//*x*/ab?c=d", "https://x/ab?c=d");
+    fails += test_url_span_limits(opts, "h*t*tps:/**/foo**.org/abc", "https://foo.org/abc");
+    fails += test_url_span_limits(opts, "h*t*tps:/*/**foo*/abc", "https://foo/abc");
+    fails += test_url_span_limits(opts, "a*b*c.**def/ghi**/jkl", "abc.def/ghi/jkl");
+    fails += test_url_span_limits(opts, "w*w**w.*example.org", "www.example.org");
     fails += test_url_span_limits(opts, "https://*a*.com/foo[12345]abc", "https://a.com/foo[12345]abc");
     fails += test_url_span_limits(opts, "*_*_example.com/_foo", "_example.com/foo");
     fails += test_url_span_limits(opts, "**https**:/*/*[::1]/docs", "https://[::1]/docs");

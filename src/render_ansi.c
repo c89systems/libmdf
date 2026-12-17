@@ -9850,9 +9850,15 @@ static void ansi_probe_note_visible(mdf_impl *impl, char c)
         if (ansi_word_has_slash(first) || ansi_word_has_slash(last)) evidence |= ANSI_PROBE_SLASH;
         if (!last->len && !last->truncated) last = first;
         if (ansi_word_previous(last) == ':') evidence |= ANSI_PROBE_COLON;
-        if (last->truncated ? last->discarded_colon_slash :
-            (last->tail[3] == '/' && (last->len > 1 ? last->tail[2] : first->tail[3]) == ':'))
+        /* The first slash may be the only byte of the second part,
+         * even when none of that part fit the retained prefix. */
+        if (last != first && last->head_len == 1) {
+            if (last->head[0] == '/' && ansi_word_previous(first) == ':')
+                evidence |= ANSI_PROBE_COLON_SLASH;
+        } else if (last->truncated ? last->discarded_colon_slash :
+                   (last->tail[3] == '/' && last->tail[2] == ':')) {
             evidence |= ANSI_PROBE_COLON_SLASH;
+        }
     } else if (ansi_word_previous(&impl->url_probe) == '.') {
         evidence |= ANSI_PROBE_DOT;
     }
@@ -9974,12 +9980,21 @@ static int ansi_replay_probe(mdf_impl *impl, mdf_sink *sink)
         if (impl->inline_mode == 5 && !impl->url_probe_open)
             return ansi_inline_close_streamed_emphasis(impl, sink);
         if (impl->inline_mode == 0 && impl->url_probe_open) {
-            /* The opener and its first visible byte were both discarded.
-             * Carry the style forward without reintroducing that byte. */
-            if (impl->inline_emph_pending &&
-                ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
-            if (ansi_flush_word(impl, sink) != 0) return -1;
-            ansi_begin_inline_emphasis(impl, (impl->url_probe_open & ANSI_PROBE_UNDERSCORE) ? '_' : '*');
+            char delim;
+
+            /* A discarded opener still decides the preceding style. In a
+             * URL the new span shares the exhausted word budget. */
+            delim = (impl->url_probe_open & ANSI_PROBE_UNDERSCORE) ? '_' : '*';
+            if (impl->url_probe_replay == ANSI_REPLAY_URL) {
+                if (ansi_continue_url(impl, sink, delim) != 0) return -1;
+                impl->emph_word.truncated = 1;
+                impl->emph_word.discarded_tail = impl->url_probe.discarded_tail;
+            } else {
+                if (impl->inline_emph_pending &&
+                    ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
+                if (ansi_flush_word(impl, sink) != 0) return -1;
+                ansi_begin_inline_emphasis(impl, delim);
+            }
             impl->inline_emph_count = impl->url_probe_open / ANSI_PROBE_MARKER;
             impl->inline_emph_streaming = 1;
         }
