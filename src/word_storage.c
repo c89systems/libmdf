@@ -239,7 +239,8 @@ int mdf_word_shrink(mdf_impl *impl, mdf_word_storage *word, size_t len)
     return word_recount(impl, word);
 }
 
-int mdf_word_prepend_markers(mdf_impl *impl, mdf_word_storage *word, size_t prefix_len, char marker, size_t len)
+int mdf_word_insert_markers(mdf_impl *impl, mdf_word_storage *word, size_t prefix_len,
+                            size_t offset, char marker, size_t len)
 {
     size_t maximum;
     size_t inserted;
@@ -249,30 +250,31 @@ int mdf_word_prepend_markers(mdf_impl *impl, mdf_word_storage *word, size_t pref
     size_t from;
 
     if (word->status != MDF_OK) return -1;
+    if (offset > word->len) return -1;
     if (len == 0) return 0;
     maximum = impl->disable_word_spooling ? impl->word_memory_limit : MDF_WORD_FILE_MAX;
-    if (prefix_len >= maximum) return 0;
-    maximum -= prefix_len;
+    if (prefix_len >= maximum || offset >= maximum - prefix_len) return 0;
+    maximum -= prefix_len + offset;
     inserted = len < maximum ? len : maximum;
-    suffix = word->len;
+    suffix = word->len - offset;
     if (suffix > maximum - inserted) suffix = maximum - inserted;
-    total = inserted + suffix;
-    if (!word->truncated && (inserted < len || suffix < word->len)) {
-        word->discarded_tail = word->len == 0 ? marker : (char)word->tail[3];
+    total = offset + inserted + suffix;
+    if (!word->truncated && (inserted < len || offset + suffix < word->len)) {
+        word->discarded_tail = word->len == offset ? marker : (char)word->tail[3];
         word->truncated = 1;
     }
     if (word->file == NULL && prefix_len + total > impl->word_memory_limit && word_make_file(impl, word) != 0)
         return -1;
     if (word->file == NULL) {
         if (word_reserve(impl, word, total + 1) != 0) return -1;
-        memmove(word->data + inserted, word->data, suffix);
-        memset(word->data, marker, inserted);
+        memmove(word->data + offset + inserted, word->data + offset, suffix);
+        memset(word->data + offset, marker, inserted);
         word->data[total] = '\0';
     } else {
         if (word_reserve(impl, word, impl->word_memory_limit + 1) != 0) return -1;
         while (suffix > 0) {
             chunk = suffix < impl->word_memory_limit ? suffix : impl->word_memory_limit;
-            from = suffix - chunk;
+            from = offset + suffix - chunk;
             if (fseek(word->file, (long)from, SEEK_SET) != 0 ||
                 fread(word->data, 1, chunk, word->file) != chunk ||
                 fseek(word->file, (long)(from + inserted), SEEK_SET) != 0 ||
@@ -280,7 +282,7 @@ int mdf_word_prepend_markers(mdf_impl *impl, mdf_word_storage *word, size_t pref
                 return word_fail(impl, word, "word temporary file insertion failed");
             suffix -= chunk;
         }
-        if (fseek(word->file, 0, SEEK_SET) != 0)
+        if (fseek(word->file, (long)offset, SEEK_SET) != 0)
             return word_fail(impl, word, "word temporary file seek failed");
         for (from = 0; from < inserted; from++) {
             if (fputc(marker, word->file) == EOF)

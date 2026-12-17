@@ -193,8 +193,11 @@ style changes between URL bytes. An enclosing style can cover the entire URL.
 Emphasis opened inside a URL must close within the same word. At the first
 whitespace or end of input, an unmatched marker stays literal. For example,
 `/_private` keeps the underscore, `?file=*.txt` keeps the wildcard and
-`?q=*docs*` renders as `?q=docs`. The renderer never reads the following
-word to decide the URL. With terminal autowrap, brackets in query parameters
+`?q=*docs*` renders as `?q=docs`. A different delimiter can still form a pair
+after an unmatched marker, so `/_private?q=*docs*` renders as
+`/_private?q=docs`. The first matching closer settles a pair. Later
+input cannot change a previous sink write. The renderer never reads
+the following word to decide the URL. With terminal autowrap, brackets in query parameters
 such as `?q=*foo*&a[]=1` stay in the address, which renders as `?q=foo&a[]=1`.
 A complete Markdown link immediately after a URL path or query still renders
 as a link, including after a literal wildcard or underscore. The byte after

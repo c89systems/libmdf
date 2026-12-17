@@ -118,7 +118,7 @@ static int exercise(size_t limit, int disable_spooling, size_t total_input)
                    a.peak <= 2 * (limit + 1),
                    "word storage stays within the configured memory capacity");
     if (expected < maximum) expected++;
-    fails += check(mdf_word_prepend_markers(impl, &word, 0, '*', 1) == 0 &&
+    fails += check(mdf_word_insert_markers(impl, &word, 0, 0, '*', 1) == 0 &&
                    mdf_word_byte(impl, &word, 0) == '*' && word.len == expected,
                    "inline prefix insertion preserves the storage cap");
     fails += check(mdf_word_erase(impl, &word, 0, 1) == 0 && word.len == expected - 1,
@@ -955,6 +955,9 @@ static int attached_cutoffs(void)
         {"https://example.org/R&D/_private", "https://example.org/R&D/_private"},
         {"example.org/_private", "example.org/_private"},
         {"www.a*b*/_private", "www.ab/_private"},
+        {"www.a/_private?q=**docs**", "www.a/_private?q=docs"},
+        {"www.a/_private?q=**docs*", "www.a/_private?q=**docs*"},
+        {"www.a/_foo*bar_", "www.a/foo*bar"},
         {"https://*a*.com/foo[12345]abc", "https://a.com/foo[12345]abc"},
         {"www.a*b*/path[key]tail", "www.ab/path[key]tail"},
         {"www.a/*[0]", "www.a/*[0]"},
