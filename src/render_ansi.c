@@ -10327,6 +10327,14 @@ ansi_case5_reprocess:
                     impl->inline_emph_nested_close_count = 1;
                     break;
                 }
+                /* A different marker inside a query value cannot start
+                 * a streamed nested span. Only a pair adjoining the outer
+                 * delimiters can be nested here. */
+                if (!impl->inline_emph_nested_delim && ansi_in_url_query(impl)) {
+                    if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0 ||
+                        ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
+                    break;
+                }
                 if (impl->inline_emph_streaming && c == impl->inline_emph_nested_delim &&
                     impl->inline_emph_nested_close_count > 0) {
                     if (impl->inline_emph_url_closers == 3 &&

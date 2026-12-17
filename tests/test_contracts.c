@@ -2240,6 +2240,7 @@ static int test_url_query_decisions(void)
         "//localhost/path?file=foo:bar.txt", "//localhost/path?file=foo,bar.txt",
         "//localhost/path?file=foo;bar.txt", "//localhost/path?a=b&file=test.txt",
         "https://x.com/?key=1&foo=*.txt", "https://x.com/?foo=*docs",
+        "https://x.co/?q=_abc*.txt", "https://x.co/?q=*abc_.txt", "https://x.co/?q=_abc**.txt",
         "//localhost/path?a=b&amp;file=test.txt"
     };
     mdf_options opts;
@@ -2353,6 +2354,7 @@ static int test_url_transitions(void)
         const char *markdown;
         const char *output;
     } cases[] = {
+        {"https://x/?q=*abc*&z=_def*.txt next", "https://x/?q=abc&z=_def*.txt next\n"},
         {"https://x*y*_1 end", "https://xy_1 end\n"},
         {"https://x/?q=*abc*&z=*_*.txt next", "https://x/?q=abc&z=*_*.txt next\n"},
         {"https://x/?q=*abc*,*.txt next*", "https://x/?q=abc,*.txt next*\n"},
@@ -2432,6 +2434,9 @@ static int test_url_query_markers(void)
         {"https://example.com/a**__b__**", "https://example.com/ab"},
         {"https://example.com/a**__b**/c", "https://example.com/a__b/c"},
         {"https://example.com/a**_b_**/c", "https://example.com/ab/c"},
+        {"https://x.co/?q=_abc*.txt", "https://x.co/?q=_abc*.txt"},
+        {"https://x.co/?q=_abc**.txt", "https://x.co/?q=_abc**.txt"},
+        {"https://x.co/?q=**abc*_.txt", "https://x.co/?q=**abc*_.txt"},
         {"https://x.com/?key=1&foo=*.txt", "https://x.com/?key=1&foo=*.txt"},
         {"https://x.com/?foo=*docs", "https://x.com/?foo=*docs"},
         {"https://x.com/?foo=_docs", "https://x.com/?foo=_docs"},
