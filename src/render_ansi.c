@@ -468,6 +468,26 @@ static int ansi_source_ends_with_open_bracket(mdf_impl *impl, mdf_text_view text
 }
 
 
+static int unicode_is_combining(unsigned long cp);
+
+/* Keep trailing marks with their base when measuring a split or emitting
+ * a single character. Read only the current word, including across file reads. */
+static size_t ansi_source_marked_rune(mdf_impl *impl, mdf_text_view text, size_t offset, unsigned long *cp)
+{
+    size_t len;
+
+    len = ansi_source_decode(impl, text, offset, cp);
+    while (len && offset + len < text.len && ansi_source_byte(impl, text, offset + len) >= 0xcc) {
+        size_t adv;
+        unsigned long mark;
+
+        adv = ansi_source_decode(impl, text, offset + len, &mark);
+        if (!adv || !unicode_is_combining(mark)) break;
+        len += adv;
+    }
+    return len;
+}
+
 static size_t ansi_source_rune_split(mdf_impl *impl, mdf_text_view text, int limit)
 {
     size_t i;
@@ -489,13 +509,13 @@ static size_t ansi_source_rune_split(mdf_impl *impl, mdf_text_view text, int lim
     last_rune_start = 0;
     last_rune_cp = 0;
     while (i < text.len) {
-        adv = ansi_source_decode(impl, text, i, &cp);
+        adv = ansi_source_marked_rune(impl, text, i, &cp);
         if (adv == 0) {
             break;
         }
         if (cols + (int)utf8_display_width(cp) > limit) {
-            /* An indivisible rune wider than the whole continuation
-             * occupies a line by itself. Keep splitting the remainder. */
+            /* An oversized base occupies one continuation together with
+             * its marks. The next base still needs a fresh fit decision. */
             if (i == 0) return adv;
             break;
         }
@@ -506,7 +526,7 @@ static size_t ansi_source_rune_split(mdf_impl *impl, mdf_text_view text, int lim
         split = i;
     }
     if (split < text.len) {
-        next_adv = ansi_source_decode(impl, text, split, &next_cp);
+        next_adv = ansi_source_marked_rune(impl, text, split, &next_cp);
         if (last_rune_start > 0 &&
             (ansi_is_quote_codepoint(last_rune_cp) ||
              (next_adv > 0 && split + next_adv == text.len && ansi_is_quote_codepoint(next_cp)))) {
@@ -547,7 +567,7 @@ static size_t ansi_source_word_split(mdf_impl *impl, mdf_text_view text, int lim
     last_rune_start = 0;
     last_rune_cp = 0;
     while (i < text.len) {
-        adv = ansi_source_decode(impl, text, i, &cp);
+        adv = ansi_source_marked_rune(impl, text, i, &cp);
         if (adv == 0) {
             break;
         }
@@ -567,7 +587,7 @@ static size_t ansi_source_word_split(mdf_impl *impl, mdf_text_view text, int lim
         return last_break;
     }
     if (split < text.len) {
-        next_adv = ansi_source_decode(impl, text, split, &next_cp);
+        next_adv = ansi_source_marked_rune(impl, text, split, &next_cp);
         if (last_rune_start > 0 &&
             (ansi_is_quote_codepoint(last_rune_cp) ||
              (next_adv > 0 && split + next_adv == text.len && ansi_is_quote_codepoint(next_cp)))) {
@@ -693,7 +713,7 @@ static int ansi_write_styled_split_source_full_width(mdf_impl *impl, mdf_sink *s
         size_t adv;
         int cols;
 
-        adv = ansi_source_decode(impl, text, off, &cp);
+        adv = ansi_source_marked_rune(impl, text, off, &cp);
         if (adv == 0) {
             break;
         }
@@ -1132,7 +1152,7 @@ static int ansi_sim_emit_styled_source_direct(mdf_impl *impl, mdf_sink *sink, md
             unsigned long cp;
             size_t adv;
 
-            adv = ansi_source_decode(impl, source, off, &cp);
+            adv = ansi_source_marked_rune(impl, source, off, &cp);
             if (adv == 0) break;
             if (impl->ansi_col >= impl->opts.width) {
                 if (ansi_sim_style_switch(impl, sink, active_style, &ansi_sim_empty_style) != 0) return -1;
@@ -1153,14 +1173,7 @@ static int ansi_sim_emit_styled_source_direct(mdf_impl *impl, mdf_sink *sink, md
     while (off < source.len) {
         int avail;
         size_t split;
-        size_t rem_len;
-        size_t i;
-        size_t cols;
-        size_t last_rune_start;
-        unsigned long last_rune_cp;
-        unsigned long next_cp;
         size_t adv;
-        size_t next_adv;
 
         if (impl->opts.width <= 0) {
             if (ansi_sim_style_switch(impl, sink, active_style, style) != 0) return -1;
@@ -1178,7 +1191,7 @@ static int ansi_sim_emit_styled_source_direct(mdf_impl *impl, mdf_sink *sink, md
              * recreate that prefix without consuming input, so force one
              * codepoint through the overfull structural line. */
             if (impl->ansi_col >= impl->opts.width) {
-                adv = ansi_source_decode(impl, source, off, &cp);
+                adv = ansi_source_marked_rune(impl, source, off, &cp);
                 if (adv == 0) {
                     break;
                 }
@@ -1188,49 +1201,11 @@ static int ansi_sim_emit_styled_source_direct(mdf_impl *impl, mdf_sink *sink, md
             }
             continue;
         }
-        rem_len = source.len - off;
-        split = 0;
-        cols = 0;
-        i = off;
-        last_rune_start = off;
-        last_rune_cp = 0;
-        while (i < source.len) {
-            adv = ansi_source_decode(impl, source, i, &last_rune_cp);
-            if (adv == 0) {
-                break;
-            }
-            if (cols + utf8_display_width(last_rune_cp) > (size_t)avail) {
-                break;
-            }
-            last_rune_start = i;
-            cols += utf8_display_width(last_rune_cp);
-            i += adv;
-            split = i;
-        }
-        if (i == source.len) {
-            if (ansi_sim_style_switch(impl, sink, active_style, style) != 0) return -1;
-            if (ansi_write_direct_text(impl, sink, mdf_text_slice(source, off, rem_len)) != 0) return -1;
-            break;
-        }
-        if (split < source.len) {
-            next_adv = ansi_source_decode(impl, source, split, &next_cp);
-            if (last_rune_start > off &&
-                ((ansi_is_quote_codepoint(last_rune_cp)) ||
-                 (next_adv > 0 && split + next_adv == source.len && ansi_is_quote_codepoint(next_cp)))) {
-                split = last_rune_start;
-            }
-        }
-        if (split <= off) {
-            unsigned long cp0;
-
-            split = off + ansi_source_decode(impl, source, off, &cp0);
-            if (split <= off) {
-                break;
-            }
-        }
+        split = ansi_source_rune_split(impl, mdf_text_slice(source, off, source.len - off), avail);
+        if (!split) break;
         if (ansi_sim_style_switch(impl, sink, active_style, style) != 0) return -1;
-        if (ansi_write_direct_text(impl, sink, mdf_text_slice(source, off, split - off)) != 0) return -1;
-        off = split;
+        if (ansi_write_direct_text(impl, sink, mdf_text_slice(source, off, split)) != 0) return -1;
+        off += split;
         if (off < source.len) {
             if (ansi_sim_style_switch(impl, sink, active_style, &ansi_sim_empty_style) != 0) return -1;
             if (ansi_emit_newline(impl, sink) != 0) return -1;
@@ -1248,50 +1223,15 @@ static int ansi_sim_emit_first_chunk_ignoring_current_col(mdf_impl *impl, mdf_si
 {
     size_t i;
     size_t split;
-    size_t cols;
     size_t adv;
     unsigned long cp;
-    unsigned long next_cp;
-    size_t next_adv;
-    size_t last_rune_start;
-    unsigned long last_rune_cp;
 
     if (limit <= 0) {
         *emitted_bytes = 0;
         return 0;
     }
-    split = 0;
-    cols = 0;
-    i = 0;
-    last_rune_start = 0;
-    last_rune_cp = 0;
-    while (i < len) {
-        adv = utf8_decode_codepoint(text + i, len - i, &cp);
-        if (adv == 0) {
-            break;
-        }
-        if (cols + utf8_display_width(cp) > (size_t)limit) {
-            break;
-        }
-        last_rune_start = i;
-        last_rune_cp = cp;
-        cols += utf8_display_width(cp);
-        i += adv;
-        split = i;
-    }
-    if (split < len) {
-        next_adv = utf8_decode_codepoint(text + split, len - split, &next_cp);
-        if (last_rune_start > 0 &&
-            (ansi_is_quote_codepoint(last_rune_cp) ||
-             (next_adv > 0 && split + next_adv == len && ansi_is_quote_codepoint(next_cp)))) {
-            split = last_rune_start;
-            cols = visible_cols(text, split);
-        }
-    }
-    if (split == 0) {
-        split = len;
-        cols = visible_cols(text, len);
-    }
+    split = ansi_rune_split_offset(text, len, limit);
+    if (!split) split = len;
     if (ansi_sim_style_switch(impl, sink, active_style, style) != 0) return -1;
     if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
     if (mdf_emit_all(impl, sink, text, split) != 0) return -1;
@@ -1326,7 +1266,7 @@ static int ansi_sim_emit_first_chunk_runes_ignoring_current_col(mdf_impl *impl, 
         unsigned long cp;
         size_t adv;
 
-        adv = utf8_decode_codepoint(text + off, split - off, &cp);
+        adv = ansi_source_marked_rune(NULL, mdf_text_memory(text, split), off, &cp);
         if (adv == 0) {
             break;
         }
@@ -5541,7 +5481,7 @@ static int ansi_write_direct_text(mdf_impl *impl, mdf_sink *sink, mdf_text_view 
         unsigned long cp;
         size_t adv;
 
-        adv = ansi_source_decode(impl, text, i, &cp);
+        adv = ansi_source_marked_rune(impl, text, i, &cp);
         if (adv == 0) {
             break;
         }

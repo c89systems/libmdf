@@ -1726,6 +1726,14 @@ static int test_truncated_word_decisions(void)
 
 static int test_one_column_continuations(void)
 {
+    static const char *const quote[] = {
+        ">", "\n", "> ", "界\314\201\314\210", "\n", "> ", "界\314\201", "\n"
+    };
+    /* Four-byte file reads split these marks from the base, but must
+     * never insert a newline or another quote prefix between them. */
+    static const char *const file_quote[] = {
+        ">", "\n", "> ", "界", "\314\201\314\210", "\n", "> ", "界", "\314\201", "\n"
+    };
     static const char *const writes[] = {
         "  ", "#", " ", "\n",
         "  ", "  ", "中", "\n", "  ", "  ", "文", "\n",
@@ -1742,14 +1750,18 @@ static int test_one_column_continuations(void)
 
     fails = 0;
     mdf_options_init(&opts);
-    opts.width = 5;
-    opts.margin_left = 2;
     opts.ansi_mode = MDF_ANSI_OFF;
     opts.write_trace.userdata = &cap;
     opts.write_trace.emit = capture_trace;
     sink.userdata = &cap;
     sink.write = capture_write;
     for (spooled = 0; spooled <= 1; spooled++) {
+        const char *const *expected;
+        size_t count;
+
+        opts.width = 5;
+        opts.margin_left = 2;
+        opts.margin_right = 0;
         memset(&cap, 0, sizeof(cap));
         if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
         if (spooled) fails += expect(mdf_set_word_buffer(inst, 5, 0) == MDF_OK, "split across file reads");
@@ -1763,7 +1775,36 @@ static int test_one_column_continuations(void)
         fails += expect_trace_matches_writes(&cap, "wide continuation traces match whole UTF-8 writes");
         inst->destroy(inst);
         capture_free(&cap);
+
+        expected = spooled ? file_quote : quote;
+        count = spooled ? 10 : 8;
+        opts.width = 4;
+        opts.margin_left = 0;
+        opts.margin_right = 1;
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        if (spooled) fails += expect(mdf_set_word_buffer(inst, 4, 0) == MDF_OK, "split inside combining mark");
+        fails += feed_bytewise(inst, &sink, &cap, "> 界\314\201\314\210界\314\201");
+        fails += expect_write_sequence(&cap, quote, 1, "only the quote marker is decided");
+        fails += feed_checked_byte(inst, &sink, &cap, " ");
+        fails += expect_write_sequence(&cap, expected, count - 1, "oversized bases keep their combining marks");
+        fails += expect_trace_matches_writes(&cap, "quote decisions at the space");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "narrow quote finishes");
+        fails += expect_write_sequence(&cap, expected, count, "one continuation per marked character");
+        fails += expect_trace_matches_writes(&cap, "marked characters match their sink writes");
+        inst->destroy(inst);
+        capture_free(&cap);
     }
+    fails += expect(incremental_capture(&opts, "> *界\314\201\314\210界\314\201*", 1, &cap) == MDF_OK,
+                    "narrow emphasis renders");
+    fails += expect_write_sequence(&cap, quote, 8, "emphasis uses the same marked character boundaries");
+    fails += expect_trace_matches_writes(&cap, "narrow emphasis trace matches writes");
+    capture_free(&cap);
+    fails += expect(incremental_capture(&opts, "> [界\314\201界](hi)", 1, &cap) == MDF_OK,
+                    "narrow link label renders");
+    fails += expect_contains(cap.out, "> 界\314\201\n> 界", "link label keeps its accent");
+    fails += expect_trace_matches_writes(&cap, "narrow link trace matches writes");
+    capture_free(&cap);
     return fails;
 }
 
@@ -2812,7 +2853,16 @@ static int test_url_transitions(void)
         {"https://x/?q=*abc*&z=**_b** next", "https://x/?q=*abc*&z=**_b** next\n"},
         {"https://x/?q=*abc*&z=**_b_** next", "https://x/?q=*abc*&z=**_b_** next\n"}
     };
-    static const char *const blocks[] = {"# Title\n", "> Quote\n", "- item\n", "```text\ncode\n```\n"};
+    static const struct {
+        const char *markdown;
+        const char *writes[7];
+        size_t count;
+    } blocks[] = {
+        {"https://x/a*b*c\n# Title\n", {"https://x/a*b*c", "\n", "#", " ", "Title", "\n"}, 6},
+        {"https://x/a*b*c\n> Quote\n", {"https://x/a*b*c", ">", " ", "Quote", "\n"}, 5},
+        {"https://x/a*b*c\n- item\n", {"https://x/a*b*c", "\n", "\n", "-", " ", "item", "\n"}, 7},
+        {"https://x/a*b*c\n```text\ncode\n```\n", {"https://x/a*b*c", "\n", "\n", "code", "\n"}, 5}
+    };
     mdf_options opts;
     capture whole;
     capture split;
@@ -2842,24 +2892,19 @@ static int test_url_transitions(void)
         }
     }
 
-    /* Literal markers within the URL must leave the following block's decisions
-     * identical to the equivalent plain URL. */
+    /* Both feed modes must match the actual block decisions. Agreement
+     * between two renders alone would miss a shared boundary regression. */
     opts.margin_right = 0;
     for (i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++) {
-        char plain[80];
-        char styled[80];
+        const char *markdown;
 
-        sprintf(plain, "https://x/a*b*c\n%s", blocks[i]);
-        sprintf(styled, "https://x/a*b*c\n%s", blocks[i]);
-        fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, plain, strlen(plain), &whole) == MDF_OK, plain);
-        fails += expect(incremental_capture(&opts, styled, 1, &split) == MDF_OK, styled);
-        if (i == 0) {
-            static const char *const writes[] = {"https://x/a*b*c", "\n", "#", " ", "Title", "\n"};
-            fails += expect_write_sequence(&split, writes, 6, "finish URL before heading");
-        }
-        fails += expect_capture_writes_equal(&split, &whole, styled);
-        fails += expect_trace_matches_writes(&whole, plain);
-        fails += expect_trace_matches_writes(&split, styled);
+        markdown = blocks[i].markdown;
+        fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, markdown, strlen(markdown), &whole) == MDF_OK, markdown);
+        fails += expect(incremental_capture(&opts, markdown, 1, &split) == MDF_OK, markdown);
+        fails += expect_write_sequence(&whole, blocks[i].writes, blocks[i].count, markdown);
+        fails += expect_write_sequence(&split, blocks[i].writes, blocks[i].count, markdown);
+        fails += expect_trace_matches_writes(&whole, markdown);
+        fails += expect_trace_matches_writes(&split, markdown);
         capture_free(&whole);
         capture_free(&split);
     }
