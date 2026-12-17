@@ -2,7 +2,14 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-PREFIX=${PREFIX:-/usr/local}
+if [ -z "${BINDIR:-}" ] && [ -z "${PREFIX:-}" ]; then
+  uid=$(id -u)
+  if [ "$uid" = 0 ]; then
+    PREFIX=/usr/local
+  else
+    PREFIX="${HOME:?Set HOME, PREFIX or BINDIR for a non-root install}/.local"
+  fi
+fi
 BINDIR=${BINDIR:-"$PREFIX/bin"}
 DESTDIR=${DESTDIR:-}
 SRC="$ROOT/build/x86_64-linux-musl-release/cmdf"

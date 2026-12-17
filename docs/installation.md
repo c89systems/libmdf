@@ -148,13 +148,14 @@ and RPATH refer to the local Bootlin collection. To install the CLI, use
 `make install` or configure `LIBMDF_CMDF_STATIC_RUNTIME=ON` together with
 `LIBMDF_INSTALL_BINARY=ON`. That executable is fully static and relocatable.
 
-`make install` accepts `PREFIX` (default `/usr/local`), `BINDIR` (default
-`$(PREFIX)/bin`), and `DESTDIR` for staging. Set them in the environment or on
-the Make command line. It copies `build/x86_64-linux-musl-release/cmdf` to
-`$(DESTDIR)$(BINDIR)/cmdf` without rebuilding it.
+`make install` defaults `PREFIX` to `$HOME/.local` for regular users and
+`/usr/local` for root. `BINDIR` defaults to `$(PREFIX)/bin`. Set either variable
+in the environment or on the Make command line to override the destination.
+Use `DESTDIR` for staging. The installer copies `build/x86_64-linux-musl-release/cmdf`
+to `$(DESTDIR)$(BINDIR)/cmdf` without rebuilding it.
 
 ```sh
-PREFIX="$HOME/.local" make install
+make install PREFIX="$HOME/opt"
 BINDIR="$HOME/bin" make install
 make install PREFIX=/usr DESTDIR="$PWD/stage"
 ```

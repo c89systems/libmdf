@@ -16,11 +16,12 @@ Download an SDK, CLI or Lua package from
 The [installation guide](docs/installation.md) lists targets, archive contents,
 CMake/pkg-config integration and local installation.
 
-To build and install the static CLI from a checkout:
+Build and install the static CLI from a checkout. The default destination is
+`~/.local/bin/cmdf` for regular users and `/usr/local/bin/cmdf` for root.
 
 ```sh
 make build
-PREFIX="$HOME/.local" make install
+make install
 ```
 
 ```sh

@@ -1,5 +1,3 @@
-PREFIX ?= /usr/local
-BINDIR ?= $(PREFIX)/bin
 CMAKE_BUILD_PARALLEL_LEVEL ?= 2
 export CMAKE_BUILD_PARALLEL_LEVEL
 .NOTPARALLEL:
@@ -15,7 +13,8 @@ help:
 	  '  make build                   Build the static native musl CLI' \
 	  '  make build-debug             Build native tests and Lua facade' \
 	  '  make build-release           Build native Release libraries and static CLI' \
-	  '  make install                 Install static cmdf using PREFIX/BINDIR/DESTDIR' \
+	  '  make install                 Install static cmdf in ~/.local/bin or /usr/local/bin as root' \
+	  '                               Override with PREFIX/BINDIR or stage with DESTDIR' \
 	  '  make test                    Force the native CTest suite' \
 	  '  make test-release            Test the canonical native Release build' \
 	  '  make test-musl               Exercise rendering on a default musl worker thread' \
@@ -59,8 +58,6 @@ build-debug:
 build-release:
 	@scripts/build.sh x86_64-linux-gnu-release
 
-install: export PREFIX := $(PREFIX)
-install: export BINDIR := $(BINDIR)
 install:
 	@scripts/install_cmdf.sh
 
