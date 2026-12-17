@@ -1847,6 +1847,10 @@ static int test_punctuation_and_attached_wrapping(void)
          {"\033[1m\033[1;37mhttps://x/_private\033[0m", " ", "next", "\n"}},
         {"**hello**.**world** next\n", 80, 5,
          {"\033[1m\033[1;37mhello\033[0m.", "\033[1m\033[1;37mworld", "\033[0m ", "next", "\n"}},
+        {"https://example.com/?q=*.txt[link](https://a.com)\n", 80, 5,
+         {"https://example.com/?q=*.txt", "\033[4m\033[1;34mlink", "\033[0m ", "(\033[90mhttps://a.com\033[0m)", "\n"}},
+        {"https://x.co/_private[link](url)\n", 80, 5,
+         {"https://x.co/_private", "\033[4m\033[1;34mlink", "\033[0m ", "(\033[90murl\033[0m)", "\n"}},
         {"**https://x.co/?q=abc[link](url)**\n", 80, 6,
          {"\033[1m\033[1;37mhttps://x.co/?q=abc", "\033[0m\033[1m\033[1;37m\033[4m\033[1;34mlink",
           "\033[0m ", "(\033[90murl\033[0m)", "\033[0m", "\n"}},
@@ -2387,6 +2391,9 @@ static int test_url_transitions(void)
         const char *markdown;
         const char *output;
     } cases[] = {
+        {"https://x/?q=*.txt[link](url) next", "https://x/?q=*.txtlink (url) next\n"},
+        {"https://x/_private[docs](dest) next", "https://x/_privatedocs (dest) next\n"},
+        {"https://x/?q=*[0][docs](dest) next", "https://x/?q=*[0]docs (dest) next\n"},
         {"**https://x.co/?q=abc[link](url)** next", "https://x.co/?q=abclink (url) next\n"},
         {"**https://x.co/?q=a[b]=1[This **is** a link](url)**", "https://x.co/?q=a[b]=1This is a link (url)\n"},
         {"https://x.co/?q=a[li\\]nk](url)", "https://x.co/?q=ali]nk (url)\n"},
@@ -2486,6 +2493,9 @@ static int test_url_markers(void)
         {"*_*_example.com/_foo", "_example.com/foo"},
         {"*_*_example.com/_foo/abc", "_example.com/foo/abc"},
         {"*_*_example.com/_&amp;foo", "_example.com/&foo"},
+        {"https://*a*.com/foo[12345]abc", "https://a.com/foo[12345]abc"},
+        {"https://*a*.com/foo[12345]abc[0]", "https://a.com/foo[12345]abc[0]"},
+        {"https://x.co/a*[0]*", "https://x.co/a[0]"},
         {"https://x.co/?q=[&lt;]", "https://x.co/?q=[<]"},
         {"https://x.co/?q=[\\\\]", "https://x.co/?q=[\\]"},
         {"https://x.co/?q=[\\*text\\*]", "https://x.co/?q=[*text*]"},
@@ -2710,6 +2720,7 @@ static int test_url_span_placements(void)
     opts.ansi_mode = MDF_ANSI_OFF;
     opts.osc8 = 0;
     opts.width = 6;
+    fails += test_url_span_limits(opts, "https://*a*.com/foo[12345]abc", "https://a.com/foo[12345]abc");
     fails += test_url_span_limits(opts, "*_*_example.com/_foo", "_example.com/foo");
     fails += test_url_span_limits(opts, "**https**:/*/*[::1]/docs", "https://[::1]/docs");
     fails += test_url_span_limits(opts, "https://x?q=*foo*&a[key][0]=1", "https://x?q=foo&a[key][0]=1");

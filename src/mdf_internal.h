@@ -215,7 +215,7 @@ typedef struct mdf_impl {
     size_t pre_code_marker_len;
     int pre_code_wrap_indent;
     int table_cell_mode;
-    int inline_query_bracket; /* Undecided index or link in the label store. */
+    int inline_url_bracket; /* Undecided URL text or link in the label store. */
     int inline_mode;
     char *inline_text;
     size_t inline_text_len;

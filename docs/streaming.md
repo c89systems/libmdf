@@ -196,10 +196,12 @@ whitespace or end of input, an unmatched marker stays literal. For example,
 `?q=*docs*` renders as `?q=docs`. The renderer never reads the following
 word to decide the URL. With terminal autowrap, brackets in query parameters
 such as `?q=*foo*&a[]=1` stay in the address, which renders as `?q=foo&a[]=1`.
-A complete Markdown link immediately after a query still renders as a link.
-The byte following a closing bracket distinguishes a query index from a
-possible link destination. Brackets immediately after the two slashes in
-a scheme can enclose an IPv6 host, even when emphasis separates the slashes.
+A complete Markdown link immediately after a URL path or query still renders
+as a link, including after a literal wildcard or underscore. The byte after
+the closing bracket determines whether a link destination can follow.
+Literal brackets share the URL's word limit. Brackets immediately after
+the two slashes in a scheme can enclose an IPv6 host, even when emphasis
+separates the slashes.
 
 Set `width` to the terminal's physical column count so subsequent words wrap
 from the actual cursor, including delayed wrapping at an exact right edge.
