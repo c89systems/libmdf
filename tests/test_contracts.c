@@ -1847,6 +1847,9 @@ static int test_punctuation_and_attached_wrapping(void)
          {"\033[1m\033[1;37mhttps://x/_private\033[0m", " ", "next", "\n"}},
         {"**hello**.**world** next\n", 80, 5,
          {"\033[1m\033[1;37mhello\033[0m.", "\033[1m\033[1;37mworld", "\033[0m ", "next", "\n"}},
+        {"**https://x.co/?q=abc[link](url)**\n", 80, 6,
+         {"\033[1m\033[1;37mhttps://x.co/?q=abc", "\033[0m\033[1m\033[1;37m\033[4m\033[1;34mlink",
+          "\033[0m ", "(\033[90murl\033[0m)", "\033[0m", "\n"}},
         {"**https**:/*/*[::1]/docs\n", 12, 3, {"https:/", "/[::1]/docs", "\n"}},
         {"https://example.com?q=1.[docs](dest)\n", 80, 5,
          {"https://example.com?q=1.", "\033[4m\033[1;34mdocs", "\033[0m ", "(\033[90mdest\033[0m)", "\n"}},
@@ -1954,6 +1957,7 @@ static int test_interrupted_inline_decisions(void)
 {
     static const char *const prefixes[] = {
         "hello!\342", "hello!\342\200", "hello?\302", "https:", "https:/", "https:*", "https:**/**",
+        "https://x?q=[a\\", "https://x?q=*foo*&b[a]", "**https://x?q=a[key]",
         "//localhost/path?file=test", "p/th?", "//localhost/path?file=test&am",
         "a*b*cdefgh*ij*&am", "a*b*cdefgh**", "https://x*y*/z("
     };
@@ -2381,6 +2385,9 @@ static int test_url_transitions(void)
         const char *markdown;
         const char *output;
     } cases[] = {
+        {"**https://x.co/?q=abc[link](url)** next", "https://x.co/?q=abclink (url) next\n"},
+        {"**https://x.co/?q=a[b]=1[This **is** a link](url)**", "https://x.co/?q=a[b]=1This is a link (url)\n"},
+        {"https://x.co/?q=a[li\\]nk](url)", "https://x.co/?q=ali]nk (url)\n"},
         {"https://x?q=1([docs]oops)", "https://x?q=1([docs]oops)\n"},
         {"https://x?q=1.[This **is** a link](dest)", "https://x?q=1.This is a link (dest)\n"},
         {"https://x?q=*foo*&x=1.[label](broken", "https://x?q=foo&x=1.[label](broken\n"},
@@ -2465,6 +2472,15 @@ static int test_url_markers(void)
         const char *url;
     } cases[] = {
         {"https://example.com/?q=*foo*&a[]=1", "https://example.com/?q=foo&a[]=1"},
+        {"https://x.co/?q=[\\&lt;]", "https://x.co/?q=[&lt;]"},
+        {"https://x.co/?q=[\\[text\\]]", "https://x.co/?q=[[text]]"},
+        {"https://x.co/?q=[foo[bar]]", "https://x.co/?q=[foo[bar]]"},
+        {"https://x.co/?q=[&lt;]", "https://x.co/?q=[<]"},
+        {"https://x.co/?q=[\\\\]", "https://x.co/?q=[\\]"},
+        {"https://x.co/?q=[\\*text\\*]", "https://x.co/?q=[*text*]"},
+        {"https://x.co/?q=[a\\]b]", "https://x.co/?q=[a]b]"},
+        {"https://x.co/?q=*abc*&b[\\&amp;]=1", "https://x.co/?q=abc&b[&amp;]=1"},
+        {"**https://x.co/?q=[\\\\]**", "https://x.co/?q=[\\]"},
         {"https://example.com/?q=*foo*&a[key][0]=1", "https://example.com/?q=foo&a[key][0]=1"},
         {"https://example.com/?q=*foo*&a[key]", "https://example.com/?q=foo&a[key]"},
         {"https://example.com/?q=*foo*&a[key]=1", "https://example.com/?q=foo&a[key]=1"},
