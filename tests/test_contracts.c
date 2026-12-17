@@ -1843,6 +1843,15 @@ static int test_punctuation_and_attached_wrapping(void)
     } cases[] = {
         {"*http://example.com*", 8, 2, {"\033[3m\033[34mhttp://example.com\033[0m", "\n"}},
         {"**https://example.com**", 8, 2, {"\033[1m\033[1;37mhttps://example.com\033[0m", "\n"}},
+        {"https://x/a\302\240**bold** next", 80, 4,
+         {"https://x/a\302\240\033[1m\033[1;37mbold", "\033[0m ", "next", "\n"}},
+        {"https://x/a\t**bold** next", 80, 4,
+         {"https://x/a\t\033[1m\033[1;37mbold", "\033[0m ", "next", "\n"}},
+        {"https://x/a&nbsp;**bold** next", 80, 4,
+         {"https://x/a \033[1m\033[1;37mbold", "\033[0m ", "next", "\n"}},
+        {"https://x/a\302\240**bold**", 8, 3,
+         {"https://x/a\302\240\033[1m\033[1;37mbold", "\033[0m", "\n"}},
+        {"https://x/a\302\240hi?end", 80, 3, {"https://x/a\302\240hi?", "end", "\n"}},
         {"*foo https://x/a*\302\240next plain", 80, 6,
          {"\033[3m\033[34mfoo", " ", "https://x/a\033[0m\302\240next", " ", "plain", "\n"}},
         {"*foo https://x/a*`code` plain", 80, 8,
@@ -8673,6 +8682,7 @@ static int test_truncated_emphasis_contract(void)
     } cases[] = {
         {"abc*de*fgh*ij there* ok", "abc*de*fgh *there* ok", 0},
         {"abc*de*fg*hijkl there* ok", "abc*de*fg*h there* ok", 12},
+        {"*abc*def*ghi there* ok", "*abc*def*gh there* ok", 0},
         {"abc*de*fg*hi there* ok", "abc*de*fg*h there* ok", 0},
         {"abc*de*fg***hi there*** ok", "abc*de*fg***h there*** ok", 0},
         {"abc*de*fg**hi there** ok", "abc*de*fg**h there** ok", 0},

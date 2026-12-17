@@ -141,8 +141,11 @@ Temporary-file creation or I/O failure returns `MDF_ERROR_IO`.
 ANSI recognizes a bare address at the start of a word by a contiguous
 `http://`, `https://`, `ftp://`, `git://`, `//` or `www.` prefix. Matching is
 ASCII case-insensitive. This needs at most eight bytes of prefix information
-from the current word. A dotted path such as `example.com/docs` wraps as
-ordinary text. Use `<https://example.com/docs>` to request an explicit link.
+from the current word. Whitespace ends the address, even when a nonbreaking
+space keeps the following text in the same layout word. Markdown styling
+resumes immediately after that whitespace. A dotted path such as
+`example.com/docs` wraps as ordinary text. Use `<https://example.com/docs>`
+to request an explicit link.
 A later word cannot turn an earlier decision into a URL. For example, with
 a four-byte limit and spooling disabled, `a.b?one:two` emits `a.b?` on the
 `o`, `one:` on the `t`, and `two` at the final boundary. In contrast,

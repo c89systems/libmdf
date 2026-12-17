@@ -984,6 +984,10 @@ static int attached_cutoffs(void)
         {"www.a**_b_c**/d", "www.a**_b_c**/d"},
         {"www.a**_b_c_**/d", "www.a**_b_c_**/d"},
         {"www.a**__bc**/d", "www.a**__bc**/d"},
+        {"*ab*cd*ef*", "abcdef"},
+        {"**ab**cd**ef**", "abcdef"},
+        {"*ab*cd*ef*gh*ij*", "abcdefghij"},
+        {"*ab**cd*ef", "abcdef"},
         {"a*b*cdefgh*ij*", "abcdefghij"},
         {"a*b*cdefgh**ij**kl", "abcdefghijkl"},
         {"a*b*cdefgh*ij**kl*mn", "abcdefghijklmn"},
@@ -1005,7 +1009,7 @@ static int attached_cutoffs(void)
     if (c == NULL) return 1;
     fails = 0;
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        for (limit = 5; limit <= strlen(cases[i].visible); limit++) {
+        for (limit = 4; limit <= strlen(cases[i].visible); limit++) {
             memset(c, 0, sizeof(*c));
             c->output = (char *)calloc(1, 1);
             c->cap = 1;
@@ -1020,10 +1024,10 @@ static int attached_cutoffs(void)
                         (unsigned long)limit, cases[i].markdown, c->output);
                 fails++;
             }
-            if (st == MDF_OK) st = r->feed(r, "after", 5);
+            if (st == MDF_OK) st = r->feed(r, "next", 4);
             if (st == MDF_OK) st = r->finish_document(r);
             fails += check(st == MDF_OK && !c->bad && c->writes == c->traces &&
-                           c->len == limit + 9 && strcmp(c->output + limit + 2, " after\n") == 0,
+                           c->len == limit + 8 && strcmp(c->output + limit + 2, " next\n") == 0,
                            "cutoff preserves the next separator, word and traces");
             r->destroy(r);
             free(c->cuts);
@@ -1066,6 +1070,7 @@ static int attached_word_storage(void)
         {46, 1, "a*b*", 40, "&amp;z\\!Y", "&z!Y after\n", 2, "  ab"},
         {4, 0, "a*b*", 0, "&amp;12345678901234567890123456789012345678\\!",
          "&12345678901234567890123456789012345678! after\n", 2, "  ab"},
+        {0, 0, "*ab*cd*ef*", MDF_WORD_FILE_MAX - 7, "XY", "zX after\n", 3, "  abcdef"},
         {0, 0, "a*b*d*c*", MDF_WORD_FILE_MAX - 6, "XY", "XY after\n", 3, "  abdc"},
         {0, 0, "a*b*", MDF_WORD_FILE_MAX - 6, "&amp;Y", "&Y after\n", 2, "  ab"}
     };
