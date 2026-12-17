@@ -1845,6 +1845,12 @@ static int test_punctuation_and_attached_wrapping(void)
          {"\033[1m\033[1;37mhttps://example.com/?file=*.txt\033[0m", " ", "next", "\n"}},
         {"**https://example.com/?q=_docs_** next\n", 80, 4,
          {"\033[1m\033[1;37mhttps://example.com/?q=docs\033[0m", " ", "next", "\n"}},
+        {"**before https://example.com/?q=_docs_&page=1 after**", 12, 9,
+         {"\033[1m\033[1;37mbefore", "\033[0m", "\n", "\033[1m\033[1;37mhttps://example.com/?q=docs&page=1",
+          "\033[0m", "\n", "\033[1m\033[1;37mafter", "\033[0m", "\n"}},
+        {"**before https://example.com/_private after**", 12, 8,
+         {"\033[1m\033[1;37mbefore", "\033[0m", "\n", "\033[1m\033[1;37mhttps://example.com/_private",
+          " ", "after", "\033[0m", "\n"}},
         {"**https://x/_private** next\n", 8, 4,
          {"\033[1m\033[1;37mhttps://x/_private\033[0m", " ", "next", "\n"}},
         {"**hello**.**world** next\n", 80, 5,
@@ -2159,6 +2165,66 @@ static int test_url_transition_decisions(void)
         fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "URL transition finishes");
         fails += expect_write_sequence(&cap, cases[i].writes, cases[i].writes[2] ? 3 : 2, cases[i].pending);
         fails += expect_trace_matches_writes(&cap, "URL transition writes match trace");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
+static int test_streamed_url_inside_emphasis(void)
+{
+    static const struct {
+        const char *input;
+        const char *url;
+        const char *separator;
+        size_t limit;
+    } cases[] = {
+        {"https://example.com/?q=_docs_&page=1", "https://example.com/?q=docs&page=1", "\n", 0},
+        {"https://example.com/_private", "https://example.com/_private", " ", 0},
+        {"https://example.com/?file=*.txt", "https://example.com/?file=*.txt", "\n", 0},
+        {"https://example.com/?q=__docs__&p=_more_", "https://example.com/?q=docs&p=more", "\n", 0},
+        {"example.com/_docs_", "example.com/docs", " ", 0},
+        {"example.com/_private", "example.com/_private", "\n", 0},
+        {"https://x/a_file_name", "https://x/a_file_name", "\n", 0},
+        {"www.a/_private", "www.a/_pr", "\n", 9},
+        {"www.a/_docs_/index", "www.a/doc", "\n", 9}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 12;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *writes[] = {"before", "\n", NULL, "\n", "after", "\n"};
+
+        writes[2] = cases[i].url;
+        writes[3] = cases[i].separator;
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+        if (cases[i].limit)
+            fails += expect(mdf_set_word_buffer(inst, cases[i].limit, 1) == MDF_OK, "bound later styled words");
+        fails += feed_bytewise(inst, &sink, &cap, "**before ");
+        fails += expect_write_sequence(&cap, writes, 1, "opening styled word at first space");
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].input);
+        fails += expect_write_sequence(&cap, writes, 1, cases[i].input);
+        fails += feed_checked_byte(inst, &sink, &cap, " ");
+        fails += expect_write_sequence(&cap, writes, 3, cases[i].input);
+        fails += expect_trace_matches_writes(&cap, "streamed URL decided before next styled word");
+        fails += feed_bytewise(inst, &sink, &cap, "after**");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish multiword style");
+        fails += expect_write_sequence(&cap, writes, 6, cases[i].input);
+        fails += expect_trace_matches_writes(&cap, "multiword style writes match traces");
         inst->destroy(inst);
         capture_free(&cap);
     }
@@ -10197,6 +10263,7 @@ int main(int argc, char **argv)
     fails += test_interrupted_inline_decisions();
     fails += test_rejected_styled_schemes();
     fails += test_url_transition_decisions();
+    fails += test_streamed_url_inside_emphasis();
     fails += test_query_word_budget();
     fails += test_url_query_decisions();
     fails += test_markup_after_emphasis();

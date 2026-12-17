@@ -191,6 +191,8 @@ terminal URL, matched emphasis delimiters are consumed without inserting
 style changes between URL bytes. An enclosing style can cover the entire URL.
 For example, `**https://example.com/?q=_docs_**` displays
 `https://example.com/?q=docs` in bold, with no style changes inside it.
+The same rule applies to later words in an emphasized span. Each space
+settles the preceding word even while the enclosing style remains open.
 
 Emphasis opened inside a URL must close within the same word. At the first
 whitespace or end of input, an unmatched marker stays literal. For example,
