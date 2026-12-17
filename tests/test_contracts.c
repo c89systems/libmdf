@@ -2553,6 +2553,58 @@ static int test_query_word_budget(void)
             capture_free(&cap);
         }
     }
+    {
+        static const struct {
+            const char *prefix;
+            const char *join;
+            const char *suffix;
+            size_t limit;
+            size_t at_join;
+            const char *writes[8];
+        } joined[] = {
+            {"**foo _https://x/a_", "&nbsp;", "end** plain", 4, 3, {"foo", " ", "http", " ", "plai", "\n"}},
+            {"**foo _https://x/a_", "\302\240", "end** plain", 4, 3, {"foo", " ", "http", " ", "plai", "\n"}},
+            {"**foo _https://x/a_**", "&#160;", "end plain", 4, 3, {"foo", " ", "http", " ", "plai", "\n"}},
+            {"**foo _https://x/a_", "&nbsp;", "_end_ ok**", 4, 3, {"foo", " ", "http", " ", "ok", "\n"}},
+            {"**foo _https://x/a_", "\302\240", "_end_ ok**", 4, 3, {"foo", " ", "http", " ", "ok", "\n"}},
+            {"**foo _https://x/a_", "&quot;", "end** plain", 4, 3, {"foo", " ", "http", " ", "plai", "\n"}},
+            {"**foo _https://x/a_", "\"", "end** plain", 4, 3, {"foo", " ", "http", " ", "plai", "\n"}},
+            {"label=*https://x/a*", "&nbsp;", "end plain", 4, 1, {"labe", " ", "plai", "\n"}},
+            {"label=*https://x/a*", "\302\240", "end plain", 4, 1, {"labe", " ", "plai", "\n"}},
+            {"**foo _https://x/a_", "&nbsp;", "end** plain", 13, 3,
+             {"foo", " ", "https://x/a", " e", " ", "plain", "\n"}},
+            {"**foo _https://x/a_", "\302\240", "end** plain", 13, 3,
+             {"foo", " ", "https://x/a", "\302\240", " ", "plain", "\n"}},
+            {"**foo _https://x/a_,", "&nbsp;", "end** plain", 13, 3,
+             {"foo", " ", "https://x/a,", " ", " ", "plain", "\n"}},
+            {"label=*https://x/a*", "&nbsp;", "end plain", 19, 1, {"label=https://x/a", " e", " ", "plain", "\n"}}
+        };
+        char md[80];
+
+        for (i = 0; i < sizeof(joined) / sizeof(joined[0]); i++) {
+            sprintf(md, "%s%s%s", joined[i].prefix, joined[i].join, joined[i].suffix);
+            for (count = 0; joined[i].writes[count]; count++) {}
+            for (bytewise = 0; bytewise <= 1; bytewise++) {
+                memset(&cap, 0, sizeof(cap));
+                if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+                fails += expect(mdf_set_word_buffer(inst, joined[i].limit, 1) == MDF_OK, md);
+                if (bytewise) {
+                    fails += feed_bytewise(inst, &sink, &cap, joined[i].prefix);
+                    fails += feed_bytewise(inst, &sink, &cap, joined[i].join);
+                    fails += expect_write_sequence(&cap, joined[i].writes, joined[i].at_join, md);
+                    fails += expect_trace_matches_writes(&cap, md);
+                    fails += feed_bytewise(inst, &sink, &cap, joined[i].suffix);
+                } else {
+                    fails += expect(mdf_feed(inst, md, strlen(md), &sink) == MDF_OK, md);
+                }
+                fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, md);
+                fails += expect_write_sequence(&cap, joined[i].writes, count, md);
+                fails += expect_trace_matches_writes(&cap, md);
+                inst->destroy(inst);
+                capture_free(&cap);
+            }
+        }
+    }
     return fails;
 }
 
