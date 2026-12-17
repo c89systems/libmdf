@@ -1841,6 +1841,12 @@ static int test_punctuation_and_attached_wrapping(void)
         size_t count;
         const char *writes[9];
     } cases[] = {
+        {"see \"**https://example.com**\" next", 80, 6,
+         {"see", " ", "\"\033[1m\033[1;37mhttps://example.com\033[0m\"", " ", "next", "\n"}},
+        {"see “**https://example.com**” next", 80, 6,
+         {"see", " ", "“\033[1m\033[1;37mhttps://example.com\033[0m”", " ", "next", "\n"}},
+        {"see \"**https://x**/url\" next", 80, 6,
+         {"see", " ", "\"https://x/url\"", " ", "next", "\n"}},
         {"**https://example.com/?file=*.txt** next\n", 80, 4,
          {"\033[1m\033[1;37mhttps://example.com/?file=*.txt\033[0m", " ", "next", "\n"}},
         {"**https://example.com/?q=_docs_** next\n", 80, 4,
@@ -3008,10 +3014,22 @@ static int test_attached_urls_in_quotes(void)
         size_t count;
         const char *writes[11];
     } cases[] = {
+        {"# see \"**https://example.com**\" next", "", 80, 0, 10,
+         {"\033[1;32m#", " ", "\033[0m", "\033[1;32msee", " ",
+          "\"\033[1;32m\033[1m\033[1;37mhttps://example.com\033[0m\033[1;32m\"", " ", "next", "\033[0m", "\n"}},
+        {"abc https://a next word", NULL, 12, 2, 10,
+         {"  ", "abc", " ", "https://a", " ", "next", "\n", "  ", "word", "\n"}},
+        {"abc https:*/*_/a_ next word", NULL, 12, 2, 11,
+         {"  ", "abc", " ", "https:/", "/a", " ", "next", "\n", "  ", "word", "\n"}},
+        {"abc https:*/*_/a_ next word", "monokai-vibrant", 12, 2, 11,
+         {"  ", "abc", " ", "https:/", "/a", " ", "next", "\n", "  ", "word", "\n"}},
         {"> https://x*y*/z next\n", NULL, 13, 1, 7,
          {" ", ">", " ", "https://xy/z", " ", "next", "\n"}},
         {"> https://long*y more* next\n", NULL, 13, 1, 11,
          {" ", ">", " ", "https://long*y", " ", "more*", "\n", " ", "> ", "next", "\n"}},
+        {"> see \"**https://example.com**\" next", "monokai-vibrant", 80, 0, 10,
+         {"\033[38;5;240m>", "\033[0m", " ", "\033[38;5;186msee", " ",
+          "\"\033[1m\033[1;38;5;229mhttps://example.com\033[0m\033[38;5;186m\"", " ", "next", "\033[0m", "\n"}},
         {"> Intro https://x*y*/z next\n", "monokai-vibrant", 80, 0, 10,
          {"\033[38;5;240m>", "\033[0m", " ", "\033[38;5;186mIntro", " ",
           "https://xy/z", " ", "next", "\033[0m", "\n"}},
@@ -3046,6 +3064,7 @@ static int test_attached_urls_in_quotes(void)
 static int test_attached_word_storage_decisions(void)
 {
     static const char terminal[] = "https://x.co/*abc*/def\n";
+    static const char *const quoted_file[] = {"\"", "\033[1m\033[1;37mhttps://example.com", "\033[0m\"", "\n"};
     static const char *const scheme_file[] = {"https", "://example.com/abc", "\n"};
     static const char *const literal_path[] = {"https://example.org/R&D/_private", " ", "next", "\n"};
     static const char *const bracket_query[] = {"https://x.com/?key=1&filter=*[0]", " ", "next", "\n"};
@@ -3131,6 +3150,7 @@ static int test_attached_word_storage_decisions(void)
         {"**https://x**/z*y*abc\n", 4096, 8, 1, leading_url, 3},
         {"**https://x**/z*y*abc\n", 4, 8, 1, leading_file, 4},
         {"https*://example.com/abc*\n", 4, 14, 1, scheme_file, 3},
+        {"\"**https://example.com**\"\n", 4, 14, 1, quoted_file, 4},
         {"https://example.org/R&D/_private next", 4096, 80, 1, literal_path, 4},
         {"https://x.com/?key=1&filter=*[0] next", 4096, 80, 1, bracket_query, 4},
         {terminal, 4096, 8, 1, terminal_memory, 2},
