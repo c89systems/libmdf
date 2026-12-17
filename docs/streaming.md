@@ -162,6 +162,13 @@ token behavior that split the word only when the capital was in the same
 token. Revisit it only if the dotted-word rule changes across all input
 paths. The native contract tests cover both the list and manual token cases.
 
+An attached emphasis opener followed immediately by whitespace stays
+literal. For example, `What?_ Next` keeps both the underscore and the space.
+After a question mark or exclamation mark, the first space resolves
+the word. Other openers such as `hello*` stay undecided while the parser
+holds trailing whitespace across `mdf_flush()`. A marker with content, such
+as `What?_now_`, still styles that content.
+
 Nested emphasis emits decided words at word boundaries, so its storage limits
 apply to each word rather than the complete span. Once nested words have been
 emitted, a missing closing marker ends the style at the outer boundary or EOF;

@@ -4065,14 +4065,40 @@ int ansi_resolve_before_block(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
+/* Storage stops growing at the word limit. Lexical decisions still
+ * use the immediately preceding input, including a discarded suffix. */
+static char ansi_word_previous(const mdf_word_storage *word)
+{
+    return word->truncated ? word->discarded_tail : (char)word->tail[3];
+}
+
+static int ansi_word_ends_sentence(const mdf_word_storage *word)
+{
+    char last;
+
+    last = ansi_word_previous(word);
+    return last == '?' || last == '!';
+}
+
+/* Whitespace rejects an attached opener with no content. Preserve
+ * both the marker and the separator, as for a dangling opener at EOF. */
+static int ansi_empty_attached_emphasis(const mdf_impl *impl)
+{
+    return impl->inline_mode == 5 && impl->inline_emph_after_word &&
+           !impl->ansi_escape_pending && !impl->inline_emph_streaming &&
+           !impl->ansi_pending_final_emph_style;
+}
+
 int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
 {
     int consumed;
 
     if (ansi_resolve_inline_boundary(impl, sink) != 0) return -1;
-    /* A real space rejects an incomplete entity or autolink. A geometry
-     * change alone cannot make that decision. */
-    if ((impl->inline_mode == 6 || impl->inline_mode == 7) &&
+    /* A pending sentence mark has a decision at the first space. Other
+     * openers (hello* ) stay unresolved while the parser owns trailing
+     * whitespace, including across mdf_flush(). */
+    if ((impl->inline_mode == 6 || impl->inline_mode == 7 ||
+         (ansi_empty_attached_emphasis(impl) && ansi_word_ends_sentence(&impl->word))) &&
         ansi_inline_flush_literal(impl, sink) != 0) return -1;
     /* The space decides a styled word even while the parser still owns
      * the separator. An open span is not a reason to hold the word. */
@@ -8693,13 +8719,6 @@ static int ansi_inline_pop_pending_word_backslash(mdf_impl *impl)
     return 1;
 }
 
-/* Storage stops growing at the word limit. Lexical decisions still
- * use the immediately preceding input, including a discarded suffix. */
-static char ansi_word_previous(const mdf_word_storage *word)
-{
-    return word->truncated ? word->discarded_tail : (char)word->tail[3];
-}
-
 /* The last visible byte may be ahead of the sink or beyond the word cut. */
 static char ansi_inline_previous(mdf_impl *impl)
 {
@@ -9285,6 +9304,9 @@ static void ansi_begin_inline_code_open(mdf_impl *impl)
 
 static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim)
 {
+    /* Keep an attached span with its punctuation. If the next space
+     * rejects the opener, What?_ and What?* both emit literally there.
+     * Neither marker may swallow the space or style the following word. */
     if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE) impl->ansi_punct_pending = ANSI_PUNCT_NONE;
     impl->inline_mode = 5;
     impl->inline_emph_delim = delim;
@@ -9382,7 +9404,7 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
         }
     }
     if (ansi_is_closing_punct_char(c) && impl->word.len > 0 &&
-        (ansi_word_previous(&impl->word) == '?' || ansi_word_previous(&impl->word) == '!') &&
+        ansi_word_ends_sentence(&impl->word) &&
         !ansi_word_in_url(&impl->word)) {
         if (ansi_flush_word(impl, sink) != 0) {
             return -1;
@@ -9835,9 +9857,7 @@ reprocess_inline_char:
             }
             break;
         case 5:
-            if ((c == ' ' || c == '\t' || c == '\n') && impl->inline_emph_after_word &&
-                !impl->ansi_escape_pending && !impl->inline_emph_streaming && impl->inline_emph_delim == '*' &&
-                !impl->ansi_pending_final_emph_style) {
+            if ((c == ' ' || c == '\t' || c == '\n') && ansi_empty_attached_emphasis(impl)) {
                 if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
                 break;
             }

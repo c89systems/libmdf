@@ -1841,6 +1841,10 @@ static int test_punctuation_and_attached_wrapping(void)
         size_t count;
         const char *writes[17];
     } cases[] = {
+        {"What?_ Next sentence.", 80, 6, {"What?_", " ", "Next", " ", "sentence.", "\n"}},
+        {"What!__ Next", 80, 4, {"What!__", " ", "Next", "\n"}},
+        {"What?* Next", 80, 4, {"What?*", " ", "Next", "\n"}},
+        {"What?_yes_ next", 80, 4, {"What?\033[3m\033[34myes", "\033[0m ", "next", "\n"}},
         {"*http://example.com*", 8, 2, {"\033[3m\033[34mhttp://example.com\033[0m", "\n"}},
         {"**https://example.com**", 8, 2, {"\033[1m\033[1;37mhttps://example.com\033[0m", "\n"}},
         {"https://x/a\302\240**bold** next", 80, 4,
@@ -2219,6 +2223,9 @@ static int test_rejected_styled_schemes(void)
         const char *writes[4];
         size_t count;
     } steps[] = {
+        {"What?_", " ", "Next", {"What?_", " ", "Next", "\n"}, 4},
+        {"What!__", " ", "Next", {"What!__", " ", "Next", "\n"}, 4},
+        {"What?*", " ", "Next", {"What?*", " ", "Next", "\n"}, 4},
         {"foo:", "*", " end", {"foo:", " ", "end", "\n"}, 4},
         {"foo:", "_", "*end", {"foo:", "*end", "\n"}, 3},
         {"foo:", "/", "**x**", {"foo:", "/x", "\n"}, 3},
