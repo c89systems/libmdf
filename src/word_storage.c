@@ -1,5 +1,4 @@
 #include "render_internal.h"
-#include <ctype.h>
 
 static int word_fail(mdf_impl *impl, mdf_word_storage *word, const char *message)
 {
@@ -41,7 +40,13 @@ static int word_prefix_matches(const unsigned char *s, size_t len, const char *p
     size_t i;
 
     for (i = 0; prefix[i]; i++) {
-        if (i >= len || tolower(s[i]) != prefix[i]) return 0;
+        unsigned char c;
+
+        if (i >= len) return 0;
+        /* Schemes use ASCII case even when the host locale folds I in GIT:// to a dotless i. */
+        c = s[i];
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (c != prefix[i]) return 0;
     }
     return 1;
 }

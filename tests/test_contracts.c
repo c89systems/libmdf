@@ -1,5 +1,6 @@
 #include <libmdf/mdf.h>
 
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2630,6 +2631,7 @@ static int test_url_query_decisions(void)
     static const char *const urls[] = {
         "https://localhost/path?file=foo:bar.txt", "www.example.com?a=b,c;d",
         "//localhost/path?file=test.txt", "//localhost/path!file=test.txt",
+        "GIT://localhost/path?file=test.txt",
         "ftp://example.com/?next=/a/long/path", "git://example.com/!next=/a/long/path",
         "//localhost/path?file=foo:bar.txt", "//localhost/path?file=foo,bar.txt",
         "//localhost/path?file=foo;bar.txt", "//localhost/path?a=b&file=test.txt",
@@ -4102,6 +4104,12 @@ static int test_table_filter_after_fence(void)
          "     ```\n    **literal**\n"},
         {"- item\n  ```text\n      ```\n**literal**\n     ```\n" TABLE_AFTER_FENCE,
          "      ```\n  **literal**\n"},
+        {"100. item\n\n     > ```text\n     > | Code |\n     > ```\n\n" TABLE_AFTER_FENCE,
+         "| Code |\n"},
+        {"100. item\n\n     > ```text\n         > ```\n     > **literal**\n        > ```\n\n" TABLE_AFTER_FENCE,
+         "**literal**\n"},
+        {"100. item\n\n     > ```text\n     >     ```\n     > **literal**\n     >    ```\n\n" TABLE_AFTER_FENCE,
+         "**literal**\n"},
         {"> 100. item\n>      ```text\n>      | Code |\n>      ```\n\n" TABLE_AFTER_FENCE,
          "| Code |\n"},
         {"> 100. item\n>      ```text\n>          ```\n>      **literal**\n>         ```\n\n" TABLE_AFTER_FENCE,
@@ -10963,6 +10971,11 @@ int main(int argc, char **argv)
     fails += test_streamed_url_inside_emphasis();
     fails += test_query_word_budget();
     fails += test_url_query_decisions();
+    /* Exercise non-ASCII folding of I where Turkish locale data is installed. */
+    if (setlocale(LC_CTYPE, "tr_TR.ISO-8859-9") || setlocale(LC_CTYPE, "tr_TR.UTF-8")) {
+        fails += test_url_query_decisions();
+        setlocale(LC_CTYPE, "C");
+    }
     fails += test_markup_after_emphasis();
     fails += test_url_markers();
     fails += test_url_transitions();

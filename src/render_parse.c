@@ -34,6 +34,7 @@ struct parse_state {
     size_t task_len;
     int quote_depth;
     int pending_quote_depth;
+    int list_quote_level;
 };
 
 typedef struct frontmatter_filter {
@@ -3985,8 +3986,17 @@ static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *o
             spaces++;
             i++;
         }
+        /* Discount the list indent once, at the same quote depth as on
+         * the opener. Four extra spaces on either side of > are code. */
+        if (spaces >= 4) {
+            size_t indent;
+
+            indent = quotes == impl->fence_list_depth ? impl->fence_list_indent : 0;
+            if (spaces < indent && i == ps->prefix_len) return 0;
+            if (spaces < indent || spaces - indent >= 4) return -1;
+        }
         if (i < ps->prefix_len && ps->prefix[i] == '>') {
-            if (spaces >= 4 || (impl->in_code_block && quotes == impl->fence_quote_depth)) {
+            if (impl->in_code_block && quotes == impl->fence_quote_depth) {
                 return -1;
             }
             quotes++;
@@ -4000,15 +4010,6 @@ static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *o
     }
     if (quotes > 0 && impl->in_code_block && i < ps->prefix_len &&
         quotes != impl->fence_quote_depth) return -1;
-    if (spaces >= 4) {
-        size_t indent;
-
-        indent = impl->fence_list_indent;
-        if (spaces < indent && i == ps->prefix_len) return 0;
-        if (spaces < indent || spaces - indent >= 4) {
-            return -1;
-        }
-    }
     *out_start = i;
     return i < ps->prefix_len ? 1 : 0;
 }
@@ -5646,6 +5647,11 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         }
         impl->in_indent_code = 0;
     }
+    /* A quote prefix is consumed before we can see a fence behind it. */
+    if (ps->prefix[i] == '>' && impl->list_continuation_indent > 0 &&
+        i >= impl->list_continuation_indent && !ps->list_quote_level) {
+        ps->list_quote_level = (ps->pending_quote_depth ? ps->pending_quote_depth : ps->quote_depth) + 1;
+    }
     if (impl->list_blank_pending && impl->list_continuation_indent > 0 &&
         i >= impl->list_continuation_indent && ps->prefix[i] == '>' &&
         i + 1 == ps->prefix_len) {
@@ -5738,7 +5744,9 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         if (st != MDF_OK) return st;
         /* Only a fence opened inside the list inherits its source indent.
          * The displayed marker width may differ after renumbering. */
-        impl->fence_list_indent = i >= impl->list_continuation_indent ? impl->list_continuation_indent : 0;
+        impl->fence_list_depth = ps->list_quote_level ? ps->list_quote_level - 1 : ps->quote_depth;
+        impl->fence_list_indent = ps->list_quote_level || i >= impl->list_continuation_indent ?
+            impl->list_continuation_indent : 0;
         impl->ordered_active = 0;
         impl->list_blank_pending = 0;
         ps->prefix_len = 0;
