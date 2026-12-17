@@ -9462,6 +9462,14 @@ static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, cha
     return 0;
 }
 
+/* Truncation can leave the dot or slash outside the retained prefix.
+ * Both sides of a punctuation boundary must use the same URL evidence. */
+static int ansi_punctuation_in_url(mdf_impl *impl)
+{
+    return ansi_word_in_url(impl) ||
+           (impl->word.truncated && ansi_word_has_dot(&impl->word) && ansi_word_has_slash(&impl->word));
+}
+
 static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c, char next)
 {
     /* Punctuation inside a confirmed URL cannot create a word boundary. */
@@ -9476,9 +9484,9 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
             impl->ansi_punct_pending = 0;
         }
     }
-    if (ansi_is_closing_punct_char(c) &&
-        impl->word.len > 0 &&
-        (ansi_word_previous(&impl->word) == '?' || ansi_word_previous(&impl->word) == '!')) {
+    if (ansi_is_closing_punct_char(c) && impl->word.len > 0 &&
+        (ansi_word_previous(&impl->word) == '?' || ansi_word_previous(&impl->word) == '!') &&
+        !ansi_punctuation_in_url(impl)) {
         if (ansi_flush_word(impl, sink) != 0) {
             return -1;
         }
@@ -9489,8 +9497,7 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
     if (!ansi_is_punct_boundary_char(c, '\0')) return 0;
     /* Decide from the address before the punctuation. A slash or dot in
      * the following word must never retroactively join two decisions. */
-    if (ansi_word_in_url(impl) ||
-        (impl->word.truncated && ansi_word_has_dot(&impl->word) && ansi_word_has_slash(&impl->word))) return 0;
+    if (ansi_punctuation_in_url(impl)) return 0;
     if (impl->inline_emph_pending && !impl->inline_emph_after_word &&
         ansi_attached_word_is_terminal_url(impl, mdf_text_word(&impl->emph_word), mdf_text_word(&impl->word))) {
         impl->word.confirmed_url = 1;
@@ -10311,6 +10318,12 @@ reprocess_inline_char:
                 if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
                 break;
             }
+            /* A short closing run in a URL is literal content, not the
+             * start of a nested span. Keep it before the byte proving it
+             * incomplete, even when that byte is a different marker. */
+            if (impl->inline_emph_close_count > 0 && c != impl->inline_emph_delim &&
+                ansi_literal_attached_marker(impl, 0) &&
+                ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
 ansi_case5_reprocess:
             if (c == '_' && c != impl->inline_emph_delim && !impl->inline_emph_nested_delim &&
                 impl->inline_emph_streaming < 2 && (impl->inline_emph_streaming || impl->inline_emph_count == 1) &&

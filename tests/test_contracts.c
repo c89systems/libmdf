@@ -1841,6 +1841,10 @@ static int test_punctuation_and_attached_wrapping(void)
         size_t count;
         const char *writes[9];
     } cases[] = {
+        {"https://x.com/?key=1&q=(wow!)/more next\n", 28, 4,
+         {"https://x.com/?key=1&q=(wow!)/more", " ", "next", "\n"}},
+        {"https://x.com/?x=1&q=__file_name next\n", 28, 4,
+         {"https://x.com/?x=1&q=__file_name", " ", "next", "\n"}},
         {"abc/d?efgh.\n", 8, 4, {"abc/d?", "\n", "efgh.", "\n"}},
         {"abc/d?efgh\n", 8, 4, {"abc/d?", "\n", "efgh", "\n"}},
         {"abc/d!efgh\n", 8, 4, {"abc/d!", "\n", "efgh", "\n"}},
@@ -2354,6 +2358,8 @@ static int test_url_transitions(void)
         const char *markdown;
         const char *output;
     } cases[] = {
+        {"https://x.com/?x=1&q=__file_name next", "https://x.com/?x=1&q=__file_name next\n"},
+        {"https://x.com/?key=1&q=(wow!)/more next", "https://x.com/?key=1&q=(wow!)/more next\n"},
         {"https://example.org/R&D/_private next", "https://example.org/R&D/_private next\n"},
         {"https://example.org/R&D/_private", "https://example.org/R&D/_private\n"},
         {"https://example.org/*docs more* next", "https://example.org/*docs more* next\n"},
@@ -2428,6 +2434,14 @@ static int test_url_markers(void)
         const char *input;
         const char *url;
     } cases[] = {
+        {"https://x.com/?x=1&q=__file_name", "https://x.com/?x=1&q=__file_name"},
+        {"https://x.com/?x=1&q=__file_name__", "https://x.com/?x=1&q=file_name"},
+        {"https://x.com/**file*name", "https://x.com/**file*name"},
+        {"https://x.com/**file*_name", "https://x.com/**file*_name"},
+        {"https://x.com/___file__name___", "https://x.com/file__name"},
+        {"https://x.com/?key=1&q=(wow!)/more", "https://x.com/?key=1&q=(wow!)/more"},
+        {"https://x.com/?q={wow?}/more", "https://x.com/?q={wow?}/more"},
+        {"https://x.com/?q=wow!]/more", "https://x.com/?q=wow!]/more"},
         {"example.org/_private", "example.org/_private"},
         {"example.org/*[0]", "example.org/*[0]"},
         {"//localhost/_private", "//localhost/_private"},
