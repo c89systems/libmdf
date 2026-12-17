@@ -30,7 +30,6 @@ typedef struct mdf_word_storage {
     unsigned char previous_url; /* First URL prefix length before nonbreaking whitespace. */
     size_t numeric_colon;
     int non_ascii;
-    size_t last_scheme;
     int has_angle;
     int escaped_tail;
 } mdf_word_storage;

@@ -5456,6 +5456,8 @@ static int test_styled_prefixed_terminal_urls_contract(void)
         {"**https://example**.com/abcdefghijklmnopqrstuvwxyz a b c d e f\n",
          "https://example**.com/abcdefghijklmnopqrstuvwxyz", 12, NULL},
         {"**https://example.com/a*b*c** next\n", "https://example.com/a*b*c", 12, NULL},
+        {"https://abc.com/a?next=https://example.com/a\n", "https://abc.com/a?next=https://example.com/a", 14, NULL},
+        {"**https://abc.com/a?next=https://example.com/a**\n", "https://abc.com/a?next=https://example.com/a", 14, NULL},
         {"- **" STYLED_URL "** a b c d e f\n", STYLED_URL, 12, NULL},
         {"> **" STYLED_URL "** a b c d e f\n", STYLED_URL, 12, NULL},
         {"- //localhost/abcdefghijklmnopqrstuv a b c d e f\n", "//localhost/abcdefghijklmnopqrstuv", 20,
@@ -5524,14 +5526,14 @@ static int test_styled_prefixed_terminal_urls_contract(void)
         mdf_options_init(&opts);
         opts.ansi_mode = mode == 0 ? MDF_ANSI_OFF : MDF_ANSI_ON;
         opts.boring = mode == 1;
-        opts.width = 12;
         opts.margin_left = 2;
         opts.margin_right = 2;
-        /* Cover whole styles, trailing punctuation and literal internal markers. */
-        for (i = 0; i < 6; i++) {
+        /* Also hard-wrap URLs with a second scheme in the query. */
+        for (i = 0; i < 8; i++) {
+            opts.width = cases[i].width;
             st = render_capture(MDF_FORMAT_ANSI, &opts, cases[i].markdown, 1, &whole);
             fails += expect(st == MDF_OK && !whole.failed, "positive right margin still wraps styled URLs");
-            fails += expect_line_margins(whole.out, 2, 10, cases[i].markdown);
+            fails += expect_line_margins(whole.out, 2, opts.width - 2, cases[i].markdown);
             fails += expect_trace_matches_writes(&whole, "hard-wrapped styled URL writes match traces");
             st = incremental_capture(&opts, cases[i].markdown, 1, &split);
             fails += expect(st == MDF_OK && !split.failed, cases[i].markdown);

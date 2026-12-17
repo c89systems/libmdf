@@ -82,9 +82,6 @@ static void word_note(mdf_word_storage *word, unsigned char byte, size_t offset)
 {
     word_note_syntax(word, word->tail[3], byte, offset);
     if (byte >= 0x80) word->non_ascii = 1;
-    if (offset >= 2 && word->tail[2] == ':' && word->tail[3] == '/' && byte == '/') {
-        word->last_scheme = offset + 1;
-    }
     if (byte == '<') word->has_angle = 1;
     if (byte == '?') word->has_question = 1;
     if (offset >= 2 && word->numeric_colon == 0 && word->tail[3] == ':' &&
@@ -245,7 +242,6 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
     word->has_question = 0;
     word->numeric_colon = 0;
     word->non_ascii = 0;
-    word->last_scheme = 0;
     word->has_angle = 0;
     offset = 0;
     while (offset < word->len) {

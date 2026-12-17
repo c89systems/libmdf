@@ -526,7 +526,6 @@ static size_t ansi_source_word_split(mdf_impl *impl, mdf_text_view text, int lim
     size_t i;
     int cols;
     size_t last_break;
-    size_t scheme_break;
     size_t split;
     size_t adv;
     unsigned long cp;
@@ -538,20 +537,9 @@ static size_t ansi_source_word_split(mdf_impl *impl, mdf_text_view text, int lim
     if (limit <= 0) {
         return 0;
     }
-    scheme_break = 0;
-    for (i = 0; i + 2 < text.len &&
-         (text.parts[1].len != 0 || text.parts[0].word == NULL ||
-          text.parts[0].word->file == NULL ||
-          text.parts[0].offset + i + 3 <= text.parts[0].word->last_scheme); i++) {
-        if (((char)ansi_source_byte(impl, text, i)) == ':' && ((char)ansi_source_byte(impl, text, i + 1)) == '/' && ((char)ansi_source_byte(impl, text, i + 2)) == '/') {
-            scheme_break = i + 3;
-            break;
-        }
-    }
-    /* Keep :// together only when it cannot fit in the requested row. */
-    if (scheme_break > 0 && (int)scheme_break > limit) {
-        return scheme_break;
-    }
+    /* Hard wrapping only considers separators that fit this row.
+     * A later :// can belong to a nested URL in a query. Never scan
+     * ahead for it or extend the row past the content limit. */
     cols = 0;
     last_break = 0;
     split = 0;
@@ -9405,7 +9393,9 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
     }
     if (!ansi_word_punctuation(c)) return 0;
     /* Decide from the address before the punctuation. A slash or dot in
-     * the following word must never retroactively join two decisions. */
+     * the following word must never retroactively join two decisions.
+     * Query punctuation stays in a recognized address. With a right
+     * margin ansi_source_word_split bounds each row independently. */
     if (ansi_word_in_url(&impl->word)) return 0;
     if (c == '?' || c == '!') {
         impl->ansi_punct_pending = ANSI_PUNCT_SENTENCE;
