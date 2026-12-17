@@ -2452,6 +2452,51 @@ static int test_streamed_url_suffix(void)
     return fails;
 }
 
+static int test_hard_wrapped_url_boundaries(void)
+{
+    static const struct {
+        const char *markdown;
+        int width;
+        const char *visible;
+    } cases[] = {
+        {"a https://x/a*b*é", 16, "a https://x/\na*b*é\n"},
+        {"a https://x/a*b*界", 17, "a https://x/\na*b*界\n"},
+        {"*go https://example.com*>", 11, "go\nhttps://ex\nample.com>\n"}
+    };
+    mdf_options opts;
+    capture whole;
+    capture split;
+    char *plain;
+    size_t i;
+    int styled;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.margin_right = 1;
+    opts.osc8 = 0;
+    for (styled = 0; styled <= 1; styled++) {
+        opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            const char *md;
+
+            md = cases[i].markdown;
+            opts.width = cases[i].width;
+            fails += expect(incremental_capture(&opts, md, strlen(md), &whole) == MDF_OK, md);
+            fails += expect(incremental_capture(&opts, md, 1, &split) == MDF_OK, md);
+            plain = strip_ansi(whole.out);
+            fails += expect(plain && strcmp(plain, cases[i].visible) == 0, md);
+            free(plain);
+            fails += expect_capture_writes_equal(&split, &whole, md);
+            fails += expect_trace_matches_writes(&split, md);
+            fails += expect_trace_matches_writes(&whole, md);
+            capture_free(&split);
+            capture_free(&whole);
+        }
+    }
+    return fails;
+}
+
 static int test_streamed_url_inside_emphasis(void)
 {
     static const struct {
@@ -3435,6 +3480,12 @@ static int test_styled_url_boundaries(void)
     } cases[] = {
         {"***https://x/a**", " ", "end*",
          {"\033[1m\033[3m\033[1;35mhttps://x/a", "\033[0m\033[3m\033[34m ", "end", "\033[0m", "\n"}, 5},
+        {"*https://x/a*\342\200\250", "*", "*next**",
+         {"\033[3m\033[34mhttps://x/a\033[0m\342\200\250", "\033[1m\033[1;37mnext", "\033[0m", "\n"}, 4},
+        {"*https://x/a*\342\200\251", "*", "*next**",
+         {"\033[3m\033[34mhttps://x/a\033[0m\342\200\251", "\033[1m\033[1;37mnext", "\033[0m", "\n"}, 4},
+        {"*https://x/a*\302\205", "*", "*next**",
+         {"\033[3m\033[34mhttps://x/a\033[0m\302\205", "\033[1m\033[1;37mnext", "\033[0m", "\n"}, 4},
         {"**https://x/a**.", " ", "end",
          {"\033[1m\033[1;37mhttps://x/a\033[0m.", " ", "end", "\n"}, 4},
         {"*https://x/a*.ext*,", " ", "end",
@@ -11178,6 +11229,7 @@ int main(int argc, char **argv)
     fails += test_url_transition_decisions();
     fails += test_streamed_url_suffix();
     fails += test_streamed_url_inside_emphasis();
+    fails += test_hard_wrapped_url_boundaries();
     fails += test_query_word_budget();
     fails += test_url_query_decisions();
     /* Exercise non-ASCII folding of I where Turkish locale data is installed. */

@@ -117,13 +117,16 @@ int mdf_unicode_space_step(int prefix, unsigned char byte)
 
     if (byte == 0xc2 || (byte >= 0xe1 && byte <= 0xe3)) return byte;
     if (byte < 0x80 || byte > 0xbf) return 0;
-    if (prefix == 0xc2) return byte == 0xa0 ? -1 : 0;
+    /* Bare addresses end at Unicode line separators too. Keep this
+     * independent of the CommonMark delimiter flanking rules above.
+     * Plain input filters C1 controls such as U+0085 before this point. */
+    if (prefix == 0xc2) return byte == 0x85 || byte == 0xa0 ? -1 : 0;
     if ((prefix == 0xe1 && byte == 0x9a) ||
         (prefix == 0xe2 && (byte == 0x80 || byte == 0x81)) ||
         (prefix == 0xe3 && byte == 0x80)) return (prefix << 8) | byte;
     if (prefix <= 0xff) return 0;
     cp = ((prefix >> 8) & 15) * 4096UL + (prefix & 63) * 64UL + (byte & 63);
-    return mdf_unicode_is_whitespace(cp) ? -1 : 0;
+    return cp == 0x2028 || cp == 0x2029 || mdf_unicode_is_whitespace(cp) ? -1 : 0;
 }
 
 int mdf_unicode_is_punctuation(unsigned long codepoint)

@@ -1744,45 +1744,6 @@ static int ansi_emit_pending_exact_fallback_with_close(mdf_impl *impl, mdf_sink 
     return 0;
 }
 
-static int ansi_write_split_source_bytes(mdf_impl *impl, mdf_sink *sink, mdf_text_view text)
-{
-    size_t off;
-    size_t remaining_cols;
-
-    if (impl->opts.width <= 0) {
-        return ansi_write_direct_text(impl, sink, text);
-    }
-    remaining_cols = ansi_source_columns(impl, text);
-    off = 0;
-    while (off < text.len) {
-        int avail;
-        size_t split;
-        size_t rem_len;
-
-        avail = impl->opts.width - impl->ansi_col;
-        rem_len = text.len - off;
-        if (avail <= 0) {
-            if (ansi_emit_newline(impl, sink) != 0) return -1;
-            continue;
-        }
-        if ((int)remaining_cols <= avail) {
-            return ansi_emit_text(impl, sink, mdf_text_slice(text, off, rem_len), NULL, 0);
-        }
-        split = ansi_source_word_split(impl, mdf_text_slice(text, off, rem_len), avail);
-        if (split == 0) {
-            return ansi_emit_text(impl, sink, mdf_text_slice(text, off, rem_len), NULL, 0);
-        }
-        if (ansi_emit_text(impl, sink, mdf_text_slice(text, off, split), NULL, 0) != 0) return -1;
-        remaining_cols -= ansi_source_columns(impl, mdf_text_slice(text, off, split));
-        off += split;
-        if (off < text.len) {
-            if (ansi_emit_newline(impl, sink) != 0) return -1;
-        }
-    }
-    return 0;
-}
-
-
 static int utf8_continuation_byte(char c)
 {
     return ((unsigned char)c & 0xc0) == 0x80;
@@ -3736,16 +3697,11 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
             impl->ansi_flushing_word = 0;
             return -1;
         }
-    } else if (ansi_word_needs_split(impl, word_cols)) {
+    } else if (ansi_word_needs_split(impl, word_cols) ||
+               (wrap && !ansi_word_fits_here(impl, word_cols, 0))) {
+        /* A scheme can start after a space on an occupied line. Use
+         * the remaining columns for both ASCII and UTF-8 addresses. */
         if (ansi_write_split_source_full_width(impl, sink, mdf_text_word(&impl->word)) != 0) {
-            impl->ansi_flushing_word = 0;
-            return -1;
-        }
-    } else if (!has_utf8 && impl->opts.width > 0 &&
-        impl->ansi_col > 0 &&
-        !ansi_word_fits_here(impl, word_cols, 0) &&
-        ansi_source_word_split(impl, mdf_text_word(&impl->word), impl->opts.width - impl->ansi_col) > 0) {
-        if (ansi_write_split_source_bytes(impl, sink, mdf_text_word(&impl->word)) != 0) {
             impl->ansi_flushing_word = 0;
             return -1;
         }
@@ -4291,7 +4247,13 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
             emit_style = (MDF_ANSI_STYLED(impl) &&
                           impl->ansi_active_inline_style == style &&
                           impl->ansi_pending_inline_style != style) ? "" : style;
-            if (ansi_emit_styled_source_reset_suffix(impl, sink, emit_style,
+            /* The closing angle is outside the URL. Its column still
+             * counts when hard wrapping the styled word and suffix. */
+            if (ansi_word_needs_split(impl, total_cols) &&
+                !(ansi_terminal_link_wrap(impl) && ansi_word_contains_url(&impl->word))) {
+                if (ansi_write_styled_split_source_reset_suffix(impl, sink, style,
+                        mdf_text_word(&impl->word), mdf_text_memory(&next, 1)) != 0) return -1;
+            } else if (ansi_emit_styled_source_reset_suffix(impl, sink, emit_style,
                     mdf_text_word(&impl->word), mdf_text_memory(&next, 1)) != 0) return -1;
             mdf_word_clear(&impl->word);
             ansi_carry_word_charge(impl, charged + 1);
@@ -9415,7 +9377,7 @@ static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, cha
         }
         attached = (pending == 0xe280 && byte >= 0x80 && byte <= 0xbf &&
                     ansi_is_quote_codepoint(0x2000u + byte - 0x80u)) ||
-                   (step < 0 && (pending == 0xc2 || impl->inline_mode == 5));
+                   (step < 0 && (impl->inline_mode == 5 || (pending == 0xc2 && byte == 0xa0)));
     }
     impl->ansi_punct_pending = ANSI_PUNCT_NONE;
     if (prefix && impl->inline_mode == 5 && impl->inline_emph_close_count) {
