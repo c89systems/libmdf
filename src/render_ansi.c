@@ -8659,7 +8659,7 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
     }
     if (impl->word.len > 0) {
         if (!impl->inline_emph_nested_saw_space) {
-            if (mdf_word_insert_markers(impl, &impl->word, 0, 0, impl->inline_emph_nested_delim,
+            if (mdf_word_insert_markers(impl, &impl->word, impl->word.emitted, 0, impl->inline_emph_nested_delim,
                                          (size_t)impl->inline_emph_nested_count) != 0) return -1;
             for (i = 0; i < impl->inline_emph_nested_close_count; i++) {
                 if (mdf_word_append(impl, &impl->word, &impl->inline_emph_nested_delim, 1) != 0) return -1;
@@ -8761,8 +8761,13 @@ static int ansi_close_nested_emphasis(mdf_impl *impl, mdf_sink *sink, int skip_e
     const char *closed_style;
     const char *outer_style;
     char outer_style_buf[160];
+    size_t charged;
 
+    /* A nested closer decides the styled segment. Emit it now and keep
+     * its byte count until a real word boundary, even after truncation. */
+    charged = ansi_word_charge(impl);
     if (ansi_flush_word(impl, sink) != 0) return -1;
+    ansi_carry_word_charge(impl, charged);
     closed_style = MDF_ANSI_STYLED(impl) ?
         ansi_inline_nested_emphasis_style(impl, impl->inline_emph_nested_count, NULL, 0) : NULL;
     if (!skip_extra) impl->inline_emph_nested_delim = 0;
@@ -8798,6 +8803,26 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     mdf_word_clear(&impl->emph_word);
     impl->inline_emph_streaming = 2;
     ansi_carry_word_charge(impl, charged);
+    return 0;
+}
+
+static int ansi_activate_nested_style(mdf_impl *impl, int count)
+{
+    const char *style;
+    char buf[160];
+
+    impl->inline_emph_nested_count = count;
+    impl->inline_emph_nested_close_count = 0;
+    impl->inline_emph_nested_saw_space = 0;
+    if (!MDF_ANSI_STYLED(impl)) return 0;
+    style = ansi_inline_emphasis_prefix(impl, 0, buf, sizeof(buf));
+    if (impl->heading_open) {
+        style = ansi_store_owned_inline_style(impl, style);
+        if (style == NULL) return -1;
+    }
+    impl->ansi_pending_inline_style = style;
+    impl->ansi_active_inline_style = NULL;
+    impl->ansi_pending_style_reset = 1;
     return 0;
 }
 
@@ -9946,95 +9971,27 @@ ansi_case5_reprocess:
                     impl->inline_emph_nested_saw_space = 0;
                     goto ansi_case5_reprocess;
                 }
-                impl->inline_emph_nested_count = impl->inline_emph_nested_close_count;
-                impl->inline_emph_nested_close_count = 0;
-                impl->inline_emph_nested_saw_space = 0;
                 impl->ansi_prev_char = 0;
-                if (MDF_ANSI_STYLED(impl)) {
-                    const char *nested_style;
-                    char nested_style_buf[160];
-
-                    nested_style = ansi_inline_emphasis_prefix(impl,
-                                                               0,
-                                                               nested_style_buf,
-                                                               sizeof(nested_style_buf));
-                    if (impl->heading_open) {
-                        nested_style = ansi_store_owned_inline_style(impl, nested_style);
-                        if (nested_style == NULL) return -1;
-                    }
-                    impl->ansi_pending_inline_style = nested_style;
-                    impl->ansi_active_inline_style = NULL;
-                    impl->ansi_pending_style_reset = 1;
-                }
+                if (ansi_activate_nested_style(impl, impl->inline_emph_nested_close_count) != 0) return -1;
                 goto ansi_case5_reprocess;
             }
 ansi_case5_content:
-            if (impl->inline_emph_close_count >= impl->inline_emph_count &&
-                c != impl->inline_emph_delim) {
-                if (impl->inline_emph_close_count > impl->inline_emph_count ||
-                    (impl->inline_emph_streaming >= 2 &&
-                     impl->ansi_pending_space &&
-                     impl->word.len == 0)) {
-                    const char *nested_style;
-                    char nested_style_buf[160];
+            if (impl->inline_emph_close_count > 0 && c != impl->inline_emph_delim &&
+                (impl->inline_emph_close_count >= impl->inline_emph_count ||
+                 (!impl->inline_emph_nested_delim && c != ' ' && c != '\t' && c != '\n'))) {
+                int run;
 
-                    if (ansi_flush_word(impl, sink) != 0) return -1;
-                    if (ansi_flush_pending_space_only_for(impl, sink, 0) != 0) return -1;
-                    impl->inline_emph_nested_delim = impl->inline_emph_delim;
-                    impl->inline_emph_nested_count = impl->inline_emph_close_count;
-                    impl->inline_emph_nested_close_count = 0;
-                    impl->inline_emph_nested_saw_space = 0;
-                    impl->inline_emph_close_count = 0;
-                    mdf_word_clear(&impl->emph_word);
-                    if (MDF_ANSI_STYLED(impl)) {
-                        nested_style = ansi_inline_emphasis_prefix(impl,
-                                                                   0,
-                                                                   nested_style_buf,
-                                                                   sizeof(nested_style_buf));
-                        if (impl->heading_open) {
-                            nested_style = ansi_store_owned_inline_style(impl, nested_style);
-                            if (nested_style == NULL) return -1;
-                        }
-                        impl->ansi_pending_inline_style = nested_style;
-                        impl->ansi_active_inline_style = NULL;
-                        impl->ansi_pending_style_reset = 1;
-                    }
-                    goto ansi_case5_reprocess;
+                run = impl->inline_emph_close_count;
+                if (run == impl->inline_emph_count &&
+                    !(impl->inline_emph_streaming >= 2 && impl->ansi_pending_space && !impl->word.len)) {
+                    if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
+                    goto reprocess_inline_char;
                 }
-                if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
-                goto reprocess_inline_char;
-            }
-            if (impl->inline_emph_nested_delim == 0 &&
-                impl->inline_emph_close_count > 0 &&
-                impl->inline_emph_close_count <= impl->inline_emph_count &&
-                c != impl->inline_emph_delim &&
-                c != ' ' &&
-                c != '\t' &&
-                c != '\n') {
-                const char *nested_style;
-                char nested_style_buf[160];
-
-                if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
-                if (ansi_flush_word(impl, sink) != 0) return -1;
-                if (ansi_flush_pending_space_only_for(impl, sink, 0) != 0) return -1;
-                impl->inline_emph_nested_delim = impl->inline_emph_delim;
-                impl->inline_emph_nested_count = impl->inline_emph_close_count;
-                impl->inline_emph_nested_close_count = 0;
-                impl->inline_emph_nested_saw_space = 0;
+                /* A shorter run inside a strong span starts a nested style.
+                 * It shares the same word limit as a different marker. */
+                if (ansi_begin_nested_style(impl, sink, impl->inline_emph_delim) != 0) return -1;
                 impl->inline_emph_close_count = 0;
-                if (MDF_ANSI_STYLED(impl)) {
-                    nested_style = ansi_inline_emphasis_prefix(impl,
-                                                               0,
-                                                               nested_style_buf,
-                                                               sizeof(nested_style_buf));
-                    if (impl->heading_open) {
-                        nested_style = ansi_store_owned_inline_style(impl, nested_style);
-                        if (nested_style == NULL) return -1;
-                    }
-                    impl->ansi_pending_inline_style = nested_style;
-                    impl->ansi_active_inline_style = NULL;
-                    impl->ansi_pending_style_reset = 1;
-                }
+                if (ansi_activate_nested_style(impl, run) != 0) return -1;
                 goto ansi_case5_reprocess;
             }
             if (impl->inline_emph_nested_delim != 0 && impl->inline_emph_nested_count > 0) {

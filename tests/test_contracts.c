@@ -2560,8 +2560,16 @@ static int test_query_word_budget(void)
             const char *suffix;
             size_t limit;
             size_t at_join;
-            const char *writes[8];
+            const char *writes[10];
         } joined[] = {
+            {"_ab*", "cd*", "ef_ next", 3, 2, {"ab", "c", " ", "nex", "\n"}},
+            {"**ab*", "cd*", "ef** next", 3, 2, {"ab", "c", " ", "nex", "\n"}},
+            {"**ab*", "cd*", "ef** next", 2, 1, {"ab", " ", "ne", "\n"}},
+            {"_ab**", "cd**", "ef_ next", 5, 2, {"ab", "cd", "e", " ", "next", "\n"}},
+            {"**ab*", "cd*", "ef*gh*ij** next", 7, 2, {"ab", "cd", "ef", "g", " ", "next", "\n"}},
+            {"_ab*", "cd ", "ef*gh_ next", 3, 2, {"ab", "c", " ", "ef", "g", " ", "nex", "\n"}},
+            {"**ab*", "cd ", "ef*gh** next", 3, 2, {"ab", "c", " ", "ef", "g", " ", "nex", "\n"}},
+            {"**ab*", "cd*", " ef** next", 3, 2, {"ab", "c", " ", "ef", " ", "nex", "\n"}},
             {"**foo _https://x/a_", "&nbsp;", "end** plain", 4, 3, {"foo", " ", "http", " ", "plai", "\n"}},
             {"**foo _https://x/a_", "\302\240", "end** plain", 4, 3, {"foo", " ", "http", " ", "plai", "\n"}},
             {"**foo _https://x/a_**", "&#160;", "end plain", 4, 3, {"foo", " ", "http", " ", "plai", "\n"}},
