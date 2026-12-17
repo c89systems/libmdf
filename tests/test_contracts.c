@@ -1839,7 +1839,7 @@ static int test_punctuation_and_attached_wrapping(void)
         const char *markdown;
         int width;
         size_t count;
-        const char *writes[9];
+        const char *writes[10];
     } cases[] = {
         {"see \"**https://example.com**\" next", 80, 6,
          {"see", " ", "\"\033[1m\033[1;37mhttps://example.com\033[0m\"", " ", "next", "\n"}},
@@ -1910,6 +1910,10 @@ static int test_punctuation_and_attached_wrapping(void)
         {"xx a?\302\240" "bbbb\n", 8, 4, {"xx", "\n", "a?\302\240" "bbbb", "\n"}},
         {"Near a?\302\241" "b\n", 8, 6, {"Near", " ", "a?", "\n", "\302\241" "b", "\n"}},
         {"Near a!\\\"b\n", 8, 4, {"Near", "\n", "a!\"b", "\n"}},
+        {"here ABCD*b**yzabcdef* end", 10, 10,
+         {"here", " ", "ABCD\033[3m\033[34mb", "\033[0m", "\n", "\033[3m\033[34myzabcdef", "\033[0m", "\n", "end", "\n"}},
+        {"here ABCDb*yzabcdef* end", 10, 9,
+         {"here", "\n", "ABCDb", "\n", "\033[3m\033[34myzabcdef", "\033[0m", "\n", "end", "\n"}},
         {"Near ax*text*\n", 10, 5, {"Near", "\n", "ax\033[3m\033[34mtext", "\033[0m", "\n"}},
     };
     static const size_t fragments[] = {1, 7, 4096};
@@ -1937,6 +1941,45 @@ static int test_punctuation_and_attached_wrapping(void)
             capture_free(&cap);
         }
         if (fails != before) fprintf(stderr, "  input: %s", cases[i].markdown);
+    }
+    return fails;
+}
+
+static int test_adjacent_style_boundaries(void)
+{
+    static const char *const writes[] = {"here", " ", "ABCDb", "\n", "yzabcdef", "\n", "end", "\n"};
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    int margin;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (margin = 0; margin <= 2; margin += 2) {
+        opts.width = 10 + margin;
+        opts.margin_right = margin;
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+        fails += feed_bytewise(inst, &sink, &cap, "here ABCD*b**");
+        fails += expect_write_sequence(&cap, writes, margin ? 3 : 1,
+                                        "only terminal autowrap needs a URL decision");
+        fails += feed_bytewise(inst, &sink, &cap, "yzabcdef* ");
+        fails += expect_write_sequence(&cap, writes, 5, "adjacent styles fit at the deciding space");
+        fails += expect_trace_matches_writes(&cap, "adjacent style boundary matches trace");
+        fails += feed_bytewise(inst, &sink, &cap, "end");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish adjacent styles");
+        fails += expect_write_sequence(&cap, writes, 8, "cursor follows wrapped style");
+        fails += expect_trace_matches_writes(&cap, "adjacent style writes match trace");
+        inst->destroy(inst);
+        capture_free(&cap);
     }
     return fails;
 }
@@ -3086,6 +3129,8 @@ static int test_attached_urls_in_quotes(void)
 static int test_attached_word_storage_decisions(void)
 {
     static const char terminal[] = "https://x.co/*abc*/def\n";
+    static const char *const adjacent_words[] = {"here", " ", "ABCDb", "\n", "yzabcdef", "\n", "more", " ", "end", "\n"};
+    static const char *const adjacent_words_file[] = {"here", " ", "ABCDb", "\n", "yzabc", "def", "\n", "more", " ", "end", "\n"};
     static const char *const quoted_file[] = {"\"", "\033[1m\033[1;37mhttps://example.com", "\033[0m\"", "\n"};
     static const char *const scheme_file[] = {"https", "://example.com/abc", "\n"};
     static const char *const literal_path[] = {"https://example.org/R&D/_private", " ", "next", "\n"};
@@ -3168,6 +3213,8 @@ static int test_attached_word_storage_decisions(void)
         const char *const *writes;
         size_t count;
     } cases[] = {
+        {"here ABCD*b**yzabcdef more* end", 4096, 10, 0, adjacent_words, 10},
+        {"here ABCD*b**yzabcdef more* end", 5, 10, 0, adjacent_words_file, 11},
         {"**https://example**.com/path\n", 4096, 8, 1, leading_domain, 2},
         {"**https://x**/z*y*abc\n", 4096, 8, 1, leading_url, 3},
         {"**https://x**/z*y*abc\n", 4, 8, 1, leading_file, 4},
@@ -10249,6 +10296,7 @@ int main(int argc, char **argv)
         fails += test_one_column_continuations();
         fails += test_punctuation_display_columns();
         fails += test_punctuation_and_attached_wrapping();
+        fails += test_adjacent_style_boundaries();
         fails += test_punctuation_before_styled_url();
         fails += test_attached_emphasis_left_margin();
         fails += test_interrupted_inline_decisions();
@@ -10300,6 +10348,7 @@ int main(int argc, char **argv)
     fails += test_one_column_continuations();
     fails += test_punctuation_display_columns();
     fails += test_punctuation_and_attached_wrapping();
+    fails += test_adjacent_style_boundaries();
     fails += test_punctuation_before_styled_url();
     fails += test_attached_emphasis_left_margin();
     fails += test_interrupted_inline_decisions();
