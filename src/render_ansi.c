@@ -11,6 +11,7 @@
 #define ANSI_URI_SCHEME_PENDING_SLASH 2
 
 enum { ANSI_URL_HOST = 1, ANSI_URL_TEXT };
+enum { ANSI_INLINE_URL_ENTITY = 14 };
 
 enum ansi_punct_state {
     ANSI_PUNCT_NONE,
@@ -2923,7 +2924,7 @@ static int ansi_url_style_ends_before(mdf_impl *impl, mdf_text_view suffix)
     unsigned long first;
 
     return suffix.len && ansi_source_decode(impl, suffix, 0, &first) &&
-           (first == 0xa0 || ansi_is_quote_codepoint(first));
+           (first == ' ' || first == 0xa0 || ansi_is_quote_codepoint(first));
 }
 
 static int ansi_emit_styled_source_reset_suffix(mdf_impl *impl, mdf_sink *sink, const char *style,
@@ -4089,8 +4090,25 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, char next)
     return ansi_inline_close_streamed_emphasis(impl, sink);
 }
 
+/* A rejected entity is a query continuation. Only the matching prefix
+ * of an entity name was held, so the rejecting byte is still undecided. */
+static int ansi_restore_url_entity(mdf_impl *impl, mdf_sink *sink)
+{
+    size_t i;
+
+    impl->inline_mode = 5;
+    if (ansi_resolve_url_delimiter(impl, sink, '&') != 0 ||
+        ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '&') != 0) return -1;
+    for (i = 0; i < impl->inline_entity_len; i++) {
+        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, impl->inline_entity[i]) != 0) return -1;
+    }
+    impl->inline_entity_len = 0;
+    return 0;
+}
+
 static int ansi_resolve_inline_boundary(mdf_impl *impl, mdf_sink *sink)
 {
+    if (impl->inline_mode == ANSI_INLINE_URL_ENTITY && ansi_restore_url_entity(impl, sink) != 0) return -1;
     if (ansi_url_bracket_pending(impl) && ansi_restore_url_bracket(impl, sink) != 0) return -1;
     if (impl->inline_mode == 5 && impl->inline_emph_close_count &&
         ansi_punct_prefix(impl->ansi_punct_pending) &&
@@ -9120,6 +9138,8 @@ static int ansi_entity_continues(const mdf_impl *impl, char c)
     for (i = 0; i < sizeof(ansi_entities) / sizeof(ansi_entities[0]); i++) {
         const char *name;
 
+        if (impl->inline_mode == ANSI_INLINE_URL_ENTITY &&
+            *ansi_entities[i].visible != ' ' && *ansi_entities[i].visible != '"') continue;
         name = ansi_entities[i].source + 1;
         if (n < strlen(name) && name[n] == c && (!n || !memcmp(name, impl->inline_entity, n))) return 1;
     }
@@ -9143,6 +9163,12 @@ static int ansi_inline_emit_entity(mdf_impl *impl, mdf_sink *sink)
     }
     quote_entity = decoded != NULL && *decoded == '"';
     nbsp_entity = decoded != NULL && *decoded == ' ';
+    if (impl->inline_mode == ANSI_INLINE_URL_ENTITY) {
+        impl->inline_mode = 5;
+        if (ansi_resolve_url_delimiter(impl, sink, '\0') != 0) return -1;
+        if (impl->inline_emph_pending && impl->inline_emph_after_word &&
+            ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
+    }
     if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE) {
         impl->ansi_punct_pending = ANSI_PUNCT_NONE;
         if (!nbsp_entity && !quote_entity && ansi_flush_word(impl, sink) != 0) return -1;
@@ -9159,7 +9185,7 @@ static int ansi_inline_emit_entity(mdf_impl *impl, mdf_sink *sink)
         if (impl->inline_entity_len > 0 && ansi_write_visible(impl, sink, impl->inline_entity, impl->inline_entity_len) != 0) return -1;
         if (ansi_write_visible_cstr(impl, sink, ";") != 0) return -1;
     }
-    impl->inline_mode = 0;
+    if (impl->inline_mode == 6) impl->inline_mode = 0;
     if (!impl->inline_html_nbsp_pending) {
         impl->inline_entity_len = 0;
     }
@@ -9850,6 +9876,11 @@ ansi_case5_reprocess:
                         impl->ansi_punct_pending = (unsigned char)c == 0xc2 ? ANSI_PUNCT_UTF8_C2 : ANSI_PUNCT_UTF8_E2;
                         break;
                     }
+                    if (c == '&') {
+                        impl->inline_mode = ANSI_INLINE_URL_ENTITY;
+                        impl->inline_entity_len = 0;
+                        break;
+                    }
                     /* Keep the run undecided until the label parser can
                      * distinguish an adjacent link from a query bracket. */
                     if (c == '[' && !literal_brackets) {
@@ -10219,8 +10250,14 @@ ansi_case5_content:
                 return -1;
             }
             break;
+        case ANSI_INLINE_URL_ENTITY:
         case 6:
-            if (c == '\\' || ((impl->inline_emph_pending ||
+            if (impl->inline_mode == ANSI_INLINE_URL_ENTITY) {
+                if (!ansi_entity_continues(impl, c)) {
+                    if (ansi_restore_url_entity(impl, sink) != 0) return -1;
+                    goto process_inline_input;
+                }
+            } else if (c == '\\' || ((impl->inline_emph_pending ||
                 ansi_word_in_url(&impl->word)) &&
                 !ansi_entity_continues(impl, c))) {
                 if (ansi_append_literal_entity(impl, sink) != 0) return -1;

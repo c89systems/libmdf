@@ -216,7 +216,9 @@ sentence-ending period. For example, `*https://x/foo*.md*` preserves the
 wildcard in `foo*.md`. The active style supplies the closing delimiter even
 inside nested emphasis. Each ordinary space decides the preceding word
 while the style continues. A literal no-break space after a closing marker
-stays outside the style and keeps the following text attached. An adjacent
+stays outside the style and keeps the following text attached. The supported
+no-break space entities and `&quot;` also end the style. An ampersand in a query
+remains literal if it cannot start one of those entities. An adjacent
 code span or Markdown link starts a separate decision.
 
 A prefix split by Markdown, as in `ht**tps**://example.com`, follows ordinary

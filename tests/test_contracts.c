@@ -1870,6 +1870,12 @@ static int test_punctuation_and_attached_wrapping(void)
          {"\033[1m\033[1;37mhello", " ", "\033[0m\033[1m\033[3m\033[1;35mhttps://x/a***b*", "\033[0m ", "tail", "\n"}},
         {"*https://x/a*\302\240https://y/a*b*c tail", 80, 4,
          {"\033[3m\033[34mhttps://x/a\033[0m\302\240https://y/a*b*c", " ", "tail", "\n"}},
+        {"*https://x/a*&nbsp;**next** plain", 80, 5,
+         {"\033[3m\033[34mhttps://x/a\033[0m ", "\033[1m\033[1;37mnext", "\033[0m ", "plain", "\n"}},
+        {"**https://x/a**&#160;next plain", 80, 4,
+         {"\033[1m\033[1;37mhttps://x/a\033[0m next", " ", "plain", "\n"}},
+        {"*https://x/a*&q=v* plain", 80, 4,
+         {"\033[3m\033[34mhttps://x/a*&q=v\033[0m", " ", "plain", "\n"}},
         {"*https://*.example.com/path*", 8, 2,
          {"\033[3m\033[34mhttps://*.example.com/path\033[0m", "\n"}},
         {"see\302\240https://example.com/a*b*c", 10, 2, {"see\302\240https://example.com/a*b*c", "\n"}},
@@ -2279,6 +2285,7 @@ static int test_url_transition_decisions(void)
         const char *tail;
         const char *writes[3];
     } cases[] = {
+        {"*https://x/a*&nbsp;", "*", "*next**", {"https://x/a ", "next"}},
         {"ht**tps**", ":", "//example.com", {"https", ":", "//example.com"}},
         {"w*w*", "w", ".example.com", {"ww", "w.example.com"}},
         {"a*b*", "c", "de", {"ab", "cde"}},
@@ -2666,6 +2673,16 @@ static int test_url_transitions(void)
         const char *markdown;
         const char *output;
     } cases[] = {
+        {"*https://x/a*&nbsp;**next** plain", "https://x/a next plain\n"},
+        {"**https://x/a**&#160;next plain", "https://x/a next plain\n"},
+        {"*https://x/a*&#xa0;next plain", "https://x/a next plain\n"},
+        {"*https://x/a*&#xA0;next plain", "https://x/a next plain\n"},
+        {"*https://x/a*&quot; plain", "https://x/a\" plain\n"},
+        {"*https://x/a*&q=v* plain", "https://x/a*&q=v plain\n"},
+        {"*https://x/a*&amp;b* plain", "https://x/a*&amp;b plain\n"},
+        {"*https://x/a*&nb", "https://x/a*&nb\n"},
+        {"*https://x/a*&nb next* plain", "https://x/a*&nb next plain\n"},
+        {"**foo _https://x/a_&nbsp;end** plain", "foo https://x/a end plain\n"},
         {"*https://x/a*\302\240next plain", "https://x/a\302\240next plain\n"},
         {"*https://x/a*¢b* next", "https://x/a*¢b next\n"},
         {"*https://x/a*€b* next", "https://x/a*€b next\n"},
