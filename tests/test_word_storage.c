@@ -953,44 +953,44 @@ static int attached_cutoffs(void)
         const char *visible;
     } cases[] = {
         {"https://example.org/R&D/_private", "https://example.org/R&D/_private"},
-        {"example.org/_private", "example.org/_private"},
-        {"www.a*b*/_private", "www.ab/_private"},
-        {"www.a/_private?q=**docs**", "www.a/_private?q=docs"},
+        {"http://example.org/_private", "http://example.org/_private"},
+        {"www.a*b*/_private", "www.a*b*/_private"},
+        {"www.a/_private?q=**docs**", "www.a/_private?q=**docs**"},
         {"www.a/_private?q=**docs*", "www.a/_private?q=**docs*"},
-        {"www.a/_foo*bar_", "www.a/foo*bar"},
-        {"https://*a*.com/foo[12345]abc", "https://a.com/foo[12345]abc"},
-        {"www.a*b*/path[key]tail", "www.ab/path[key]tail"},
+        {"www.a/_foo*bar_", "www.a/_foo*bar_"},
+        {"https://*a*.com/foo[12345]abc", "https://*a*.com/foo[12345]abc"},
+        {"www.a*b*/path[key]tail", "www.a*b*/path[key]tail"},
         {"www.a/*[0]", "www.a/*[0]"},
-        {"www.a/?q=*foo*&a[]=1", "www.a/?q=foo&a[]=1"},
-        {"www.a/?q=*foo*&a=*b*&item[key]=1", "www.a/?q=foo&a=b&item[key]=1"},
-        {"**example**.**com**/path", "example.com/path"},
+        {"www.a/?q=*foo*&a[]=1", "www.a/?q=*foo*&a[]=1"},
+        {"www.a/?q=*foo*&a=*b*&item[key]=1", "www.a/?q=*foo*&a=*b*&item[key]=1"},
+        {"**https://example.com/path**", "https://example.com/path"},
         {"**www.a/?file=*.txt**", "www.a/?file=*.txt"},
-        {"**www.a/?q=_docs_**", "www.a/?q=docs"},
-        {"**www.a/?q=*docs*&x=1**", "www.a/?q=docs&x=1"},
-        {"**www.a/_private?q=*docs***", "www.a/_private?q=docs"},
+        {"**www.a/?q=_docs_**", "www.a/?q=_docs_"},
+        {"**www.a/?q=*docs*&x=1**", "www.a/?q=*docs*&x=1"},
+        {"**www.a/_private?q=*docs***", "www.a/_private?q=*docs*"},
         {"**www.a/*.txt?q=_private**", "www.a/*.txt?q=_private"},
         {"**www.a/_private?q=*.txt**", "www.a/_private?q=*.txt"},
         {"**www.a/?q=_docs**", "www.a/?q=_docs"},
-        {"__www.a/*docs*__", "www.a/docs"},
+        {"__www.a/*docs*__", "www.a/*docs*"},
         {"www.a/__file_name", "www.a/__file_name"},
-        {"www.a/__file_name__", "www.a/file_name"},
+        {"www.a/__file_name__", "www.a/__file_name__"},
         {"www.a/(wow!)/more", "www.a/(wow!)/more"},
-        {"example.org/(wow!)/more", "example.org/(wow!)/more"},
-        {"www.a?q=*abc*&z=*_*.txt", "www.a?q=abc&z=*_*.txt"},
+        {"http://example.org/(wow!)/more", "http://example.org/(wow!)/more"},
+        {"www.a?q=*abc*&z=*_*.txt", "www.a?q=*abc*&z=*_*.txt"},
         {"www.a?q=_abc*.txt", "www.a?q=_abc*.txt"},
         {"www.a?q=*.txt", "www.a?q=*.txt"},
-        {"www.a*b*?q=*.txt", "www.ab?q=*.txt"},
-        {"www.a?q=*b*&k=*.txt", "www.a?q=b&k=*.txt"},
-        {"www.a**_b_c**/d", "www.a_b_c/d"},
-        {"www.a**_b_c_**/d", "www.ab_c/d"},
-        {"www.a**__bc**/d", "www.a__bc/d"},
+        {"www.a*b*?q=*.txt", "www.a*b*?q=*.txt"},
+        {"www.a?q=*b*&k=*.txt", "www.a?q=*b*&k=*.txt"},
+        {"www.a**_b_c**/d", "www.a**_b_c**/d"},
+        {"www.a**_b_c_**/d", "www.a**_b_c_**/d"},
+        {"www.a**__bc**/d", "www.a**__bc**/d"},
         {"a*b*cdefgh*ij*", "abcdefghij"},
         {"a*b*cdefgh**ij**kl", "abcdefghijkl"},
         {"a*b*cdefgh*ij**kl*mn", "abcdefghijklmn"},
         {"a*b*cdefgh*ij*&amp;kl", "abcdefghij&kl"},
-        {"https://x/z(*a*bc)/xyz", "https://x/z(abc)/xyz"},
-        {"https://x*y*/z(*abc*)/xyz", "https://xy/z(abc)/xyz"},
-        {"https://x*y*/z(_abc_)/xyz", "https://xy/z(abc)/xyz"}
+        {"https://x/z(*a*bc)/xyz", "https://x/z(*a*bc)/xyz"},
+        {"https://x*y*/z(*abc*)/xyz", "https://x*y*/z(*abc*)/xyz"},
+        {"https://x*y*/z(_abc_)/xyz", "https://x*y*/z(_abc_)/xyz"}
     };
     render_capture *c;
     mdf_sink sink;
@@ -1034,7 +1034,7 @@ static int attached_cutoffs(void)
     return fails;
 }
 
-static int decoded_probe_storage(void)
+static int attached_word_storage(void)
 {
     static const struct {
         size_t memory;
@@ -1043,29 +1043,31 @@ static int decoded_probe_storage(void)
         size_t padding;
         const char *tail;
         const char *expected;
+        size_t writes;
+        const char *decided;
     } cases[] = {
-        {0, 0, "//b?", MDF_WORD_FILE_MAX, "q.xyz", "zzzz after\n"},
-        {12, 1, "//b?", 4, "q.xyZ", "  //b?zzzzq.xy after\n"},
-        {4, 0, "//b!", 8, "q.xyz", "  //b!zzzzzzzzq.xyz after\n"},
-        {4, 0, "//b?", 8, "q", "  //b?zzzzzzzzq after\n"},
-        {12, 1, "a*b*d*c*", 6, "XY!", "  abdczzzzzzXY after\n"},
-        {12, 1, "a*b*d**c**", 6, "XY", "  abdczzzzzzXY after\n"},
-        {12, 1, "a*b*d***c***", 6, "XY", "  abdczzzzzzXY after\n"},
-        {12, 1, "a*b*:_c_", 6, "XY", "  ab:czzzzzzXY after\n"},
-        {12, 1, "a*b*d_c_", 4, "XYZ", "  abd_c_zzzzXY after\n"},
-        {12, 1, "a*b*d*c**e*", 5, "XYZ", "  abdcezzzzzXY after\n"},
-        {4, 0, "a*b*d*c*z*e*", 4, "XY", "  abdczezzzzXY after\n"},
-        {12, 1, "a*b*d*c*", 0, ".io/path!", "  abdc.io/path after\n"},
-        {12, 1, "a*b*", 6, "&amp;Y", "&Y after\n"},
-        {12, 1, "a*b*", 6, "\\!Y", "!Y after\n"},
-        {12, 1, "a*b*", 6, "&amp;&amp;&amp;&amp;Z", "&&&& after\n"},
-        {12, 1, "a*b*", 6, "&amp;.yz/extra", "&.yz after\n"},
-        {12, 1, "a*b*", 6, "&amp;.y/z", "&.y/ after\n"},
-        {46, 1, "a*b*", 40, "&amp;z\\!Y", "&z!Y after\n"},
+        {0, 0, "//b?", MDF_WORD_FILE_MAX, "q.xyz", "zzzz after\n", 0, ""},
+        {12, 1, "//b?", 4, "q.xyZ", "  //b?zzzzq.xy after\n", 0, ""},
+        {4, 0, "//b!", 8, "q.xyz", "  //b!zzzzzzzzq.xyz after\n", 0, ""},
+        {4, 0, "//b?", 8, "q", "  //b?zzzzzzzzq after\n", 0, ""},
+        {12, 1, "a*b*d*c*", 6, "XY!", "  abdczzzzzzXY after\n", 3, "  abdc"},
+        {12, 1, "a*b*d**c**", 6, "XY", "  abdczzzzzzXY after\n", 3, "  abdc"},
+        {12, 1, "a*b*d***c***", 6, "XY", "  abdczzzzzzXY after\n", 3, "  abdc"},
+        {12, 1, "a*b*:_c_", 6, "XY", "  ab:czzzzzzXY after\n", 3, "  ab:"},
+        {12, 1, "a*b*d_c_", 4, "XYZ", "  abd_c_zzzzXY after\n", 2, "  ab"},
+        {12, 1, "a*b*d*c**e*", 5, "XYZ", "  abdcezzzzzXY after\n", 4, "  abdce"},
+        {4, 0, "a*b*d*c*z*e*", 4, "XY", "  abdczezzzzXY after\n", 4, "  abdcze"},
+        {12, 1, "a*b*d*c*", 0, ".io/path!", "  abdc.io/path after\n", 3, "  abdc"},
+        {12, 1, "a*b*", 6, "&amp;Y", "&Y after\n", 2, "  ab"},
+        {12, 1, "a*b*", 6, "\\!Y", "!Y after\n", 2, "  ab"},
+        {12, 1, "a*b*", 6, "&amp;&amp;&amp;&amp;Z", "&&&& after\n", 2, "  ab"},
+        {12, 1, "a*b*", 6, "&amp;.yz/extra", "&.yz after\n", 2, "  ab"},
+        {12, 1, "a*b*", 6, "&amp;.y/z", "&.y/ after\n", 2, "  ab"},
+        {46, 1, "a*b*", 40, "&amp;z\\!Y", "&z!Y after\n", 2, "  ab"},
         {4, 0, "a*b*", 0, "&amp;12345678901234567890123456789012345678\\!",
-         "&12345678901234567890123456789012345678! after\n"},
-        {0, 0, "a*b*d*c*", MDF_WORD_FILE_MAX - 6, "XY", "XY after\n"},
-        {0, 0, "a*b*", MDF_WORD_FILE_MAX - 6, "&amp;Y", "&Y after\n"}
+         "&12345678901234567890123456789012345678! after\n", 2, "  ab"},
+        {0, 0, "a*b*d*c*", MDF_WORD_FILE_MAX - 6, "XY", "XY after\n", 3, "  abdc"},
+        {0, 0, "a*b*", MDF_WORD_FILE_MAX - 6, "&amp;Y", "&Y after\n", 2, "  ab"}
     };
     render_capture *c;
     mdf_sink sink;
@@ -1091,17 +1093,9 @@ static int decoded_probe_storage(void)
         for (n = 0; st == MDF_OK && n < cases[i].padding; n++)
             st = r->feed(r, "z", 1);
         for (p = cases[i].tail; st == MDF_OK && *p; p++) st = r->feed(r, p, 1);
-        if (cases[i].tail[0] == '.') {
-            fails += check(st == MDF_OK && c->writes == 2 && c->traces == 2 &&
-                           c->cuts[0] == 2 && c->cuts[1] == 3 && strcmp(c->output, "  abd") == 0,
-                           "confirmed URL emits the margin and first span before the boundary");
-        } else if (strcmp(cases[i].tail, "XY!") == 0) {
-            fails += check(st == MDF_OK && c->writes == c->traces && c->writes > 0,
-                           "ordinary punctuation resolves the attached prefix");
-        } else {
-            fails += check(st == MDF_OK && c->writes == 0 && c->traces == 0,
-                           "undecided encoded suffix remains pending");
-        }
+        fails += check(st == MDF_OK && c->writes == cases[i].writes && c->traces == c->writes &&
+                       strcmp(c->output, cases[i].decided) == 0,
+                       "only resolved emphasis and punctuation emit before the final space");
         if (st == MDF_OK) st = r->feed(r, " after", 6);
         if (st == MDF_OK) st = r->finish_document(r);
         if (cases[i].padding == MDF_WORD_FILE_MAX) {
@@ -1112,7 +1106,7 @@ static int decoded_probe_storage(void)
         n = strlen(cases[i].expected);
         fails += check(st == MDF_OK && !c->bad && c->writes == c->traces && c->len >= n &&
                        strcmp(c->output + c->len - n, cases[i].expected) == 0,
-                       "probe charges decoded bytes and resumes after the word limit");
+                       "attached emphasis charges decoded bytes and resumes after the word limit");
         r->destroy(r);
         free(c->cuts);
         free(c->output);
@@ -1159,7 +1153,7 @@ static int attached_url_storage(void)
         c->output = (char *)calloc(1, 1);
         c->cap = 1;
         if (c->output == NULL) { fails++; break; }
-        length = cases[i].length + (cases[i].multiple ? 4 : 2);
+        length = cases[i].length;
         memset(input, 'x', length);
         memcpy(input, "https://", 8);
         if (cases[i].multiple) memcpy(input + 9, "*x*x*x*", 7);
@@ -1181,15 +1175,15 @@ static int attached_url_storage(void)
             if (count > cases[i].fragment) count = cases[i].fragment;
             st = r->feed(r, input + off, count);
         }
-        fails += check(st == MDF_OK && c->writes == (size_t)cases[i].multiple && c->traces == c->writes,
-                       "only a completed URL span emits before the word boundary");
+        fails += check(st == MDF_OK && c->writes == 0 && c->traces == c->writes,
+                       "literal URL markers never commit a partial word");
         if (st == MDF_OK) st = r->feed(r, following, sizeof(following) - 1);
         if (st == MDF_OK) st = r->finish_document(r);
         fails += check(st == MDF_OK && !c->bad && !c->nul_output && c->writes == c->traces,
                        "attached URL finishes within the default emission limit with exact traces");
-        fails += check(c->xs == cases[i].retained - 8 &&
-                       c->len == cases[i].retained + sizeof(following) - 1,
-                       "the plain prefix, emphasized byte and URL tail share one storage quota");
+        fails += check(c->len == cases[i].retained + sizeof(following) - 1 &&
+                       !memcmp(c->output, input, cases[i].retained),
+                       "literal URL markers consume the same quota as any other visible byte");
         if (st == MDF_OK) {
             fails += check(c->len >= 8 && memcmp(c->output, "https://", 8) == 0 &&
                            memchr(c->output, '\033', c->len) == NULL,
@@ -1221,7 +1215,7 @@ static void *worker(void *unused)
     fails += nested_replay_styles(0);
     fails += nested_replay_styles(1);
     fails += attached_cutoffs();
-    fails += decoded_probe_storage();
+    fails += attached_word_storage();
     fails += attached_url_storage();
     fails += osc8_suffix_read_failure();
     if (!memory_checks) fails += compare_layout();

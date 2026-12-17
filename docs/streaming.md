@@ -138,8 +138,11 @@ bounded reads and normal decision emissions, preserving wrapping and styles.
 After the file cap is reached, further bytes of that word are discarded.
 Temporary-file creation or I/O failure returns `MDF_ERROR_IO`.
 
-ANSI decides whether punctuation belongs to a URL from the address already
-seen. A scheme with `://`, a `//` or `www.` prefix, or a dotted path qualifies.
+ANSI recognizes a bare address at the start of a word by a contiguous
+`http://`, `https://`, `ftp://`, `git://`, `//` or `www.` prefix. Matching is
+ASCII case-insensitive. This needs at most eight bytes of prefix information
+from the current word. A dotted path such as `example.com/docs` wraps as
+ordinary text. Use `<https://example.com/docs>` to request an explicit link.
 A later word cannot turn an earlier decision into a URL. For example, with
 a four-byte limit and spooling disabled, `a.b?one:two` emits `a.b?` on the
 `o`, `one:` on the `t`, and `two` at the final boundary. In contrast,
@@ -196,36 +199,28 @@ indentation or style reset is inserted inside a URL. The terminal wraps long
 URLs naturally, allowing direct terminals to detect the complete address. This
 applies regardless of the left margin; natural continuation rows have no
 inserted left margin.
-Markdown link labels can mix plain and emphasized text. In a visible
-terminal URL, matched emphasis delimiters are consumed without inserting
-style changes between URL bytes. An enclosing style can cover the entire URL.
-For example, `**https://example.com/?q=_docs_**` displays
-`https://example.com/?q=docs` in bold, with no style changes inside it.
-A shorter run of the same delimiter also forms an inner pair, as in
-`**https://example.com/?q=*docs*&x=1**`. A closing run first supplies
-the enclosing delimiter, so `**https://example.com/*.txt**` retains
-the wildcard.
-Quotation marks around an emphasized address stay outside its style.
-Splitting the scheme across emphasis spans keeps the same terminal
-wrapping and cursor position as the plain address.
-The same rule applies to later words in an emphasized span. Each space
-settles the preceding word even while the enclosing style remains open.
 
-Emphasis opened inside a URL must close within the same word. At the first
-whitespace or end of input, an unmatched marker stays literal. For example,
-`/_private` keeps the underscore, `?file=*.txt` keeps the wildcard and
-`?q=*docs*` renders as `?q=docs`. A different delimiter can still form a pair
-after an unmatched marker, so `/_private?q=*docs*` renders as
-`/_private?q=docs`. The first matching closer settles a pair. Later
-input cannot change a previous sink write. The renderer never reads
-the following word to decide the URL. With terminal autowrap, brackets in query parameters
-such as `?q=*foo*&a[]=1` stay in the address, which renders as `?q=foo&a[]=1`.
+Markdown link labels can mix plain and emphasized text, as in
+`[This **is** a link](https://example.com/a*b*c)`. The target stays intact.
+Emphasis can also surround a whole address, as in `*http://example.com*`
+or `**https://example.com**`. Within a recognized bare address, stars and
+underscores are literal. For example, `**https://example.com/?q=_docs_**`
+displays `https://example.com/?q=_docs_` in bold. A matching closing run can
+end the surrounding style. One punctuation byte may remain undecided
+after that run to distinguish a wildcard before a file extension from a
+sentence-ending period. Each space decides the preceding word even if the
+style continues.
+
+A prefix split by Markdown, as in `ht**tps**://example.com`, follows ordinary
+inline rules. The colon decides the preceding styled text immediately.
+No later slash, dot or style can change that emission. Only a byte count
+carries forward for the word limit. Query brackets such as `?a[]=1` remain
+part of the address.
 A complete Markdown link immediately after a URL path or query still renders
 as a link, including after a literal wildcard or underscore. The byte after
 the closing bracket determines whether a link destination can follow.
 Literal brackets share the URL's word limit. Brackets immediately after
-the two slashes in a scheme can enclose an IPv6 host, even when emphasis
-separates the slashes.
+the two slashes in a recognized prefix can enclose an IPv6 host.
 
 Set `width` to the terminal's physical column count so subsequent words wrap
 from the actual cursor, including delayed wrapping at an exact right edge.

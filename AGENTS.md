@@ -135,8 +135,13 @@ word has been emitted, an unmatched opening marker is not restored at the outer
 boundary or EOF. An escaped marker remains literal (for example, `\_bar`).
 Storage limits apply per word, independently of nested-span length and input fragmentation.
 
-With zero right margin, visible terminal URLs remain byte-contiguous and
-use terminal autowrap regardless of left margin. Pin URI bytes, subsequent
+For ANSI bare addresses, match a contiguous `http://`, `https://`, `ftp://`,
+`git://`, `//` or `www.` prefix at the start of a word. Preserve literal stars
+and underscores inside the address. Allow emphasis around a whole URL and
+inside explicit link labels. Dotted paths and prefixes split by emphasis
+follow ordinary Markdown decisions. Never hold a decided style for a possible
+later URL. With OSC8 off and zero right margin, visible terminal URLs outside
+tables use terminal autowrap regardless of left margin. Pin URI bytes, subsequent
 cursor layout, and real sink/trace identity across input fragments.
 
 ## Performance

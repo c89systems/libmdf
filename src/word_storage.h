@@ -12,6 +12,7 @@
 typedef struct mdf_word_storage {
     char *data;
     size_t len;
+    size_t emitted; /* Visible bytes already charged to this word. */
     size_t cap;
     FILE *file;
     size_t cache_start;
@@ -19,24 +20,15 @@ typedef struct mdf_word_storage {
     int append_position;
     int truncated;
     mdf_status status;
-    unsigned char head[4]; /* First input bytes, even at smaller word limits. */
+    unsigned char head[8]; /* First input bytes, even at smaller word limits. */
     unsigned char head_len;
     unsigned char tail[4];
     /* Lexical state beyond the cut must not change retained layout metadata. */
     char discarded_tail;
-    size_t url_prefix_len; /* Visible URL bytes already emitted in this word. */
-    unsigned char discarded_dot;
-    unsigned char discarded_slash;
-    unsigned char discarded_colon_slash;
-    unsigned char confirmed_url;
     unsigned char has_question;
-    unsigned char url_bracket; /* Context carried by the emitted URL prefix. */
     size_t numeric_colon;
     int non_ascii;
-    int has_scheme;
     size_t last_scheme;
-    int has_dot;
-    int has_slash;
     int has_angle;
     int escaped_tail;
 } mdf_word_storage;

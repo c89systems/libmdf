@@ -105,8 +105,6 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     impl->ansi_link_tail_last_char = '\0';
     impl->ansi_link_tail_pending = 0;
     mdf_word_clear(&impl->emph_word);
-    mdf_word_clear(&impl->url_probe);
-    mdf_word_clear(&impl->url_probe_tags);
     MDF_ZERO_IMPL_SPAN(impl, inline_emph_delim, inline_emph_after_word);
     impl->inline_emph_parenthesized = 0;
     impl->inline_emph_streaming = 0;
@@ -2208,8 +2206,6 @@ static mdf_status instance_render(mdf_renderer *self, mdf_source *source, mdf_si
     if (st != MDF_OK) {
         mdf_word_clear(&impl->word);
         mdf_word_clear(&impl->emph_word);
-        mdf_word_clear(&impl->url_probe);
-        mdf_word_clear(&impl->url_probe_tags);
     }
     impl->render_active = 0;
     return st;
@@ -2539,8 +2535,6 @@ static void mdf_impl_release_heap_state(mdf_impl *impl)
     mdf_free_mem(allocator, impl->ansi_pending_code, impl->ansi_pending_code_cap);
     mdf_free_mem(allocator, impl->ansi_pending_link, impl->ansi_pending_link_cap);
     mdf_word_destroy(impl, &impl->emph_word);
-    mdf_word_destroy(impl, &impl->url_probe);
-    mdf_word_destroy(impl, &impl->url_probe_tags);
     mdf_free_mem(allocator, impl->inline_entity, impl->inline_entity_cap);
     mdf_word_destroy(impl, &impl->word);
     mdf_free_mem(allocator, impl->pre_code_buf, impl->pre_code_cap);
@@ -2936,8 +2930,6 @@ static mdf_status mdf_incremental_fail(mdf *renderer, mdf_status st)
     }
     mdf_word_clear(&impl->word);
     mdf_word_clear(&impl->emph_word);
-    mdf_word_clear(&impl->url_probe);
-    mdf_word_clear(&impl->url_probe_tags);
     impl->incremental_state = MDF_INCREMENTAL_FAILED;
     return st;
 }
@@ -3124,8 +3116,6 @@ mdf_status mdf_set_word_buffer(mdf *renderer, size_t memory_limit, int disable_s
     }
     mdf_word_destroy(impl, &impl->word);
     mdf_word_destroy(impl, &impl->emph_word);
-    mdf_word_destroy(impl, &impl->url_probe);
-    mdf_word_destroy(impl, &impl->url_probe_tags);
     impl->word_memory_limit = memory_limit;
     impl->disable_word_spooling = disable_spooling != 0;
     return MDF_OK;

@@ -1661,12 +1661,12 @@ static int test_truncated_word_decisions(void)
         size_t limit;
         const char *writes[6];
     } cases[] = {
-        {"**https**://", "*", "*[::1]**:8080/path ok next", 5, {"https", " ", "ok", " ", "next", "\n"}},
-        {"www.x/*_bar_*.txt", " ", "ok next", 8, {"www.x/ba", " ", "ok", " ", "next", "\n"}},
+        {"https://[::1]:8080/path", " ", "ok next", 5, {"https", " ", "ok", " ", "next", "\n"}},
+        {"www.x/*_bar_*.txt", " ", "ok next", 8, {"www.x/*_", " ", "ok", " ", "next", "\n"}},
         {"www.x/*_*.txt", " ", "ok next", 8, {"www.x/*_", " ", "ok", " ", "next", "\n"}},
-        {"www.a*b*c_aa_", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
-        {"www.a*b*c_aa___", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
-        {"www.a*bc_x*_1", " ", "ok next", 8, {"www.abc_", " ", "ok", " ", "next", "\n"}},
+        {"www.a*b*c_aa_", " ", "ok next", 8, {"www.a*b*", " ", "ok", " ", "next", "\n"}},
+        {"www.a*b*c_aa___", " ", "ok next", 8, {"www.a*b*", " ", "ok", " ", "next", "\n"}},
+        {"www.a*bc_x*_1", " ", "ok next", 8, {"www.a*bc", " ", "ok", " ", "next", "\n"}},
         {"*ab*?", " ", "xyz end", 4, {"ab?", " ", "xyz", " ", "end", "\n"}},
         {"*ab*?", "n", "ext end", 4, {"ab?", "next", " ", "end", "\n"}},
         {"**ab**?!", "n", "ext end", 4, {"ab?!", "next", " ", "end", "\n"}},
@@ -1678,12 +1678,12 @@ static int test_truncated_word_decisions(void)
         {"abcdef:", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
         {"abcdef?", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
         {"abcdef!?", "h", "i ok", 4, {"abcd", "hi", " ", "ok", "\n"}},
-        {"h*t*tps://example.com", " ", "ok next", 4, {"http", " ", "ok", " ", "next", "\n"}},
+        {"http://example.com", " ", "ok next", 4, {"http", " ", "ok", " ", "next", "\n"}},
         {"www.example.com?foo", " ", "ok no", 3, {"www", " ", "ok", " ", "no", "\n"}},
-        {"w*w*w.example.com?foo", " ", "ok no", 3, {"www", " ", "ok", " ", "no", "\n"}},
+        {"WWW.example.com?foo", " ", "ok no", 3, {"WWW", " ", "ok", " ", "no", "\n"}},
         {"//test?foo", " ", "a b", 1, {"/", " ", "a", " ", "b", "\n"}},
         {"https://x?query", " ", "ok next", 4, {"http", " ", "ok", " ", "next", "\n"}},
-        {"example.com/path?hi", " ", "ok next", 4, {"exam", " ", "ok", " ", "next", "\n"}},
+        {"example.com/path?", "h", "i ok", 4, {"exam", "hi", " ", "ok", "\n"}},
         {"abcdef\\,hi", " ", "ok next", 4, {"abcd", " ", "ok", " ", "next", "\n"}}
     };
     mdf_options opts;
@@ -1839,20 +1839,27 @@ static int test_punctuation_and_attached_wrapping(void)
         const char *markdown;
         int width;
         size_t count;
-        const char *writes[10];
+        const char *writes[17];
     } cases[] = {
-        {"see \"**https://example.com**\" next", 80, 6,
-         {"see", " ", "\"\033[1m\033[1;37mhttps://example.com\033[0m\"", " ", "next", "\n"}},
-        {"see “**https://example.com**” next", 80, 6,
-         {"see", " ", "“\033[1m\033[1;37mhttps://example.com\033[0m”", " ", "next", "\n"}},
-        {"see \"**https://x**/url\" next", 80, 6,
-         {"see", " ", "\"https://x/url\"", " ", "next", "\n"}},
+        {"*http://example.com*", 8, 2, {"\033[3m\033[34mhttp://example.com\033[0m", "\n"}},
+        {"**https://example.com**", 8, 2, {"\033[1m\033[1;37mhttps://example.com\033[0m", "\n"}},
+        {"*https://x/*.txt*", 8, 2, {"\033[3m\033[34mhttps://x/*.txt\033[0m", "\n"}},
+        {"*https://x/*?foo=1*", 8, 2, {"\033[3m\033[34mhttps://x/*?foo=1\033[0m", "\n"}},
+        {"*https://x/*€foo*", 8, 2, {"\033[3m\033[34mhttps://x/*€foo\033[0m", "\n"}},
+        {"*https://example.com*.", 8, 2, {"\033[3m\033[34mhttps://example.com.\033[0m", "\n"}},
+        {"**https://x/*a*.txt**", 8, 2, {"\033[1m\033[1;37mhttps://x/*a*.txt\033[0m", "\n"}},
+        {"ht**tps**://example.com", 80, 4,
+         {"ht\033[1m\033[1;37mtps", "\033[0m:", "//example.com", "\n"}},
+        {"see \"**https://example.com**\" next", 80, 7,
+         {"see", " ", "\"\033[1m\033[1;37mhttps://example.com", "\033[0m\"", " ", "next", "\n"}},
+        {"see “**https://example.com**” next", 80, 7,
+         {"see", " ", "“\033[1m\033[1;37mhttps://example.com", "\033[0m”", " ", "next", "\n"}},
         {"**https://example.com/?file=*.txt** next\n", 80, 4,
          {"\033[1m\033[1;37mhttps://example.com/?file=*.txt\033[0m", " ", "next", "\n"}},
         {"**https://example.com/?q=_docs_** next\n", 80, 4,
-         {"\033[1m\033[1;37mhttps://example.com/?q=docs\033[0m", " ", "next", "\n"}},
+         {"\033[1m\033[1;37mhttps://example.com/?q=_docs_\033[0m", " ", "next", "\n"}},
         {"**before https://example.com/?q=_docs_&page=1 after**", 12, 9,
-         {"\033[1m\033[1;37mbefore", "\033[0m", "\n", "\033[1m\033[1;37mhttps://example.com/?q=docs&page=1",
+         {"\033[1m\033[1;37mbefore", "\033[0m", "\n", "\033[1m\033[1;37mhttps://example.com/?q=_docs_&page=1",
           "\033[0m", "\n", "\033[1m\033[1;37mafter", "\033[0m", "\n"}},
         {"**before https://example.com/_private after**", 12, 8,
          {"\033[1m\033[1;37mbefore", "\033[0m", "\n", "\033[1m\033[1;37mhttps://example.com/_private",
@@ -1868,19 +1875,12 @@ static int test_punctuation_and_attached_wrapping(void)
         {"**https://x.co/?q=abc[link](url)**\n", 80, 6,
          {"\033[1m\033[1;37mhttps://x.co/?q=abc", "\033[0m\033[1m\033[1;37m\033[4m\033[1;34mlink",
           "\033[0m ", "(\033[90murl\033[0m)", "\033[0m", "\n"}},
-        {"*_*_example.com/_foo next\n", 80, 4, {"\033[0m_example.com/foo", " ", "next", "\n"}},
-        {"*_*_example.com/_foo/abc\n", 6, 2, {"\033[0m_example.com/foo/abc", "\n"}},
-        {"**https**:/*/*[::1]/docs\n", 12, 3, {"https:/", "/[::1]/docs", "\n"}},
         {"https://example.com?q=1.[docs](dest)\n", 80, 5,
          {"https://example.com?q=1.", "\033[4m\033[1;34mdocs", "\033[0m ", "(\033[90mdest\033[0m)", "\n"}},
         {"https://example.com?q=*abc*&b[x]=1[docs](dest)\n", 80, 5,
-         {"https://example.com?q=abc&b[x]=1", "\033[4m\033[1;34mdocs", "\033[0m ", "(\033[90mdest\033[0m)", "\n"}},
-        {"**example**.**com**/path\n", 6, 3, {"example.", "com/path", "\n"}},
-        {"start *https*://example.com/?q=foo&a[]=1 end\n", 14, 6,
-         {"start", " ", "https://example.com/?q=foo&a[]=1", " ", "end", "\n"}},
-        {"https*://example.com/abc*\n", 14, 2, {"https://example.com/abc", "\n"}},
+         {"https://example.com?q=*abc*&b[x]=1", "\033[4m\033[1;34mdocs", "\033[0m ", "(\033[90mdest\033[0m)", "\n"}},
         {"start https://example.com/?q=*foo*&a[]=1 end\n", 14, 6,
-         {"start", " ", "https://example.com/?q=foo&a[]=1", " ", "end", "\n"}},
+         {"start", " ", "https://example.com/?q=*foo*&a[]=1", "\n", "end", "\n"}},
         {"https://x.com/?key=1&q=(wow!)/more next\n", 28, 4,
          {"https://x.com/?key=1&q=(wow!)/more", " ", "next", "\n"}},
         {"https://x.com/?x=1&q=__file_name next\n", 28, 4,
@@ -1889,19 +1889,12 @@ static int test_punctuation_and_attached_wrapping(void)
         {"abc/d?efgh\n", 8, 4, {"abc/d?", "\n", "efgh", "\n"}},
         {"abc/d!efgh\n", 8, 4, {"abc/d!", "\n", "efgh", "\n"}},
         {"abc/d?efgh\n", 80, 3, {"abc/d?", "efgh", "\n"}},
-        {"example.com/?next=/a/long/path\n", 15, 2, {"example.com/?next=/a/long/path", "\n"}},
-        {"example.*com*/long/path\n", 8, 2, {"example.com/long/path", "\n"}},
-        {"example.*com*/\n", 8, 2, {"example.com/", "\n"}},
-        {"exa*mple*.com/abcdefghijklmnop\n", 8, 2,
-         {"example.com/abcdefghijklmnop", "\n"}},
-        {"ex*am*ple.com/path\n", 8, 2, {"example.com/path", "\n"}},
+        {"example.com/?next=/a/long/path\n", 18, 4, {"example.com/?", "\n", "next=/a/long/path", "\n"}},
         {"exa*mple*.com\n", 8, 5, {"exa\033[3m\033[34mmple", "\033[0m", "\n", ".com", "\n"}},
-        {"https://x*y*/z**a**/b\n", 14, 3,
-         {"https://xy/z", "a/b", "\n"}},
-        {"example.com/!next=/a/long/path\n", 15, 2, {"example.com/!next=/a/long/path", "\n"}},
+        {"https://x*y*/z**a**/b\n", 14, 2, {"https://x*y*/z**a**/b", "\n"}},
         {"# https://*abc*\n", 8, 6, {"\033[1;32m#", " ", "\033[0m",
-                                    "\033[1;32mhttps://abc", "\033[0m", "\n"}},
-        {"example.COM/some/long/path\n", 10, 2, {"example.COM/some/long/path", "\n"}},
+                                    "\033[1;32mhttps://*abc*", "\033[0m", "\n"}},
+        {"example.COM/abc\n", 12, 17, {"e", "x", "a", "m", "p", "l", "e", ".", "C", "O", "M", "/", "\n", "a", "b", "c", "\n"}},
         {"Hi, and x.USB\n", 10, 6, {"Hi,", " ", "and", "\n", "x.USB", "\n"}},
         {"Hi, and a!&quot;\n", 10, 6, {"Hi,", " ", "and", "\n", "a!\"", "\n"}},
         {"xx!&quot;abc\n", 5, 9, {"x", "x", "!", "\"", "a", "\n", "b", "c", "\n"}},
@@ -2053,8 +2046,8 @@ static int test_adjacent_style_boundaries(void)
         memset(&cap, 0, sizeof(cap));
         if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
         fails += feed_bytewise(inst, &sink, &cap, "here ABCD*b**");
-        fails += expect_write_sequence(&cap, writes, margin ? 3 : 1,
-                                        "only terminal autowrap needs a URL decision");
+        fails += expect_write_sequence(&cap, writes, 3,
+                                        "a new style immediately settles the preceding span");
         fails += feed_bytewise(inst, &sink, &cap, "yzabcdef* ");
         fails += expect_write_sequence(&cap, writes, 5, "adjacent styles fit at the deciding space");
         fails += expect_trace_matches_writes(&cap, "adjacent style boundary matches trace");
@@ -2103,7 +2096,7 @@ static int test_punctuation_before_styled_url(void)
 static int test_interrupted_inline_decisions(void)
 {
     static const char *const prefixes[] = {
-        "hello!\342", "hello!\342\200", "hello?\302", "https:", "https:/", "https:*", "https:**/**",
+        "*https://x/*.", "hello!\342", "hello!\342\200", "hello?\302", "https:", "https:/", "https:*", "https:**/**",
         "https://x?q=[a\\", "https://x?q=*foo*&b[a]", "**https://x?q=a[key]",
         "//localhost/path?file=test", "p/th?", "//localhost/path?file=test&am",
         "a*b*cdefgh*ij*&am", "a*b*cdefgh**", "https://x*y*/z("
@@ -2114,6 +2107,7 @@ static int test_interrupted_inline_decisions(void)
     mdf *inst;
     capture cap;
     size_t i;
+    size_t count;
     int fails;
 
     fails = 0;
@@ -2129,8 +2123,12 @@ static int test_interrupted_inline_decisions(void)
     fails += expect(mdf_set_word_buffer(inst, 4, 0) == MDF_OK, "interrupt file-backed decisions");
     for (i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
         fails += feed_bytewise(inst, &sink, &cap, prefixes[i]);
+        count = cap.write_count;
+        fails += expect_trace_matches_writes(&cap, prefixes[i]);
         fails += expect(mdf_reset(inst) == MDF_OK, "reset interrupts an undecided word");
-        fails += expect(cap.write_count == 0 && cap.trace_count == 0, "reset discards interrupted input");
+        fails += expect(cap.write_count == count && cap.trace_count == count, "reset discards only pending input");
+        capture_free(&cap);
+        memset(&cap, 0, sizeof(cap));
         fails += feed_bytewise(inst, &sink, &cap, "next ");
         fails += expect_write_sequence(&cap, writes, 1, "new word emits at its space after reset");
         fails += expect_trace_matches_writes(&cap, "reset preserves first decision trace");
@@ -2160,10 +2158,10 @@ static int test_rejected_styled_schemes(void)
         const char *writes[4];
         size_t count;
     } steps[] = {
-        {"foo:*", " ", "end", {"foo:", " ", "end", "\n"}, 4},
-        {"foo:_", "*", "end", {"foo:", "*end", "\n"}, 3},
-        {"foo:/**", "x", "**", {"foo:", "/x", "\n"}, 3},
-        {"foo:*/", "x", "*", {"foo:", "/x", "\n"}, 3}
+        {"foo:", "*", " end", {"foo:", " ", "end", "\n"}, 4},
+        {"foo:", "_", "*end", {"foo:", "*end", "\n"}, 3},
+        {"foo:", "/", "**x**", {"foo:", "/x", "\n"}, 3},
+        {"foo:", "*", "/x*", {"foo:", "/x", "\n"}, 3}
     };
     mdf_options opts;
     mdf_sink sink;
@@ -2232,37 +2230,11 @@ static int test_url_transition_decisions(void)
         const char *tail;
         const char *writes[3];
     } cases[] = {
-        {"**w**w**w**", ".", "example.com", {"ww", "w.example.com", "\n"}},
-        {"**ht**t**ps:**/", "/", "localhost", {"htt", "ps://localhost", "\n"}},
-        {"**example**.**com**", "/", "path", {"example.", "com/path", "\n"}},
-        {"**https://example.com/?file=*.txt**", " ", "", {"https://example.com/?file=*.txt", "\n"}},
-        {"**https://example.com/?q=_docs_**", " ", "", {"https://example.com/?q=docs", "\n"}},
-        {"__example.com/*docs*__", " ", "", {"example.com/docs", "\n"}},
-        {"__example.com/*.txt__", " ", "", {"example.com/*.txt", "\n"}},
-        {"**https**:/*", "/", "*[::1]/docs", {"https:/", "/[::1]/docs", "\n"}},
-        {"https*:*/*", "/", "*[::1]/docs", {"https:/", "/[::1]/docs", "\n"}},
-        {"**https**://example.", "*", "*com**/longpath", {"https://example.", "com/longpath", "\n"}},
-        {"**https**://", "*", "*[::1]**:8080/path", {"https://", "[::1]:8080/path", "\n"}},
-        {"http*s*://", "*", "[::1]*/path", {"https://", "[::1]/path", "\n"}},
-        {"http*s*://[2001:db8::1]/abcdefghijklmnop", " ", "", {"https://[2001:db8::1]/abcdefghijklmnop", "\n"}},
-        {"https://x*y*/a?x=1&foo_bar=abcdefghijklmnop", " ", "", {"https://xy/a?x=1&foo_bar=abcdefghijklmnop", "\n"}},
-        {"https://x*y*/?foo=1&this_is_a_long_query_parameter_name=2&amp;b", " ", "",
-         {"https://xy/?foo=1&this_is_a_long_query_parameter_name=2&b", "\n"}},
-        {"w*w*w.example.com", " ", "", {"www.example.com", "\n"}},
-        {"w*w*w*", ".", "example*.com", {"www", ".example.com", "\n"}},
-        {"https*:*//localhost/path", " ", "", {"https://localhost/path", "\n"}},
-        {"htt*ps:/*/localhost/path", " ", "", {"https://localhost/path", "\n"}},
-        {"https:_/_/localhost", " ", "", {"https://localhost", "\n"}},
-        {"https:***/******", "/", "***localhost", {"https:/", "/localhost", "\n"}},
-        {"https:*/*/localhost/path", " ", "", {"https://localhost/path", "\n"}},
-        {"https:/*/*localhost/path", " ", "", {"https://localhost/path", "\n"}},
-        {"https*:*/*", "/", "*localhost/path", {"https:/", "/localhost/path", "\n"}},
-        {"https://x/z(", "*", "a*bc)/xyz", {"https://x/z(", "abc)/xyz", "\n"}},
-        {"https://x*y*/z(", "*", "abc*)/xyz", {"https://xy/z(", "abc)/xyz", "\n"}},
-        {"https://x/_private?q=_docs", "*", "more*_", {"https://x/private?q=docs", "more_", "\n"}},
-        {"https://x/_private?q=_docs", "*", "more*", {"https://x/private?q=docs", "more", "\n"}},
-        {"https://x*y*/z(", "_", "abc_)/xyz", {"https://xy/z(", "abc)/xyz", "\n"}},
-        {"https://x*y*(", "*", "*abc**)/xyz", {"https://xy(", "abc)/xyz", "\n"}}
+        {"ht**tps**", ":", "//example.com", {"https", ":", "//example.com"}},
+        {"w*w*", "w", ".example.com", {"ww", "w.example.com"}},
+        {"a*b*", "c", "de", {"ab", "cde"}},
+        {"example.com?", "n", "ext=/a/long/path", {"example.com?", "next=/a/long/path"}},
+        {"localhost/path?", "f", "ile=test.txt", {"localhost/path?", "file=test.txt"}}
     };
     mdf_options opts;
     mdf_sink sink;
@@ -2275,7 +2247,7 @@ static int test_url_transition_decisions(void)
     mdf_options_init(&opts);
     opts.ansi_mode = MDF_ANSI_OFF;
     opts.osc8 = 0;
-    opts.width = 6;
+    opts.width = 80;
     opts.write_trace.userdata = &cap;
     opts.write_trace.emit = capture_trace;
     sink.userdata = &cap;
@@ -2288,16 +2260,13 @@ static int test_url_transition_decisions(void)
         fails += feed_bytewise(inst, &sink, &cap, cases[i].decision);
         fails += expect_write_sequence(&cap, cases[i].writes, 1, cases[i].pending);
         fails += expect_trace_matches_writes(&cap, "first URL decision matches trace");
-        if (*cases[i].tail) {
-            fails += feed_bytewise(inst, &sink, &cap, cases[i].tail);
-            fails += expect_write_sequence(&cap, cases[i].writes, 1, "URL continuation remains pending");
-            fails += feed_bytewise(inst, &sink, &cap, " ");
-            fails += expect_write_sequence(&cap, cases[i].writes, 2, "space commits continued URL");
-            fails += expect_trace_matches_writes(&cap, "URL tail decision matches trace");
-        }
-        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "URL transition finishes");
-        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].writes[2] ? 3 : 2, cases[i].pending);
-        fails += expect_trace_matches_writes(&cap, "URL transition writes match trace");
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].tail);
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].writes[2] ? 2 : 1, cases[i].tail);
+        fails += feed_checked_byte(inst, &sink, &cap, " ");
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].writes[2] ? 3 : 2, cases[i].tail);
+        fails += expect_trace_matches_writes(&cap, "ordinary emphasis commits without waiting for URL evidence");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "ordinary emphasis finishes");
+        fails += expect_trace_matches_writes(&cap, "ordinary emphasis writes match trace");
         inst->destroy(inst);
         capture_free(&cap);
     }
@@ -2307,10 +2276,10 @@ static int test_url_transition_decisions(void)
 static int test_streamed_url_suffix(void)
 {
     static const char *const inputs[] = {
-        "**start https://example.com**/abc end",
-        "**start https://example.com/a**bc end",
-        "**start https://example.com**/abc",
-        "**start https://example.com**/abc\n"
+        "**start https://example.com/abc** end",
+        "__start https://example.com/abc__ end",
+        "**start https://example.com/abc**",
+        "**start https://example.com/abc**\n"
     };
     static const char *const writes[] = {"start", " ", "https://example.com/abc", " ", "end", "\n"};
     mdf_options opts;
@@ -2363,17 +2332,15 @@ static int test_streamed_url_inside_emphasis(void)
         const char *separator;
         size_t limit;
     } cases[] = {
-        {"https://example.com/?q=_docs_&page=1", "https://example.com/?q=docs&page=1", "\n", 0},
-        {"https://example.com/?q=*docs*&page=1", "https://example.com/?q=docs&page=1", "\n", 0},
-        {"https://example.com/?q=*docs*", "https://example.com/?q=docs", " ", 0},
+        {"https://example.com/?q=_docs_&page=1", "https://example.com/?q=_docs_&page=1", "\n", 0},
+        {"https://example.com/?q=*docs*&page=1", "https://example.com/?q=*docs*&page=1", "\n", 0},
+        {"https://example.com/?q=*docs*", "https://example.com/?q=*docs*", " ", 0},
         {"https://example.com/_private", "https://example.com/_private", " ", 0},
         {"https://example.com/?file=*.txt", "https://example.com/?file=*.txt", "\n", 0},
-        {"https://example.com/?q=__docs__&p=_more_", "https://example.com/?q=docs&p=more", "\n", 0},
-        {"example.com/_docs_", "example.com/docs", " ", 0},
-        {"example.com/_private", "example.com/_private", "\n", 0},
+        {"https://example.com/?q=__docs__&p=_more_", "https://example.com/?q=__docs__&p=_more_", " ", 0},
         {"https://x/a_file_name", "https://x/a_file_name", "\n", 0},
         {"www.a/_private", "www.a/_pr", "\n", 9},
-        {"www.a/_docs_/index", "www.a/doc", "\n", 9}
+        {"www.a/_docs_/index", "www.a/_do", "\n", 9}
     };
     mdf_options opts;
     mdf_sink sink;
@@ -2502,9 +2469,9 @@ static int test_query_word_budget(void)
             if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
             fails += expect(mdf_set_word_buffer(inst, 4, 1) == MDF_OK, "truncate an attached word");
             fails += feed_bytewise(inst, &sink, &cap, "a*b*cdef");
-            fails += expect(!cap.write_count && !cap.trace_count, "overflow cannot force a decision");
+            fails += expect_write_sequence(&cap, writes, 1, "only the closed style has emitted");
             fails += feed_checked_byte(inst, &sink, &cap, p);
-            fails += expect_write_sequence(&cap, writes, *p == ':' ? 0 : 1,
+            fails += expect_write_sequence(&cap, writes, 1,
                                             "the last word still needs punctuation lookahead");
             if (*p == '?' || *p == '!') {
                 fails += feed_bytewise(inst, &sink, &cap, "!?");
@@ -2532,7 +2499,7 @@ static int test_url_query_decisions(void)
     static const char *const urls[] = {
         "https://localhost/path?file=foo:bar.txt", "www.example.com?a=b,c;d",
         "//localhost/path?file=test.txt", "//localhost/path!file=test.txt",
-        "example.com/?next=/a/long/path", "example.com/!next=/a/long/path",
+        "ftp://example.com/?next=/a/long/path", "git://example.com/!next=/a/long/path",
         "//localhost/path?file=foo:bar.txt", "//localhost/path?file=foo,bar.txt",
         "//localhost/path?file=foo;bar.txt", "//localhost/path?a=b&file=test.txt",
         "https://x.com/?key=1&foo=*.txt", "https://x.com/?foo=*docs",
@@ -2658,8 +2625,8 @@ static int test_url_transitions(void)
         {"https://x.co/?q=a[li\\]nk](url)", "https://x.co/?q=ali]nk (url)\n"},
         {"https://x?q=1([docs]oops)", "https://x?q=1([docs]oops)\n"},
         {"https://x?q=1.[This **is** a link](dest)", "https://x?q=1.This is a link (dest)\n"},
-        {"https://x?q=*foo*&x=1.[label](broken", "https://x?q=foo&x=1.[label](broken\n"},
-        {"https://x?q=*foo*&x=1.[label", "https://x?q=foo&x=1.[label\n"},
+        {"https://x?q=*foo*&x=1.[label](broken", "https://x?q=*foo*&x=1.[label](broken\n"},
+        {"https://x?q=*foo*&x=1.[label", "https://x?q=*foo*&x=1.[label\n"},
         {"**https://example.com/?file=*.txt** next", "https://example.com/?file=*.txt next\n"},
         {"**https://example.org/R&D/_private** next", "https://example.org/R&D/_private next\n"},
         {"**example**.**com**/path next", "example.com/path next\n"},
@@ -2668,16 +2635,16 @@ static int test_url_transitions(void)
         {"https://example.org/R&D/_private next", "https://example.org/R&D/_private next\n"},
         {"https://example.org/R&D/_private", "https://example.org/R&D/_private\n"},
         {"https://example.org/*docs more* next", "https://example.org/*docs more* next\n"},
-        {"https://x/a*b*/_private next", "https://x/ab/_private next\n"},
+        {"https://x/a*b*/_private next", "https://x/a*b*/_private next\n"},
         {"https://x.com/?key=1&filter=*[0] next", "https://x.com/?key=1&filter=*[0] next\n"},
-        {"https://x.com/?key=1&filter=*[0]* next", "https://x.com/?key=1&filter=[0] next\n"},
-        {"https://x/?q=*abc*&z=_def*.txt next", "https://x/?q=abc&z=_def*.txt next\n"},
-        {"https://x*y*_1 end", "https://xy_1 end\n"},
-        {"https://x/?q=*abc*&z=*_*.txt next", "https://x/?q=abc&z=*_*.txt next\n"},
-        {"https://x/?q=*abc*,*.txt next*", "https://x/?q=abc,*.txt next*\n"},
-        {"https://x*y*/?q=*.txt next", "https://xy/?q=*.txt next\n"},
-        {"https://x/?q=*abc*&z=**_b** next", "https://x/?q=abc&z=_b next\n"},
-        {"https://x/?q=*abc*&z=**_b_** next", "https://x/?q=abc&z=b next\n"}
+        {"https://x.com/?key=1&filter=*[0]* next", "https://x.com/?key=1&filter=*[0]* next\n"},
+        {"https://x/?q=*abc*&z=_def*.txt next", "https://x/?q=*abc*&z=_def*.txt next\n"},
+        {"https://x*y*_1 end", "https://x*y*_1 end\n"},
+        {"https://x/?q=*abc*&z=*_*.txt next", "https://x/?q=*abc*&z=*_*.txt next\n"},
+        {"https://x/?q=*abc*,*.txt next*", "https://x/?q=*abc*,*.txt next*\n"},
+        {"https://x*y*/?q=*.txt next", "https://x*y*/?q=*.txt next\n"},
+        {"https://x/?q=*abc*&z=**_b** next", "https://x/?q=*abc*&z=**_b** next\n"},
+        {"https://x/?q=*abc*&z=**_b_** next", "https://x/?q=*abc*&z=**_b_** next\n"}
     };
     static const char *const blocks[] = {"# Title\n", "> Quote\n", "- item\n", "```text\ncode\n```\n"};
     mdf_options opts;
@@ -2709,19 +2676,19 @@ static int test_url_transitions(void)
         }
     }
 
-    /* A style within the URL must leave the following block's decisions
+    /* Literal markers within the URL must leave the following block's decisions
      * identical to the equivalent plain URL. */
     opts.margin_right = 0;
     for (i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++) {
         char plain[80];
         char styled[80];
 
-        sprintf(plain, "https://x/abc\n%s", blocks[i]);
+        sprintf(plain, "https://x/a*b*c\n%s", blocks[i]);
         sprintf(styled, "https://x/a*b*c\n%s", blocks[i]);
         fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, plain, strlen(plain), &whole) == MDF_OK, plain);
         fails += expect(incremental_capture(&opts, styled, 1, &split) == MDF_OK, styled);
         if (i == 0) {
-            static const char *const writes[] = {"https://x/abc", "\n", "#", " ", "Title", "\n"};
+            static const char *const writes[] = {"https://x/a*b*c", "\n", "#", " ", "Title", "\n"};
             fails += expect_write_sequence(&split, writes, 6, "finish URL before heading");
         }
         fails += expect_capture_writes_equal(&split, &whole, styled);
@@ -2739,7 +2706,15 @@ static int test_url_markers(void)
         const char *input;
         const char *url;
     } cases[] = {
-        {"https://example.com/?q=*foo*&a[]=1", "https://example.com/?q=foo&a[]=1"},
+        {"*https://x/*.txt*", "https://x/*.txt"},
+        {"**https://x/**.txt**", "https://x/**.txt"},
+        {"*https://x/*?foo=1*", "https://x/*?foo=1"},
+        {"*https://example.com*.", "https://example.com."},
+        {"https://example.com/a*b*c", "https://example.com/a*b*c"},
+        {"https://example.com/_foo_", "https://example.com/_foo_"},
+        {"https://x*y*/z(*abc*)/xyz", "https://x*y*/z(*abc*)/xyz"},
+        {"https://x*y*/z**a**/b", "https://x*y*/z**a**/b"},
+        {"https://example.com/?q=*foo*&a[]=1", "https://example.com/?q=*foo*&a[]=1"},
         {"https://x.co/?q=[\\&lt;]", "https://x.co/?q=[&lt;]"},
         {"https://x.co/?q=[\\[text\\]]", "https://x.co/?q=[[text]]"},
         {"https://x.co/?q=[foo[bar]]", "https://x.co/?q=[foo[bar]]"},
@@ -2747,92 +2722,81 @@ static int test_url_markers(void)
         {"https://x.co/?q=[a\\[b]]", "https://x.co/?q=[a[b]]"},
         {"https://x.co/?q=[a&[b]]", "https://x.co/?q=[a&[b]]"},
         {"https://x.co/?q=[a&am[b]]", "https://x.co/?q=[a&am[b]]"},
-        {"https://x.co/?q=*abc*&b[a([c]]=1", "https://x.co/?q=abc&b[a([c]]=1"},
-        {"https://x.co/?q=*abc*&b[a&[c]]=1", "https://x.co/?q=abc&b[a&[c]]=1"},
-        {"*_*_example.com/_foo", "_example.com/foo"},
-        {"*_*_example.com/_foo/abc", "_example.com/foo/abc"},
-        {"*_*_example.com/_&amp;foo", "_example.com/&foo"},
-        {"https://*a*.com/foo[12345]abc", "https://a.com/foo[12345]abc"},
-        {"https://*a*.com/foo[12345]abc[0]", "https://a.com/foo[12345]abc[0]"},
-        {"https://x.co/a*[0]*", "https://x.co/a[0]"},
+        {"https://x.co/?q=*abc*&b[a([c]]=1", "https://x.co/?q=*abc*&b[a([c]]=1"},
+        {"https://x.co/?q=*abc*&b[a&[c]]=1", "https://x.co/?q=*abc*&b[a&[c]]=1"},
+        {"https://*a*.com/foo[12345]abc", "https://*a*.com/foo[12345]abc"},
+        {"https://*a*.com/foo[12345]abc[0]", "https://*a*.com/foo[12345]abc[0]"},
+        {"https://x.co/a*[0]*", "https://x.co/a*[0]*"},
         {"https://x.co/?q=[&lt;]", "https://x.co/?q=[<]"},
         {"https://x.co/?q=[\\\\]", "https://x.co/?q=[\\]"},
         {"https://x.co/?q=[\\*text\\*]", "https://x.co/?q=[*text*]"},
         {"https://x.co/?q=[a\\]b]", "https://x.co/?q=[a]b]"},
-        {"https://x.co/?q=*abc*&b[\\&amp;]=1", "https://x.co/?q=abc&b[&amp;]=1"},
+        {"https://x.co/?q=*abc*&b[\\&amp;]=1", "https://x.co/?q=*abc*&b[&amp;]=1"},
         {"**https://x.co/?q=[\\\\]**", "https://x.co/?q=[\\]"},
-        {"**https://example.com/?q=_docs_**", "https://example.com/?q=docs"},
-        {"**https://example.com/?q=*docs*&x=1**", "https://example.com/?q=docs&x=1"},
-        {"**https://x/?q=*docs***", "https://x/?q=docs"},
-        {"**https://x/_private?q=*docs***", "https://x/_private?q=docs"},
-        {"**https://x/*.txt?q=_docs_**", "https://x/*.txt?q=docs"},
+        {"**https://example.com/?q=_docs_**", "https://example.com/?q=_docs_"},
+        {"**https://example.com/?q=*docs*&x=1**", "https://example.com/?q=*docs*&x=1"},
+        {"**https://x/?q=*docs***", "https://x/?q=*docs*"},
+        {"**https://x/_private?q=*docs***", "https://x/_private?q=*docs*"},
+        {"**https://x/*.txt?q=_docs_**", "https://x/*.txt?q=_docs_"},
         {"**https://x/*.txt?q=_private**", "https://x/*.txt?q=_private"},
         {"**https://x/_private?q=*.txt**", "https://x/_private?q=*.txt"},
         {"**https://x/*_private**", "https://x/*_private"},
         {"**https://x/_*.txt**", "https://x/_*.txt"},
         {"**https://x/?q=*docs**", "https://x/?q=*docs"},
-        {"**https://x/?q=*a*&x=*b***", "https://x/?q=a&x=b"},
-        {"***https://x/?q=**docs**&x=1***", "https://x/?q=docs&x=1"},
-        {"__https://x/?q=_docs_&x=1__", "https://x/?q=docs&x=1"},
+        {"**https://x/?q=*a*&x=*b***", "https://x/?q=*a*&x=*b*"},
+        {"__https://x/?q=_docs_&x=1__", "https://x/?q=_docs_&x=1"},
         {"__https://x/a_file_name__", "https://x/a_file_name"},
         {"**https://x/?q=\\*docs\\***", "https://x/?q=*docs*"},
         {"**https://x/?q=_docs**", "https://x/?q=_docs"},
-        {"**https://x/?q=_doc*.txt_**", "https://x/?q=doc*.txt"},
+        {"**https://x/?q=_doc*.txt_**", "https://x/?q=_doc*.txt_"},
         {"**https://x/?q=_doc*.txt**", "https://x/?q=_doc*.txt"},
         {"**https://x/?q=\\_docs\\_**", "https://x/?q=_docs_"},
-        {"**https://x/?q=__docs__&p=_more_**", "https://x/?q=docs&p=more"},
+        {"**https://x/?q=__docs__&p=_more_**", "https://x/?q=__docs__&p=_more_"},
         {"**https://x/a_file_name**", "https://x/a_file_name"},
-        {"__https://x/?q=*docs*__", "https://x/?q=docs"},
+        {"__https://x/?q=*docs*__", "https://x/?q=*docs*"},
         {"__https://x/?file=*.txt__", "https://x/?file=*.txt"},
-        {"**example.org/_docs_**", "example.org/docs"},
-        {"__example.org/*.txt__", "example.org/*.txt"},
-        {"https://example.com/?q=*foo*&a[key][0]=1", "https://example.com/?q=foo&a[key][0]=1"},
-        {"https://example.com/?q=*foo*&a[key]", "https://example.com/?q=foo&a[key]"},
-        {"https://example.com/?q=*foo*&a[key]=1", "https://example.com/?q=foo&a[key]=1"},
+        {"https://example.com/?q=*foo*&a[key][0]=1", "https://example.com/?q=*foo*&a[key][0]=1"},
+        {"https://example.com/?q=*foo*&a[key]", "https://example.com/?q=*foo*&a[key]"},
+        {"https://example.com/?q=*foo*&a[key]=1", "https://example.com/?q=*foo*&a[key]=1"},
         {"https://x.com/?x=1&q=__file_name", "https://x.com/?x=1&q=__file_name"},
-        {"https://x.com/?x=1&q=__file_name__", "https://x.com/?x=1&q=file_name"},
+        {"https://x.com/?x=1&q=__file_name__", "https://x.com/?x=1&q=__file_name__"},
         {"https://x.com/**file*name", "https://x.com/**file*name"},
         {"https://x.com/**file*_name", "https://x.com/**file*_name"},
-        {"https://x.com/___file__name___", "https://x.com/file__name"},
+        {"https://x.com/___file__name___", "https://x.com/___file__name___"},
         {"https://x.com/?key=1&q=(wow!)/more", "https://x.com/?key=1&q=(wow!)/more"},
         {"https://x.com/?q={wow?}/more", "https://x.com/?q={wow?}/more"},
         {"https://x.com/?q=wow!]/more", "https://x.com/?q=wow!]/more"},
-        {"example.org/_private", "example.org/_private"},
-        {"example.org/*[0]", "example.org/*[0]"},
         {"//localhost/_private", "//localhost/_private"},
         {"www.example.org/_private", "www.example.org/_private"},
         {"https://example.org/R&D/_private", "https://example.org/R&D/_private"},
         {"https://example.org/_private", "https://example.org/_private"},
-        {"https://example.org/_private_", "https://example.org/private"},
+        {"https://example.org/_private_", "https://example.org/_private_"},
         {"https://example.org/_a*.txt", "https://example.org/_a*.txt"},
         {"https://example.org/*[0]", "https://example.org/*[0]"},
         {"https://example.org/*docs", "https://example.org/*docs"},
         {"https://x.com/?filter=*a[0]", "https://x.com/?filter=*a[0]"},
         {"https://x.com/?key=1&filter=*[0]", "https://x.com/?key=1&filter=*[0]"},
-        {"https://x.com/?filter=_[0]_", "https://x.com/?filter=[0]"},
+        {"https://x.com/?filter=_[0]_", "https://x.com/?filter=_[0]_"},
         {"https://example.com/?x=1&_page=2", "https://example.com/?x=1&_page=2"},
-        {"https://x*y*/?x=1&__page=2", "https://xy/?x=1&__page=2"},
+        {"https://x*y*/?x=1&__page=2", "https://x*y*/?x=1&__page=2"},
         {"https://x/?_page=2", "https://x/?_page=2"},
-        {"R&D*", "R&D*"},
-        {"R&D\\*", "R&D*"},
-        {"R&D*lab*", "R&D*lab*"},
-        {"https://example.com/a**_b**", "https://example.com/a_b"},
-        {"https://example.com/a**_b_c**", "https://example.com/a_b_c"},
-        {"https://example.com/a**_b_c_**", "https://example.com/ab_c"},
-        {"https://example.com/a**__b__**", "https://example.com/ab"},
-        {"https://example.com/a**__b**/c", "https://example.com/a__b/c"},
-        {"https://example.com/a**_b_**/c", "https://example.com/ab/c"},
-        {"https://x/_private?q=*docs*", "https://x/_private?q=docs"},
-        {"https://x/_private?q=**docs**", "https://x/_private?q=docs"},
-        {"https://x/_private?q=***docs***", "https://x/_private?q=docs"},
-        {"https://x/_private?q=**a*\\!b**", "https://x/_private?q=a*!b"},
+        {"https://example.com/a**_b**", "https://example.com/a**_b**"},
+        {"https://example.com/a**_b_c**", "https://example.com/a**_b_c**"},
+        {"https://example.com/a**_b_c_**", "https://example.com/a**_b_c_**"},
+        {"https://example.com/a**__b__**", "https://example.com/a**__b__**"},
+        {"https://example.com/a**__b**/c", "https://example.com/a**__b**/c"},
+        {"https://example.com/a**_b_**/c", "https://example.com/a**_b_**/c"},
+        {"https://x/_private?q=*docs*", "https://x/_private?q=*docs*"},
+        {"https://x/_private?q=**docs**", "https://x/_private?q=**docs**"},
+        {"https://x/_private?q=***docs***", "https://x/_private?q=***docs***"},
+        {"https://x/_private?q=**a*\\!b**", "https://x/_private?q=**a*!b**"},
         {"https://x/*name_one_two", "https://x/*name_one_two"},
-        {"https://x/_private?q=*docs*&p=*more*", "https://x/_private?q=docs&p=more"},
-        {"https://x/*.txt?q=_docs_", "https://x/*.txt?q=docs"},
+        {"https://x/_private?q=*docs*&p=*more*", "https://x/_private?q=*docs*&p=*more*"},
+        {"https://x/*.txt?q=_docs_", "https://x/*.txt?q=_docs_"},
         {"https://x/_private?q=\\*docs\\*", "https://x/_private?q=*docs*"},
         {"https://x/_private?q=**docs*", "https://x/_private?q=**docs*"},
-        {"https://x/_private?q=_docs_", "https://x/private?q=docs_"},
-        {"https://x/_foo*bar_", "https://x/foo*bar"},
+        {"https://x/_private?q=_docs_", "https://x/_private?q=_docs_"},
+        {"https://x/_foo*bar_", "https://x/_foo*bar_"},
         {"https://x.co/?q=_abc*.txt", "https://x.co/?q=_abc*.txt"},
         {"https://x.co/?q=_abc**.txt", "https://x.co/?q=_abc**.txt"},
         {"https://x.co/?q=**abc*_.txt", "https://x.co/?q=**abc*_.txt"},
@@ -2850,11 +2814,10 @@ static int test_url_markers(void)
         {"https://example.com/a?foo=1&x=*_*.txt", "https://example.com/a?foo=1&x=*_*.txt"},
         {"https://x.com/?foo=_*_.txt", "https://x.com/?foo=_*_.txt"},
         {"https://x.com/?foo=*__*.txt", "https://x.com/?foo=*__*.txt"},
-        {"https://x.com/?foo=*__bar__*.txt", "https://x.com/?foo=bar.txt"},
-        {"https://x.com/?foo=*_bar_*.txt", "https://x.com/?foo=bar.txt"},
-        {"https://x.com/?foo=**_bar_**.txt", "https://x.com/?foo=bar.txt"},
-        {"**https**://example.org", "https://example.org"},
-        {"https://x.com/?key=1&foo=*bar*", "https://x.com/?key=1&foo=bar"}
+        {"https://x.com/?foo=*__bar__*.txt", "https://x.com/?foo=*__bar__*.txt"},
+        {"https://x.com/?foo=*_bar_*.txt", "https://x.com/?foo=*_bar_*.txt"},
+        {"https://x.com/?foo=**_bar_**.txt", "https://x.com/?foo=**_bar_**.txt"},
+        {"https://x.com/?key=1&foo=*bar*", "https://x.com/?key=1&foo=*bar*"}
     };
     mdf_options opts;
     mdf_sink sink;
@@ -3002,11 +2965,11 @@ static int test_discarded_url_span(mdf_options opts)
     sink.userdata = &cap;
     sink.write = capture_write;
     if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
-    fails += expect(mdf_set_word_buffer(inst, 4, 1) == MDF_OK, "cut before second styled URL span");
-    fails += feed_bytewise(inst, &sink, &cap, "h*t*tps:/*");
+    fails += expect(mdf_set_word_buffer(inst, 4, 1) == MDF_OK, "cut before URL prefix completes");
+    fails += feed_bytewise(inst, &sink, &cap, "https:/");
     fails += expect(!cap.write_count && !cap.trace_count, "first slash leaves the scheme undecided");
     fails += feed_checked_byte(inst, &sink, &cap, "/");
-    fails += expect_write_sequence(&cap, writes, 1, "second slash decides retained URL prefix");
+    fails += expect(!cap.write_count && !cap.trace_count, "second slash confirms the URL, not its boundary");
     fails += feed_bytewise(inst, &sink, &cap, "*foo.org/abc ");
     fails += expect_write_sequence(&cap, writes, 1, "discarded span cannot restart the URL budget");
     fails += expect_trace_matches_writes(&cap, "only the retained prefix has a trace");
@@ -3020,7 +2983,7 @@ static int test_discarded_url_span(mdf_options opts)
     return fails;
 }
 
-/* Move the style boundary across each part of the scheme, host and path.
+/* Move literal markers across the host, path and query after a recognized prefix.
  * The visible URL and the actual writes must survive input fragmentation. */
 static int test_url_span_placements(void)
 {
@@ -3028,10 +2991,10 @@ static int test_url_span_placements(void)
         "https://x/?q=foo&a[]=1", "https://x/?a[key]=1",
         "https://x/?foo=1&_page=2", "https://xy/?_page=2",
         "https://[2001:db8::1]/path", "//[::1]:8000/path", "https://xy/a?foo=1&foo_bar=abc",
-        "https://localhost/path", "https://x/z(abc)/xyz", "example.com/abc/xyz",
+        "https://localhost/path", "https://x/z(abc)/xyz", "http://example.com/abc/xyz",
         "www.example.com", "//localhost", "//localhost/path?file=test.txt", "//localhost/path!file=test.txt",
         "//localhost/a?b&c=d.xyz", "https://localhost?foo", "www.example.com?foo",
-        "//test?foo", "example.com/path?foo", "https://example.com?foo"
+        "//test?foo", "www.example.com/path?foo", "https://example.com?foo"
     };
     mdf_options opts;
     capture whole;
@@ -3049,26 +3012,13 @@ static int test_url_span_placements(void)
     opts.osc8 = 0;
     opts.width = 6;
     fails += test_discarded_url_span(opts);
-    fails += test_url_span_limits(opts, "h*t*tps:/*/*foo.org/abc", "https://foo.org/abc");
-    fails += test_url_span_limits(opts, "h*t*tps:/*/*x/a?*b*=1", "https://x/a?b=1");
-    fails += test_url_span_limits(opts, "*https:*/*/*x/ab?c=d", "https://x/ab?c=d");
-    fails += test_url_span_limits(opts, "*https:*//*x*/ab?c=d", "https://x/ab?c=d");
-    fails += test_url_span_limits(opts, "h*t*tps:/**/foo**.org/abc", "https://foo.org/abc");
-    fails += test_url_span_limits(opts, "h*t*tps:/*/**foo*/abc", "https://foo/abc");
-    fails += test_url_span_limits(opts, "a*b*c.**def/ghi**/jkl", "abc.def/ghi/jkl");
-    fails += test_url_span_limits(opts, "w*w**w.*example.org", "www.example.org");
-    fails += test_url_span_limits(opts, "https://*a*.com/foo[12345]abc", "https://a.com/foo[12345]abc");
-    fails += test_url_span_limits(opts, "*_*_example.com/_foo", "_example.com/foo");
-    fails += test_url_span_limits(opts, "**https**:/*/*[::1]/docs", "https://[::1]/docs");
-    fails += test_url_span_limits(opts, "https://x?q=*foo*&a[key][0]=1", "https://x?q=foo&a[key][0]=1");
-    fails += test_url_span_limits(opts, "**example**.**com**/path", "example.com/path");
-    fails += test_url_span_limits(opts, "**w**w**w**.example.com", "www.example.com");
-    fails += test_url_span_limits(opts, "www.a**_b**/c", "www.a_b/c");
-    fails += test_url_span_limits(opts, "www.a**_b_**/c", "www.ab/c");
+    fails += test_url_span_limits(opts, "**https://example.com/a*b*c**", "https://example.com/a*b*c");
+    fails += test_url_span_limits(opts, "*http://example.com/_foo_*", "http://example.com/_foo_");
     for (i = 0; i < sizeof(urls) / sizeof(urls[0]); i++) {
         len = strlen(urls[i]);
         if (len + 4 > sizeof(markdown)) return 1;
-        for (start = 0; start < len; start++) {
+        start = !strncmp(urls[i], "www.", 4) ? 4 : (size_t)(strstr(urls[i], "//") - urls[i]) + 2;
+        for (; start < len; start++) {
             for (end = start + 1; end <= len; end++) {
                 memcpy(markdown, urls[i], start);
                 markdown[start] = '*';
@@ -3078,8 +3028,8 @@ static int test_url_span_placements(void)
                 markdown[len + 2] = '\n';
                 markdown[len + 3] = '\0';
                 fails += expect(incremental_capture(&opts, markdown, len + 3, &whole) == MDF_OK &&
-                                !whole.failed && whole.out_len == len + 1 &&
-                                memcmp(whole.out, urls[i], len) == 0 && whole.out[len] == '\n', markdown);
+                                !whole.failed && whole.out_len == len + 3 &&
+                                memcmp(whole.out, markdown, len + 3) == 0, markdown);
                 fails += expect(incremental_capture(&opts, markdown, 1, &split) == MDF_OK &&
                                 !split.failed, markdown);
                 fails += expect_trace_matches_writes(&whole, markdown);
@@ -3089,13 +3039,14 @@ static int test_url_span_placements(void)
                 capture_free(&split);
                 opts.ansi_mode = MDF_ANSI_ON;
                 fails += expect(incremental_capture(&opts, markdown, 1, &split) == MDF_OK &&
-                                !split.failed && split.out && strstr(split.out, urls[i]), markdown);
+                                !split.failed && split.out_len == len + 3 &&
+                                memcmp(split.out, markdown, len + 3) == 0, markdown);
                 fails += expect_trace_matches_writes(&split, markdown);
                 capture_free(&split);
                 opts.ansi_mode = MDF_ANSI_OFF;
                 if (strstr(urls[i], "?foo") || strchr(urls[i], '[')) {
                     markdown[len + 2] = '\0';
-                    fails += test_url_span_limits(opts, markdown, urls[i]);
+                    fails += test_url_span_limits(opts, markdown, markdown);
                 }
             }
         }
@@ -3103,10 +3054,46 @@ static int test_url_span_placements(void)
     return fails;
 }
 
+static int test_bare_and_explicit_addresses(void)
+{
+    static const char *const inputs[] = {
+        "https://x/a*b*c", "<https://x/a*b*c>", "[This **is** a link](https://x/a*b*c)",
+        "https://x/a*b*c?"
+    };
+    mdf_options opts;
+    capture whole;
+    capture split;
+    size_t i;
+    int osc8;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 80;
+    opts.ansi_mode = MDF_ANSI_ON;
+    for (osc8 = 0; osc8 <= 1; osc8++) {
+        opts.osc8 = osc8;
+        for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+            fails += expect(incremental_capture(&opts, inputs[i], strlen(inputs[i]), &whole) == MDF_OK, inputs[i]);
+            fails += expect(incremental_capture(&opts, inputs[i], 1, &split) == MDF_OK, inputs[i]);
+            fails += expect_capture_writes_equal(&split, &whole, inputs[i]);
+            fails += expect_trace_matches_writes(&whole, inputs[i]);
+            fails += expect_trace_matches_writes(&split, inputs[i]);
+            fails += expect_contains(split.out, "https://x/a*b*c", "address bytes survive inline styling");
+            if (i == 0) fails += expect_output_equals(&split, "https://x/a*b*c\n", "a bare address stays plain");
+            else if (i == 3) fails += expect_output_equals(&split, "https://x/a*b*c?\n", "preserve an empty query");
+            else if (osc8) fails += expect_contains(split.out, "\033]8;;https://x/a*b*c\033\\", "explicit OSC8 target");
+            if (i == 2) fails += expect_contains(split.out, "\033[1m\033[1;37mis", "the label retains bold emphasis");
+            capture_free(&split);
+            capture_free(&whole);
+        }
+    }
+    return fails;
+}
+
 static int test_attached_url_decisions(int styled)
 {
-    static const char *const writes[] = {"https://xy/z", "a/b", " ", "next", "\n"};
-    static const char *const bare[] = {" ", "abcdefghi", "jkl.com/path", "\n"};
+    static const char *const writes[] = {"https://x*y*/z**a**/b", " ", "next", "\n"};
     mdf_options opts;
     mdf_sink sink;
     mdf *inst;
@@ -3125,35 +3112,18 @@ static int test_attached_url_decisions(int styled)
     if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK)
         return expect(0, "attached URL renderer creates");
     fails = feed_bytewise(inst, &sink, &cap, "https://x*y*/z*");
-    fails += expect_write_sequence(&cap, writes, 1, "next opener commits the completed URL span");
+    fails += expect(!cap.write_count && !cap.trace_count, "literal markers do not split the URL");
     fails += expect_trace_matches_writes(&cap, "first URL span trace matches the sink");
     fails += feed_bytewise(inst, &sink, &cap, "*a**/b ");
-    fails += expect_write_sequence(&cap, writes, 2, "space commits the URL tail without a hard wrap");
+    fails += expect_write_sequence(&cap, writes, 1, "space commits the URL without a hard wrap");
     fails += expect_trace_matches_writes(&cap, "completed URL traces match the sink");
     fails += feed_bytewise(inst, &sink, &cap, "next\n");
     fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "attached URL stream finishes");
-    fails += expect_write_sequence(&cap, writes, 5, "ordinary text resumes after terminal autowrap");
+    fails += expect_write_sequence(&cap, writes, 4, "ordinary text resumes after terminal autowrap");
     fails += expect_trace_matches_writes(&cap, "finished URL traces match the sink");
     inst->destroy(inst);
     capture_free(&cap);
 
-    memset(&cap, 0, sizeof(cap));
-    opts.width = 6;
-    opts.margin_left = 1;
-    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK)
-        return fails + expect(0, "bare URL renderer creates");
-    fails += feed_bytewise(inst, &sink, &cap, "abc*def*ghi*jkl*.com");
-    fails += expect(cap.write_count == 0 && cap.trace_count == 0,
-                    "the unresolved host waits across both emphasis spans");
-    fails += feed_bytewise(inst, &sink, &cap, "/");
-    fails += expect_write_sequence(&cap, bare, 2, "path separator commits the first styled URL span");
-    fails += expect_trace_matches_writes(&cap, "bare URL decision matches the sink");
-    fails += feed_bytewise(inst, &sink, &cap, "path\n");
-    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "bare URL stream finishes");
-    fails += expect_write_sequence(&cap, bare, 4, "margin and styles preserve the complete bare URL");
-    fails += expect_trace_matches_writes(&cap, "finished bare URL traces match the sink");
-    inst->destroy(inst);
-    capture_free(&cap);
     return fails;
 }
 
@@ -3172,46 +3142,39 @@ static int test_attached_emphasis_left_margin(void)
         {"ax*text next*\n", 8, 8, {"  ", "ax\033[3m\033[34mtext", "\033[0m", "\n",
                                    "  ", "\033[3m\033[34mnext", "\033[0m", "\n"}},
         {"https://example.com/*docs* next\n", 11, 5,
-         {"  ", "https://example.com/docs", " ", "next", "\n"}},
+         {"  ", "https://example.com/*docs*", " ", "next", "\n"}},
         {"https://example.com/*docs more* next\n", 11, 8,
          {"  ", "https://example.com/*docs", " ", "more*", "\n", "  ", "next", "\n"}},
-        {"example.com*/docs* next\n", 11, 6,
-         {"  ", "example.com/docs", "\n", "  ", "next", "\n"}},
-        {"**https**://example.org ok\n", 14, 5,
-         {"  ", "https://example.org", " ", "ok", "\n"}},
-        {"*/*/localhost ok\n", 10, 5,
-         {"  ", "//localhost", " ", "ok", "\n"}},
         {"https://x*y*/z ok\n", 13, 5,
-         {"  ", "https://xy/z", " ", "ok", "\n"}},
-        {"https://x*y*/z**a**/b*c*/d ok\n", 14, 7,
-         {"  ", "https://xy/z", "a/b",
-          "c/d", " ", "ok", "\n"}},
+         {"  ", "https://x*y*/z", " ", "ok", "\n"}},
+        {"https://x*y*/z**a**/b*c*/d ok\n", 14, 6,
+         {"  ", "https://x*y*/z**a**/b*c*/d", "\n", "  ", "ok", "\n"}},
         {"https://x*y*/z_1?a&amp;b ok\n", 13, 5,
-         {"  ", "https://xy/z_1?a&b", " ", "ok", "\n"}},
+         {"  ", "https://x*y*/z_1?a&b", " ", "ok", "\n"}},
         {"https://x/?q=*docs more* next\n", 80, 7,
          {"  ", "https://x/?q=*docs", " ", "more*", " ", "next", "\n"}},
         {"https://x/?q=**docs more** next\n", 80, 7,
          {"  ", "https://x/?q=**docs", " ", "more**", " ", "next", "\n"}},
         {"https://x/?q=*docs next\n", 80, 5,
          {"  ", "https://x/?q=*docs", " ", "next", "\n"}},
-        {"https://x*y*/?q=*.txt", 10, 4,
-         {"  ", "https://xy/?q=", "*.txt", "\n"}},
-        {"https://x/?q=*y*&k=*.txt", 10, 4,
-         {"  ", "https://x/?q=y&k=", "*.txt", "\n"}},
+        {"https://x*y*/?q=*.txt", 10, 3,
+         {"  ", "https://x*y*/?q=*.txt", "\n"}},
+        {"https://x/?q=*y*&k=*.txt", 10, 3,
+         {"  ", "https://x/?q=*y*&k=*.txt", "\n"}},
         {"https://x*y*/z?e=1&x", 13, 3,
-         {"  ", "https://xy/z?e=1&x", "\n"}},
+         {"  ", "https://x*y*/z?e=1&x", "\n"}},
         {"https://x**_y**/z\n", 13, 3,
-         {"  ", "https://x_y/z", "\n"}},
+         {"  ", "https://x**_y**/z", "\n"}},
         {"https://x**_y_**/z\n", 13, 3,
-         {"  ", "https://xy/z", "\n"}},
+         {"  ", "https://x**_y_**/z", "\n"}},
         {"https://x*y*//example.com/(界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界) ok\n", 59, 5,
-         {"  ", "https://xy//example.com/(界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界)",
+         {"  ", "https://x*y*//example.com/(界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界)",
           " ", "ok", "\n"}},
         {"https://x*y*/z(`code`) tail\n", 80, 7,
-         {"  ", "https://xy/z", "(\033[35mcode",
+         {"  ", "https://x*y*/z", "(\033[35mcode",
           "\033[0m)", " ", "tail", "\n"}},
         {"https://x*y*/z(", 80, 3,
-         {"  ", "https://xy/z(", "\n"}},
+         {"  ", "https://x*y*/z(", "\n"}},
     };
     static const size_t fragments[] = {1, 7, 4096};
     size_t i;
@@ -3232,7 +3195,7 @@ static int test_attached_emphasis_left_margin(void)
             fails += expect(incremental_capture(&opts, cases[i].markdown, fragments[j], &cap) == MDF_OK &&
                             !cap.failed, "attached emphasis renders with a left margin");
             fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count,
-                                            "margin wrapping preserves the plain prefix and exact writes");
+                                            cases[i].markdown);
             fails += expect_trace_matches_writes(&cap, "attached emphasis margin traces match sink writes");
             capture_free(&cap);
         }
@@ -3250,31 +3213,23 @@ static int test_attached_urls_in_quotes(void)
         size_t count;
         const char *writes[11];
     } cases[] = {
-        {"# see \"**https://example.com**\" next", "", 80, 0, 10,
+        {"# see \"**https://example.com**\" next", "", 80, 0, 11,
          {"\033[1;32m#", " ", "\033[0m", "\033[1;32msee", " ",
-          "\"\033[1;32m\033[1m\033[1;37mhttps://example.com\033[0m\033[1;32m\"", " ", "next", "\033[0m", "\n"}},
+          "\"\033[1;32m\033[1m\033[1;37mhttps://example.com", "\033[0m\033[1;32m\"", " ", "next", "\033[0m", "\n"}},
         {"See https://example.com now", NULL, 11, 2, 9,
          {"  ", "See", "\n", "  ", "https://example.com", "\n", "  ", "now", "\n"}},
-        {"See **ht**t*ps*://example.com now", NULL, 11, 2, 10,
-         {"  ", "See", "\n", "  ", "htt", "ps://example.com", "\n", "  ", "now", "\n"}},
-        {"See ht*t*p**s**://example.com now", "monokai-vibrant", 11, 2, 10,
-         {"  ", "See", "\n", "  ", "http", "s://example.com", "\n", "  ", "now", "\n"}},
         {"abc https://a next word", NULL, 12, 2, 10,
          {"  ", "abc", " ", "https://a", " ", "next", "\n", "  ", "word", "\n"}},
-        {"abc https:*/*_/a_ next word", NULL, 12, 2, 11,
-         {"  ", "abc", " ", "https:/", "/a", " ", "next", "\n", "  ", "word", "\n"}},
-        {"abc https:*/*_/a_ next word", "monokai-vibrant", 12, 2, 11,
-         {"  ", "abc", " ", "https:/", "/a", " ", "next", "\n", "  ", "word", "\n"}},
         {"> https://x*y*/z next\n", NULL, 13, 1, 7,
-         {" ", ">", " ", "https://xy/z", " ", "next", "\n"}},
+         {" ", ">", " ", "https://x*y*/z", " ", "next", "\n"}},
         {"> https://long*y more* next\n", NULL, 13, 1, 11,
          {" ", ">", " ", "https://long*y", " ", "more*", "\n", " ", "> ", "next", "\n"}},
-        {"> see \"**https://example.com**\" next", "monokai-vibrant", 80, 0, 10,
+        {"> see \"**https://example.com**\" next", "monokai-vibrant", 80, 0, 11,
          {"\033[38;5;240m>", "\033[0m", " ", "\033[38;5;186msee", " ",
-          "\"\033[1m\033[1;38;5;229mhttps://example.com\033[0m\033[38;5;186m\"", " ", "next", "\033[0m", "\n"}},
+          "\"\033[1m\033[1;38;5;229mhttps://example.com", "\033[0m\033[38;5;186m\"", " ", "next", "\033[0m", "\n"}},
         {"> Intro https://x*y*/z next\n", "monokai-vibrant", 80, 0, 10,
          {"\033[38;5;240m>", "\033[0m", " ", "\033[38;5;186mIntro", " ",
-          "https://xy/z", " ", "next", "\033[0m", "\n"}},
+          "https://x*y*/z", " ", "next", "\033[0m", "\n"}},
     };
     static const size_t fragments[] = {1, 7, 4096};
     mdf_options opts;
@@ -3315,40 +3270,36 @@ static int test_attached_word_storage_decisions(void)
     static const char *const comparison_span[] = {"a<42>", " ", "next", "\n"};
     static const char *const less_link[] = {"x", "https://example.com", " ", "next", "\n"};
     static const char *const quoted_file[] = {"\"", "\033[1m\033[1;37mhttps://example.com", "\033[0m\"", "\n"};
-    static const char *const scheme_file[] = {"https", "://example.com/abc", "\n"};
     static const char *const literal_path[] = {"https://example.org/R&D/_private", " ", "next", "\n"};
     static const char *const bracket_query[] = {"https://x.com/?key=1&filter=*[0]", " ", "next", "\n"};
-    static const char *const terminal_memory[] = {"https://x.co/abc/def", "\n"};
+    static const char *const terminal_memory[] = {"https://x.co/*abc*/def", "\n"};
     static const char *const leading_domain[] = {"\033[1m\033[1;37mhttps://example.com/path\033[0m", "\n"};
-    static const char *const leading_url[] = {"https://x/z", "yabc", "\n"};
-    static const char *const leading_file[] = {"https://x", "/z", "yabc", "\n"};
-    static const char *const terminal_file[] = {"https://x.co/", "abc", "/def", "\n"};
+    static const char *const terminal_file[] = {"http", "s://", "x.co", "/*ab", "c*/d", "ef", "\n"};
     static const char heading[] = "# https://*a*/b next\n";
     static const char *const memory_writes[] = {
         "\033[1;32m#", " ", "\033[0m",
-        "\033[1;32mhttps://a/b",
+        "\033[1;32mhttps://*a*/b",
         " ", "next", "\033[0m", "\n"
     };
     static const char *const file_writes[] = {
         "\033[1;32m#", " ", "\033[0m",
-        "\033[1;32mhttps://", "a", "/b",
+        "\033[1;32mhttps:/", "/*a*/b",
         " ", "next", "\033[0m", "\n"
     };
     static const char heading_end[] = "# https://x*y* next\n";
     static const char *const heading_end_memory[] = {
         "\033[1;32m#", " ", "\033[0m",
-        "\033[1;32mhttps://xy",
+        "\033[1;32mhttps://x*y*",
         " ", "next", "\033[0m", "\n"
     };
     static const char *const heading_end_file[] = {
         "\033[1;32m#", " ", "\033[0m",
-        "\033[1;32mhttps://x", "y",
+        "\033[1;32mhttps:/", "/x*y*",
         " ", "next", "\033[0m", "\n"
     };
     static const char *const heading_adjacent[] = {
         "\033[1;32m#", " ", "\033[0m",
-        "\033[1;32mhttps://xy",
-        "z",
+        "\033[1;32mhttps://x*y***z**",
         " ", "next", "\033[0m", "\n"
     };
     static const char entities[] = "x*y*foo&nbsp;&nbsp;bar\n";
@@ -3360,10 +3311,10 @@ static int test_attached_word_storage_decisions(void)
     static const char *const punctuation_entity[] = {"xy", "\n", "foo! bar", "\n"};
     static const char adjacent[] = "https://x*y***z**/end\n";
     static const char *const adjacent_memory[] = {
-        "https://xy", "z/end", "\n"
+        "https://x*y***z**/end", "\n"
     };
     static const char *const adjacent_file[] = {
-        "https://x", "y", "z", "/end", "\n"
+        "http", "s://", "x*y*", "**z*", "*/en", "d", "\n"
     };
     static const char *const punctuation[] = {"xy", "foo!", "\n", "bar", "\n"};
     static const char *const styled_tail[] = {"x\033[3m\033[34my", "\033[0mfoo!", "\n", "bar", "\n"};
@@ -3378,14 +3329,10 @@ static int test_attached_word_storage_decisions(void)
     };
     static const char *const escaped_tail[] = {"foox", "abc\\bold", "\n"};
     static const char *const escaped_file[] = {"foox", "abc\\", "bold", "\n"};
-    static const char *const underscore[] = {"https://x/y_1", "\n"};
-    static const char *const underscore_run[] = {"https://x/y__1", "\n"};
-    static const char *const rejected_escape[] = {"foox", ":y", "*", "end", "\n"};
-    static const char *const rejected_entity[] = {"foox", ":y", "&", "end", "\n"};
-    static const char *const www_file[] = {"w", "w", "w.example.com", "\n"};
-    static const char *const www_styled[] = {"www.example.com", "\n"};
-    static const char *const late_url[] = {"abcdefghi", "jkl.com/path", "\n"};
-    static const char *const late_url_file[] = {"abc", "def", "ghi", "jkl", ".com/path", "\n"};
+    static const char *const underscore[] = {"https://x/*y*_1", "\n"};
+    static const char *const underscore_run[] = {"https://x/*y*__1", "\n"};
+    static const char *const rejected_escape[] = {"foox", ":", "y", "*end", "\n"};
+    static const char *const rejected_entity[] = {"foox", ":", "y", "&end", "\n"};
     static const char *const escaped_mark[] = {"abcdef", "\n", "ghi!jkl", "\n"};
     static const char *const escaped_mark_file[] = {"abc", "def", "\n", "ghi!", "jkl", "\n"};
     static const struct {
@@ -3398,39 +3345,31 @@ static int test_attached_word_storage_decisions(void)
     } cases[] = {
         {"here ABCD*b**yzabcdef more* end", 4096, 10, 0, adjacent_words, 10},
         {"here ABCD*b**yzabcdef more* end", 5, 10, 0, adjacent_words_file, 11},
-        {"**https://example**.com/path\n", 4096, 8, 1, leading_domain, 2},
+        {"**https://example.com/path**\n", 4096, 8, 1, leading_domain, 2},
         {"a**<https://example.com>** next", 4096, 80, 0, strong_link, 5},
         {"a*<https://example.com>*", 4096, 80, 0, linked_end, 3},
         {"a*<42>* next", 4096, 80, 0, comparison_span, 4},
         {"**x**<42 is true", 4096, 80, 0, comparison, 7},
         {"**x**<42", 4096, 80, 0, less_eof, 3},
         {"**x**<https://example.com> next", 4096, 80, 0, less_link, 5},
-        {"**https://x**/z*y*abc\n", 4096, 8, 1, leading_url, 3},
-        {"**https://x**/z*y*abc\n", 4, 8, 1, leading_file, 4},
-        {"https*://example.com/abc*\n", 4, 14, 1, scheme_file, 3},
         {"\"**https://example.com**\"\n", 4, 14, 1, quoted_file, 4},
         {"https://example.org/R&D/_private next", 4096, 80, 1, literal_path, 4},
         {"https://x.com/?key=1&filter=*[0] next", 4096, 80, 1, bracket_query, 4},
         {terminal, 4096, 8, 1, terminal_memory, 2},
-        {terminal, 4, 8, 1, terminal_file, 4},
+        {terminal, 4, 8, 1, terminal_file, 7},
         {heading, 4096, 80, 1, memory_writes, 8},
-        {"w*w*w.example.com\n", 2, 6, 0, www_file, 4},
-        {"w*w*w.example.com\n", 4096, 6, 1, www_styled, 2},
         {"foo*x*:*y*\\*end\n", 4096, 80, 0, rejected_escape, 5},
         {"foo*x*:*y*&amp;end\n", 4096, 80, 0, rejected_entity, 5},
         {"foo*x*:*y*\\*end\n", 4, 80, 0, rejected_escape, 5},
         {"foo*x*:*y*&amp;end\n", 4, 80, 0, rejected_entity, 5},
         {"https://x/*y*_1\n", 4096, 80, 0, underscore, 2},
         {"https://x/*y*__1\n", 4096, 80, 1, underscore_run, 2},
-        {"abc*def*ghi*jkl*.com/path\n", 4096, 6, 0, late_url, 3},
-        {"abc*def*ghi*jkl*.com/path\n", 4, 6, 0, late_url_file, 6},
-        {"abc*def*ghi*jkl*.com/path\n", 4096, 6, 1, late_url, 3},
         {"abc*def*ghi\\!jkl\n", 4096, 10, 0, escaped_mark, 4},
         {"abc*def*ghi\\!jkl\n", 4, 10, 0, escaped_mark_file, 6},
-        {heading, 7, 80, 1, file_writes, 10},
+        {heading, 7, 80, 1, file_writes, 9},
         {heading_end, 4096, 80, 1, heading_end_memory, 8},
         {heading_end, 7, 80, 1, heading_end_file, 9},
-        {"# https://x*y***z** next\n", 4096, 80, 1, heading_adjacent, 9},
+        {"# https://x*y***z** next\n", 4096, 80, 1, heading_adjacent, 8},
         {entities, 4096, 80, 0, wide_entities, 3},
         {entities, 4096, 8, 0, narrow_entities, 4},
         {entities, 4, 8, 0, file_entities, 5},
@@ -3438,8 +3377,8 @@ static int test_attached_word_storage_decisions(void)
         {"abc/*d*?efgh.\n", 4096, 8, 0, sentence_dot, 5},
         {"abc/*d*?efgh.x\n", 4096, 8, 0, path_dot, 5},
         {"x*y*foo!&nbsp;bar\n", 4096, 8, 0, punctuation_entity, 4},
-        {adjacent, 4096, 80, 1, adjacent_memory, 3},
-        {adjacent, 4, 80, 1, adjacent_file, 5},
+        {adjacent, 4096, 80, 1, adjacent_memory, 2},
+        {adjacent, 4, 80, 1, adjacent_file, 7},
         {"x*y*foo!bar\n", 4096, 7, 0, punctuation, 5},
         {"x*y*foo!bar\n", 4, 7, 0, punctuation, 5},
         {"x*y*foo!bar\n", 4096, 7, 1, styled_tail, 5},
@@ -5175,8 +5114,9 @@ static int test_styled_prefixed_terminal_urls_contract(void)
         {"*" STYLED_URL "* a b c d e f\n", STYLED_URL, 12,
          "  " STYLED_URL "\n  a b c d e\n  f\n"},
         {"***" STYLED_URL "***. a b c d e f\n", STYLED_URL, 12, NULL},
-        {"**https://example.com/abc**defghijklmnopqrstuvwxyz a b c d e f\n", STYLED_URL, 12, NULL},
+        {"__" STYLED_URL "__ a b c d e f\n", STYLED_URL, 12, NULL},
         {"**https://example**.com/abcdefghijklmnopqrstuvwxyz a b c d e f\n", STYLED_URL, 12, NULL},
+        {"**https://example.com/a*b*c** next\n", "https://example.com/a*b*c", 12, NULL},
         {"- **" STYLED_URL "** a b c d e f\n", STYLED_URL, 12, NULL},
         {"> **" STYLED_URL "** a b c d e f\n", STYLED_URL, 12, NULL},
         {"- //localhost/abcdefghijklmnopqrstuv a b c d e f\n", "//localhost/abcdefghijklmnopqrstuv", 20,
@@ -5922,22 +5862,23 @@ static int test_osc8_split_link_buffer_contract(void)
     return fails;
 }
 
-static int test_probe_entity_limits(void)
+static int test_attached_entity_limits(void)
 {
     static const struct {
         const char *markdown;
         const char *visible;
         size_t preceding_word;
+        size_t decided;
     } cases[] = {
-        {"a*b*c*d&amp;*foo", "abcd&amp;foo", 0},
-        {"a*b*c*&amp;*foo", "abc&amp;foo", 0},
-        {"a*b*c*d*&amp;foo", "abcd&foo", 0},
-        {"a*b*c**d&amp;**foo", "abcd&amp;foo", 0},
-        {"a*b*c*d&nbsp;*foo", "abcd&nbsp;foo", 0},
-        {"a*b*:_d&amp;_foo", "ab:d&amp;foo", 0},
-        {"a/b?c*d&amp;*foo", "a/b?cd&amp;foo", 4},
-        {"a/b?c*d&amp;*foo.io", "a/b?cd&amp;foo.io", 4},
-        {"a*b*c*d&amp;*foo&amp;bar", "abcd&amp;foo&bar", 0}
+        {"a*b*c*d&amp;*foo", "abcd&amp;foo", 0, 9},
+        {"a*b*c*&amp;*foo", "abc&amp;foo", 0, 8},
+        {"a*b*c*d*&amp;foo", "abcd&foo", 0, 4},
+        {"a*b*c**d&amp;**foo", "abcd&amp;foo", 0, 9},
+        {"a*b*c*d&nbsp;*foo", "abcd&nbsp;foo", 0, 10},
+        {"a*b*:_d&amp;_foo", "ab:d&amp;foo", 3, 3},
+        {"a/b?c*d&amp;*foo", "a/b?cd&amp;foo", 4, 11},
+        {"a/b?c*d&amp;*foo.io", "a/b?cd&amp;foo.io", 4, 11},
+        {"a*b*c*d&amp;*foo&amp;bar", "abcd&amp;foo&bar", 0, 9}
     };
     mdf_options opts;
     mdf_sink sink;
@@ -5946,6 +5887,7 @@ static int test_probe_entity_limits(void)
     size_t i;
     size_t limit;
     size_t keep;
+    size_t resolved;
     int bytewise;
     int fails;
 
@@ -5962,19 +5904,20 @@ static int test_probe_entity_limits(void)
         /* Four bytes forces file backing. Higher limits cut the word at
          * every visible byte while still allowing the next word to fit. */
         for (limit = 4; limit <= strlen(cases[i].visible); limit++) {
-            /* Rejected queries split at '?'. Confirmed URLs share one budget. */
+            /* A colon or question mark that ends a word renews its budget. */
             keep = cases[i].preceding_word + limit;
             if (limit == 4 || keep > strlen(cases[i].visible)) keep = strlen(cases[i].visible);
             for (bytewise = 0; bytewise <= 1; bytewise++) {
                 memset(&cap, 0, sizeof(cap));
                 if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
-                fails += expect(mdf_set_word_buffer(inst, limit, limit != 4) == MDF_OK, "set probe limit");
+                fails += expect(mdf_set_word_buffer(inst, limit, limit != 4) == MDF_OK, "set attached word limit");
                 if (bytewise) fails += feed_bytewise(inst, &sink, &cap, cases[i].markdown);
                 else fails += expect(mdf_feed(inst, cases[i].markdown, strlen(cases[i].markdown), &sink) == MDF_OK,
                                      cases[i].markdown);
-                fails += expect(cap.write_count == (cases[i].preceding_word ? 1u : 0u) &&
-                                cap.trace_count == cap.write_count && cap.out_len == cases[i].preceding_word,
-                                "only the resolved prefix has emitted");
+                resolved = cases[i].decided < keep ? cases[i].decided : keep;
+                fails += expect(cap.out_len == resolved && !memcmp(cap.out, cases[i].visible, resolved),
+                                cases[i].markdown);
+                fails += expect_trace_matches_writes(&cap, cases[i].markdown);
                 fails += feed_checked_byte(inst, &sink, &cap, " ");
                 fails += expect(cap.out_len == keep && memcmp(cap.out, cases[i].visible, keep) == 0,
                                 cases[i].markdown);
@@ -6105,12 +6048,12 @@ static int test_manual_inline_boundaries(int styled)
                     fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, pending[i]);
                 }
                 count = cap.write_count;
-                fails += expect((streamed ? count > 0 : count == (i < 5 ? 1u : 0u)) &&
+                fails += expect((streamed ? count > 0 : count == (i < 10 ? 1u : 0u)) &&
                                 cap.trace_count == count, pending[i]);
                 if (i < 2) fails += expect_write_sequence(&cap, query_writes[i], 1, pending[i]);
                 literal = 0;
                 if (end < implicit_end && boundaries[end] == MDF_TOKEN_NEWLINE) {
-                    literal = i < 2;
+                    literal = i < 2 || !strcmp(pending[i], "a*b*cde") || !strcmp(pending[i], "foo:/");
                     fails += expect(mdf_write_literal(inst, NULL, 0, &sink) == MDF_OK &&
                                     mdf_write_literal(inst, "!", 1, &sink) ==
                                         (literal ? MDF_OK : MDF_ERROR_INVALID) &&
@@ -6129,7 +6072,15 @@ static int test_manual_inline_boundaries(int styled)
                     }
                 }
                 fails += expect(mdf_finish(inst, &sink) == MDF_OK, "manual inline finish succeeds");
-                if (literal) fails += expect_write_sequence(&cap, literal_writes[i], 3, pending[i]);
+                if (literal && i < 2) fails += expect_write_sequence(&cap, literal_writes[i], 3, pending[i]);
+                else if (literal) {
+                    const char *writes[3];
+
+                    writes[0] = i == 5 ? (styled ? "a\033[3m\033[34mb" : "ab") : "foo:";
+                    writes[1] = i == 5 ? (styled ? "\033[0mcde!" : "cde!") : "/!";
+                    writes[2] = "\n";
+                    fails += expect_write_sequence(&cap, writes, 3, pending[i]);
+                }
                 else fails += expect_capture_writes_equal(&cap, &baseline, pending[i]);
                 count = cap.write_count;
                 fails += expect(mdf_finish(inst, &sink) == MDF_OK && cap.write_count == count,
@@ -8553,9 +8504,12 @@ static int test_attached_geometry_contract(void)
             }
             fails += feed_bytewise(base, &base_sink, &baseline, cases[i].before);
             fails += feed_bytewise(inst, &sink, &cap, cases[i].before);
-            fails += expect(!cap.write_count && !cap.trace_count, "attached word remains undecided");
+            fails += expect(cap.write_count == (cases[i].before[0] == 'a' ? 1u : 0u),
+                            "only a resolved style can emit before resize");
+            fails += expect_trace_matches_writes(&cap, cases[i].before);
             fails += expect(mdf_set_geometry(inst, cases[i].width, 0, cases[i].right) == MDF_OK &&
-                            !cap.write_count && !cap.trace_count, "geometry setter emits nothing");
+                            cap.write_count == baseline.write_count && cap.trace_count == baseline.trace_count,
+                            "geometry setter emits nothing");
             for (p = cases[i].after; *p; p++) {
                 fails += feed_checked_byte(base, &base_sink, &baseline, p);
                 fails += feed_checked_byte(inst, &sink, &cap, p);
@@ -8620,10 +8574,12 @@ static int test_truncated_emphasis_contract(void)
             fails += expect(mdf_set_word_buffer(inst, 8, 1) == MDF_OK, "bound attached word");
             for (p = cases[i].source; *p != ' '; p++) {
                 if (cases[i].resize_at && (size_t)(p - cases[i].source) == cases[i].resize_at)
-                    fails += expect(mdf_set_geometry(inst, 80, 0, 1) == MDF_OK, "resize a truncated probe");
+                    fails += expect(mdf_set_geometry(inst, 80, 0, 1) == MDF_OK, "resize a truncated word");
                 fails += feed_checked_byte(inst, &sink, &cap, p);
             }
-            fails += expect(!cap.write_count && !cap.trace_count, "truncation does not force output");
+            fails += expect(cap.write_count == (strstr(cases[i].source, "extra") ? 2u : 1u),
+                            "only the closed attached styles have emitted");
+            fails += expect_trace_matches_writes(&cap, cases[i].source);
             fails += feed_checked_byte(inst, &sink, &cap, p++);
             if (!styled) fails += expect_output_equals(&cap, "abcdefgh", cases[i].source);
             fails += expect_trace_matches_writes(&cap, cases[i].source);
@@ -10603,6 +10559,7 @@ int main(int argc, char **argv)
     fails += test_markup_after_emphasis();
     fails += test_url_markers();
     fails += test_url_transitions();
+    fails += test_bare_and_explicit_addresses();
     fails += test_url_span_placements();
     fails += test_attached_url_decisions(0) + test_attached_url_decisions(1);
     fails += test_attached_urls_in_quotes();
@@ -10648,7 +10605,7 @@ int main(int argc, char **argv)
     fails += test_osc8_link_wrapping_contract();
     fails += test_osc8_link_allocation_contract();
     fails += test_osc8_split_link_buffer_contract();
-    fails += test_probe_entity_limits();
+    fails += test_attached_entity_limits();
     fails += test_manual_inline_boundaries(0);
     fails += test_manual_inline_boundaries(1);
     fails += test_osc8_manual_finish_contract();

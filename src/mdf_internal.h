@@ -195,8 +195,6 @@ typedef struct mdf_impl {
     char ansi_prev_char;
     int ansi_punct_pending;
     int ansi_uri_scheme_pending;
-    char ansi_scheme_markup[10]; /* Triple opener, slash, closer and next opener. */
-    size_t ansi_scheme_markup_len;
     int ansi_escape_pending;
     int ansi_construct_overflow;
     int ansi_literal_underscore_run;
@@ -281,26 +279,11 @@ typedef struct mdf_impl {
     int ansi_pending_code_heading_style_suspended;
     int ansi_pending_code_heading_style_pending_prefix;
     mdf_word_storage emph_word;
-    mdf_word_storage url_probe; /* Undecided Markdown after an attached span. */
-    mdf_word_storage url_probe_tags; /* Syntax tags and runs of untagged bytes. */
     char inline_emph_delim;
     int inline_emph_count;
     int inline_emph_close_count;
+    char inline_url_punct; /* One possible sentence mark after a closing run. */
     int inline_emph_pending;
-    int url_probe_replay;
-    char url_probe_pending[6]; /* Longest supported entity, including delimiters. */
-    size_t url_probe_pending_len;
-    size_t url_probe_plain;
-    unsigned char url_probe_markers;
-    unsigned char url_probe_open;
-    unsigned char url_probe_evidence;
-    unsigned char inline_emph_url_closers; /* Inner markers waiting for the outer delimiter. */
-    unsigned char inline_emph_url_opening;
-    unsigned char inline_emph_url_short_count;
-    unsigned char inline_emph_url_short_last; /* Adjacent openers can have identical offsets. */
-    size_t inline_emph_url_short_offset; /* Shorter run of the enclosing delimiter. */
-    size_t inline_emph_url_inner_offset; /* Independent delimiter inside a pending URL span. */
-    size_t inline_emph_url_suffix_start; /* One-based offset. Zero means no pending suffix. */
     int inline_emph_after_word;
     int inline_emph_parenthesized;
     int inline_emph_streaming;

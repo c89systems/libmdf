@@ -319,7 +319,7 @@ typedef struct mdf_options {
     /** ANSI-only left margin on non-empty hard lines, including charts; terminal-wrapped URL continuation rows are unindented. Mutable through set_geometry. */
     int margin_left;
     /**
-     * ANSI-only right margin; reduces text/chart width. With zero, visible URLs
+     * ANSI-only right margin reduces text/chart width. With zero and OSC8 off, URLs
      * outside table cells remain contiguous and use terminal autowrap, even with
      * a left margin. width must match the terminal columns for subsequent text
      * layout. Positive values hard-wrap URLs. Mutable through set_geometry.
@@ -759,8 +759,10 @@ mdf_status mdf_set_width(mdf *renderer, int width);
  * the memory limit then uses an automatically deleted temporary file, capped
  * at 1048576 bytes. Excess bytes are discarded until the normal decision
  * boundary. With spooling disabled, only the memory-limit prefix is retained.
- * ANSI URL recognition never looks into the following word to decide
- * punctuation. Recognized URLs share one word limit across styles.
+ * ANSI bare addresses require a contiguous http://, https://, ftp://, git://,
+ * // or www. prefix. Stars and underscores inside the address are literal.
+ * Emphasis around the whole address is supported. A change of style does
+ * not restart the word limit or defer an already decided emission.
  * Replays use bounded reads through the normal emitter; filling storage never
  * forces a rendering decision or changes wrapping. Nested emphasis uses the
  * same per-word limits and emits decided words without retaining the span.

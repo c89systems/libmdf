@@ -40,12 +40,7 @@ static void word_note(mdf_word_storage *word, unsigned char byte, size_t offset)
         word->head_len = (unsigned char)(offset + 1);
     }
     if (byte >= 0x80) word->non_ascii = 1;
-    if (offset > 0) {
-        if (word->tail[3] == '.') word->has_dot = 1;
-        if (word->tail[3] == '/') word->has_slash = 1;
-    }
     if (offset >= 2 && word->tail[2] == ':' && word->tail[3] == '/' && byte == '/') {
-        word->has_scheme = 1;
         word->last_scheme = offset + 1;
     }
     if (byte == '<') word->has_angle = 1;
@@ -74,21 +69,10 @@ static void word_discard(mdf_word_storage *word, const char *src, size_t len)
 {
     size_t i;
 
-    if (!word->truncated) {
-        word->discarded_tail = (char)word->tail[3];
-        word->discarded_colon_slash = word->tail[2] == ':' && word->tail[3] == '/';
-        word->truncated = 1;
-    }
-    for (i = 0; i < len; i++) {
-        if (word->head_len < sizeof(word->head)) word->head[word->head_len++] = (unsigned char)src[i];
-        if (src[i] == '.') word->discarded_dot = 1;
-        if (src[i] == '/') {
-            word->discarded_slash = 1;
-            if (word->discarded_colon_slash) word->confirmed_url = 1;
-        }
-        word->discarded_colon_slash = word->discarded_tail == ':' && src[i] == '/';
-        word->discarded_tail = src[i];
-    }
+    word->truncated = 1;
+    for (i = 0; i < len && word->head_len < sizeof(word->head); i++)
+        word->head[word->head_len++] = (unsigned char)src[i];
+    if (len) word->discarded_tail = src[len - 1];
 }
 
 int mdf_word_append_after(mdf_impl *impl, mdf_word_storage *word, size_t prefix_len,
@@ -133,7 +117,7 @@ int mdf_word_append_after(mdf_impl *impl, mdf_word_storage *word, size_t prefix_
 
 int mdf_word_append(mdf_impl *impl, mdf_word_storage *word, const char *src, size_t len)
 {
-    return mdf_word_append_after(impl, word, word->url_prefix_len, src, len);
+    return mdf_word_append_after(impl, word, word->emitted, src, len);
 }
 
 const char *mdf_word_read(mdf_impl *impl, mdf_word_storage *word, size_t offset, size_t *len)
@@ -213,10 +197,7 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
     word->has_question = 0;
     word->numeric_colon = 0;
     word->non_ascii = 0;
-    word->has_scheme = 0;
     word->last_scheme = 0;
-    word->has_dot = 0;
-    word->has_slash = 0;
     word->has_angle = 0;
     offset = 0;
     while (offset < word->len) {
