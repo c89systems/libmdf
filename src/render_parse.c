@@ -4419,9 +4419,24 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
 static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, const char *buf, size_t n)
 {
     size_t i;
+    size_t batch;
     char ch;
     mdf_status st;
 
+    batch = 0;
+    if (n > 1 && mdf_renderer_is_builtin(renderer)) {
+        const mdf_impl *render;
+
+        render = (const mdf_impl *)renderer->impl;
+        if (render->format == MDF_FORMAT_ANSI) batch = n;
+        else if (!render->disable_word_spooling) {
+            /* HTML flushes plain text after each token. Keep a batch in
+             * memory and within one emission. In truncation mode retain
+             * the original token boundaries regardless of feed size. */
+            batch = render->word_memory_limit;
+            if (batch > render->emit_cap) batch = render->emit_cap;
+        }
+    }
     for (i = 0; i < n; i++) {
         ch = buf[i];
         if (tf->state != 0) {
@@ -4495,16 +4510,18 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
         st = feed_parse_bytes(ps, impl, renderer, sink, &ch, 1);
         if (st != MDF_OK) return st;
         tf->line_start = ch == '\n';
-        /* The first letter has already resolved any block prefix and space.
-         * Pass subsequent letters directly from this feed to the built-in
-         * inline renderer. Never read across a delimiter or await more input. */
-        if (i + 1 < n && table_is_ascii_letter(ch) && ps->decided &&
+        /* The first letter resolved the block prefix and space. Never
+         * await more input or batch across a delimiter. A feed boundary
+         * must not become a word truncation boundary in HTML. */
+        if (batch && i + 1 < n && table_is_ascii_letter(ch) && ps->decided &&
             ps->mode < 6 && ps->mode != 3 && !impl->in_code_block &&
-            !ps->list_task_probe && !ps->pending_task_space && mdf_renderer_is_builtin(renderer)) {
+            !ps->list_task_probe && !ps->pending_task_space) {
             size_t start;
+            size_t end;
 
             start = i + 1;
-            while (i + 1 < n && table_is_ascii_letter(buf[i + 1])) i++;
+            end = batch < n - start ? start + batch : n;
+            while (i + 1 < end && table_is_ascii_letter(buf[i + 1])) i++;
             if (i >= start) {
                 st = render_emit(renderer, sink, MDF_TOKEN_TEXT, buf + start, i - start + 1, 0);
                 if (st != MDF_OK) return st;

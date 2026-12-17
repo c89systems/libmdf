@@ -10777,6 +10777,55 @@ static int test_token_escape_finish(mdf_format format)
     return fails;
 }
 
+static int test_html_text_fragments(int truncate)
+{
+    static const char input[] = "abcdefghijk next\n";
+    static const size_t steps[] = {1, 2, 4, 7, sizeof(input) - 1};
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture current;
+    capture reference;
+    size_t i;
+    size_t off;
+    size_t n;
+    mdf_status st;
+    int fails;
+
+    fails = 0;
+    memset(&reference, 0, sizeof(reference));
+    mdf_options_init(&opts);
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    sink.userdata = &current;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        memset(&current, 0, sizeof(current));
+        inst = NULL;
+        st = mdf_create(MDF_FORMAT_HTML, &opts, &inst);
+        if (st == MDF_OK) st = mdf_set_html_title(inst, "Fragments");
+        if (st == MDF_OK) st = mdf_set_word_buffer(inst, 4, truncate);
+        for (off = 0; st == MDF_OK && off < sizeof(input) - 1; off += n) {
+            n = sizeof(input) - 1 - off;
+            if (n > steps[i]) n = steps[i];
+            st = mdf_feed(inst, input + off, n, &sink);
+        }
+        if (st == MDF_OK) st = mdf_finish_document(inst, &sink);
+        fails += expect(st == MDF_OK && !current.failed && current.out != NULL, "HTML fragmented text renders");
+        fails += expect_contains(current.out, "abcdefghijk next", "HTML preserves decided text with a small word buffer");
+        if (inst) inst->destroy(inst);
+        if (!i) reference = current;
+        else {
+            if (truncate)
+                fails += expect_capture_writes_equal(&current, &reference, "HTML truncation preserves bytewise writes");
+            fails += expect(reference.out && current.out && reference.out_len == current.out_len &&
+                            !memcmp(reference.out, current.out, current.out_len), "HTML output is independent of feed size");
+            capture_free(&current);
+        }
+    }
+    capture_free(&reference);
+    return fails;
+}
+
 static int test_spooled_literal_html_contract(void)
 {
     static const size_t limits[] = {65536, 4096, 7};
@@ -10875,6 +10924,7 @@ int main(int argc, char **argv)
         fails += test_spooled_emphasis_suffix_contract();
         fails += test_token_escape_finish(MDF_FORMAT_ANSI);
         fails += test_token_escape_finish(MDF_FORMAT_HTML);
+        fails += test_html_text_fragments(0) + test_html_text_fragments(1);
         fails += test_spooled_literal_html_contract();
         fails += test_escape_allocator_contract();
         fails += test_adaptive_table_contract();
@@ -10942,6 +10992,7 @@ int main(int argc, char **argv)
     fails += test_spooled_emphasis_suffix_contract();
     fails += test_token_escape_finish(MDF_FORMAT_ANSI);
     fails += test_token_escape_finish(MDF_FORMAT_HTML);
+    fails += test_html_text_fragments(0) + test_html_text_fragments(1);
     fails += test_spooled_literal_html_contract();
     fails += test_escape_allocator_contract();
     fails += test_unicode_width_stream_contract();
