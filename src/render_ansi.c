@@ -358,13 +358,15 @@ static int ansi_is_closing_punct_char(char c)
     return c == ')' || c == ']' || c == '}';
 }
 
-static int ansi_source_is_opening_punct_only(mdf_impl *impl, mdf_text_view text)
+static int ansi_word_is_opening_punct_only(mdf_impl *impl)
 {
+    mdf_text_view text;
     size_t i;
 
-    if (text.len == 0) {
-        return 0;
-    }
+    /* A retained "(" or "{" cannot establish a standalone opener if
+     * part of this word has already been emitted or discarded. */
+    if (impl->word.emitted || impl->word.truncated || !impl->word.len) return 0;
+    text = mdf_text_word(&impl->word);
     for (i = 0; i < text.len; i++) {
         switch (((char)ansi_source_byte(impl, text, i))) {
         case '(':
@@ -443,8 +445,8 @@ static int ansi_word_contains_url(const mdf_word_storage *word)
 static size_t ansi_source_url_prefix(mdf_impl *impl, mdf_text_view text)
 {
     const mdf_text_piece *piece;
+    char head[sizeof(piece->word->head)];
     size_t n;
-    const char *s;
 
     piece = &text.parts[0];
     if (piece->word && piece->offset == 0) {
@@ -460,8 +462,13 @@ static size_t ansi_source_url_prefix(mdf_impl *impl, mdf_text_view text)
     }
     n = piece->len;
     if (n < 2) return 0;
-    s = mdf_text_read(impl, text, 0, &n);
-    return mdf_word_url_prefix((const unsigned char *)s, n);
+    if (piece->data != NULL)
+        return mdf_word_url_prefix((const unsigned char *)piece->data + piece->offset, n);
+    /* A wrapped continuation can start on the last byte of a file cache
+     * window. Read only the bounded prefix of this same visible slice. */
+    if (n > sizeof(head)) n = sizeof(head);
+    if (mdf_word_copy(impl, piece->word, piece->offset, head, n) != 0) return 0;
+    return mdf_word_url_prefix((const unsigned char *)head, n);
 }
 
 static int ansi_source_is_url_like(mdf_impl *impl, mdf_text_view text)
@@ -3798,9 +3805,8 @@ int ansi_space_boundary_ready(const mdf_impl *impl)
 {
     char last;
 
-    if (!ansi_flush_ready(impl) || impl->word.len == 0) {
-        return 0;
-    }
+    if (!ansi_flush_ready(impl)) return 0;
+    if (impl->word.len == 0) return impl->word.emitted != 0;
     last = impl->word.file != NULL ? (char)impl->word.tail[3] : impl->word.data[impl->word.len - 1];
     return last != ' ' && last != '\t';
 }
@@ -4026,7 +4032,7 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
     if (ansi_resolve_inline_boundary(impl, sink) != 0) return -1;
     /* A space after ] or inside <...> rejects the link. Restore the
      * label without closing the outer emphasis or waiting for more text. */
-    if ((impl->inline_mode == 11 || impl->inline_mode == 13) &&
+    if ((impl->inline_mode == 2 || impl->inline_mode == 11 || impl->inline_mode == 13) &&
         ansi_recover_inline_literal(impl, sink) != 0) return -1;
     /* A sentence mark or a pending final style resolves at the first
      * space. Other openers (hello* ) stay unresolved while parsing trailing
@@ -5272,6 +5278,14 @@ static int ansi_append_literal_entity(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
+/* A rejected parenthesized link or code span owns the undecided '(' too. */
+static int ansi_restore_outer_paren(mdf_impl *impl, mdf_sink *sink)
+{
+    if (!impl->inline_outer_paren_pending) return 0;
+    impl->inline_outer_paren_pending = 0;
+    return ansi_write_visible_char(impl, sink, '(');
+}
+
 /* A rejected label can be a bracketed query parameter. Put its bytes
  * back into the pending word before resolving any surrounding style. */
 static int ansi_restore_literal_link(mdf_impl *impl, mdf_sink *sink)
@@ -5280,10 +5294,7 @@ static int ansi_restore_literal_link(mdf_impl *impl, mdf_sink *sink)
 
     mode = impl->inline_mode;
     impl->inline_mode = 0;
-    if (impl->inline_outer_paren_pending) {
-        if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;
-        impl->inline_outer_paren_pending = 0;
-    }
+    if (ansi_restore_outer_paren(impl, sink) != 0) return -1;
     if (ansi_write_visible_cstr(impl, sink, "[") != 0) return -1;
     if (impl->inline_text_len > 0 && ansi_write_visible(impl, sink, impl->inline_text, impl->inline_text_len) != 0) return -1;
     if (mode >= 2) {
@@ -5339,23 +5350,8 @@ static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
     if (impl->inline_mode == 0) {
         return 0;
     }
-        if (impl->inline_mode == 4) {
-            if (ansi_write_backticks(impl, sink, impl->inline_code_delim_len) != 0) return -1;
-            if (impl->inline_code_len > 0 && ansi_write_visible(impl, sink, impl->inline_code, impl->inline_code_len) != 0) return -1;
-            impl->inline_mode = 0;
-            impl->inline_code_len = 0;
-        impl->inline_code_delim_len = 0;
-        impl->inline_code_pending_ticks = 0;
-        return 0;
-    }
-    if (impl->inline_mode == 8) {
-        if (ansi_write_backticks(impl, sink, impl->inline_code_delim_len) != 0) return -1;
-        impl->inline_mode = 0;
-        impl->inline_code_delim_len = 0;
-        impl->inline_code_pending_ticks = 0;
-        return 0;
-    }
-    if (impl->inline_mode == 9) {
+    if (impl->inline_mode == 4 || impl->inline_mode == 8 || impl->inline_mode == 9) {
+        if (ansi_restore_outer_paren(impl, sink) != 0) return -1;
         if (ansi_write_backticks(impl, sink, impl->inline_code_delim_len) != 0) return -1;
         if (impl->inline_code_len > 0 && ansi_write_visible(impl, sink, impl->inline_code, impl->inline_code_len) != 0) return -1;
         if (ansi_write_backticks(impl, sink, impl->inline_code_pending_ticks) != 0) return -1;
@@ -8487,6 +8483,19 @@ finish_emphasis:
     return 0;
 }
 
+static int ansi_emit_emphasis_before_suffix(mdf_impl *impl, mdf_sink *sink, char next)
+{
+    size_t charged;
+
+    /* A possible link or code opener is still part of the word on literal
+     * recovery. Confirmed constructs flush it. Keep only the byte count. */
+    charged = isspace((unsigned char)next) ? 0 : ansi_word_charge(impl);
+    if (ansi_inline_emit_pending_emphasis(impl, sink,
+            impl->inline_emph_after_word ? 0 : ansi_pending_word_columns(impl)) != 0) return -1;
+    ansi_carry_word_charge(impl, charged);
+    return 0;
+}
+
 static const char *ansi_inline_emphasis_prefix(mdf_impl *impl, int continuation, char *buf, size_t buf_cap)
 {
     const char *prefix;
@@ -9664,8 +9673,7 @@ reprocess_inline_char:
             }
             if (impl->inline_outer_paren_candidate) {
                 if (impl->inline_emph_pending && ((c == '[' && !literal_brackets) || c == '`')) {
-                    if (ansi_inline_emit_pending_emphasis(impl, sink,
-                            impl->inline_emph_after_word ? 0 : ansi_pending_word_columns(impl)) != 0 ||
+                    if (ansi_emit_emphasis_before_suffix(impl, sink, '(') != 0 ||
                         ansi_resolve_pending_punctuation(impl, sink, '(') < 0) return -1;
                 }
                 if (c == '[' && !literal_brackets) {
@@ -9720,16 +9728,7 @@ reprocess_inline_char:
             if (impl->inline_emph_pending) {
                 if (impl->inline_emph_after_word || c == ' ' || c == '\n' ||
                     c == '<' || c == '[' || c == '`' || c == '*' || (c == '_' && !literal_underscore)) {
-                    size_t charged;
-
-                    /* A leading style can leave a plain suffix pending. Carry
-                     * only the bytes actually emitted in this same word. */
-                    charged = 0;
-                    if (!isspace((unsigned char)c) &&
-                        c != '<' && c != '[' && c != '`')
-                        charged = ansi_word_charge(impl);
-                    if (ansi_inline_emit_pending_emphasis(impl, sink, impl->inline_emph_after_word ? 0 : ansi_pending_word_columns(impl)) != 0) return -1;
-                    ansi_carry_word_charge(impl, charged);
+                    if (ansi_emit_emphasis_before_suffix(impl, sink, c) != 0) return -1;
                     if (impl->inline_mode == 0 && c != ' ' && c != '\n') {
                         impl->ansi_active_inline_style = NULL;
                     }
@@ -9751,7 +9750,7 @@ reprocess_inline_char:
                 }
                 impl->ansi_literal_underscore_run = 1;
             } else if (c == '*' || c == '_') {
-                if (ansi_source_is_opening_punct_only(impl, mdf_text_word(&impl->word))) {
+                if (ansi_word_is_opening_punct_only(impl)) {
                     if (ansi_flush_word(impl, sink) != 0) return -1;
                 }
                 ansi_begin_inline_emphasis(impl, c);
@@ -9856,9 +9855,6 @@ reprocess_inline_char:
                     if (ansi_inline_emit_code(impl, sink) != 0) return -1;
                 }
             } else if (c == '\n') {
-                if (ansi_write_backticks(impl, sink, impl->inline_code_pending_ticks) != 0) return -1;
-                impl->inline_code_pending_ticks = 0;
-                impl->inline_mode = 4;
                 if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
             } else {
                 while (impl->inline_code_pending_ticks > 0) {

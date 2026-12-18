@@ -1722,6 +1722,67 @@ static int test_truncated_word_decisions(void)
         inst->destroy(inst);
         capture_free(&cap);
     }
+    {
+        static const char *const writes[] = {"abc", " ", "end", "\n"};
+
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += expect(mdf_set_word_buffer(inst, 3, 1) == MDF_OK, "set three-byte word limit");
+        fails += feed_bytewise(inst, &sink, &cap, "abc*de*f");
+        fails += expect_write_sequence(&cap, writes, 1, "attached style emitted the retained prefix");
+        fails += expect(mdf_set_word_buffer(inst, 3, 1) == MDF_ERROR_INVALID,
+                        "already emitted bytes still count until the word ends");
+        fails += feed_bytewise(inst, &sink, &cap, "zz ");
+        fails += expect_write_sequence(&cap, writes, 1, "no additional output from the truncated tail");
+        fails += expect(inst->set_word_buffer(inst, 4, 0) == MDF_OK, "space releases the word budget");
+        fails += feed_bytewise(inst, &sink, &cap, "end ");
+        fails += expect_write_sequence(&cap, writes, 3, "new word emits at the next space");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish after reconfiguration");
+        fails += expect_write_sequence(&cap, writes, 4, "reconfiguration preserves the separator");
+        fails += expect_trace_matches_writes(&cap, "reconfiguration preserves sink and trace");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
+static int test_spooled_url_wrapping(void)
+{
+    mdf_options opts;
+    mdf_sink sink;
+    capture cap;
+    mdf *inst;
+    size_t limit;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 9;
+    opts.margin_right = 1;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    /* The continuation starts at byte six. Seven-byte reads put its
+     * two slashes in separate cache windows. Zero uses the default. */
+    for (limit = 0; limit <= 9; limit++) {
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += expect(mdf_set_word_buffer(inst, limit, 0) == MDF_OK, "configure URL cache");
+        fails += feed_bytewise(inst, &sink, &cap, "- https://x/aabc");
+        fails += expect_output_equals(&cap, "-", "URL remains pending before its boundary");
+        fails += feed_checked_byte(inst, &sink, &cap, " ");
+        fails += expect_output_equals(&cap, "- https:\n  //x/\n  aabc", "URL wraps identically at the space");
+        fails += expect_trace_matches_writes(&cap, "URL chunks match traces at the decision");
+        fails += feed_bytewise(inst, &sink, &cap, "end");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish spooled URL");
+        fails += expect_output_equals(&cap, "- https:\n  //x/\n  aabc\n  end\n", "URL cache preserves layout");
+        fails += expect_trace_matches_writes(&cap, "spooled URL preserves sink and trace");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
     return fails;
 }
 
@@ -2683,6 +2744,18 @@ static int test_query_word_budget(void)
             size_t at_join;
             const char *writes[10];
         } joined[] = {
+            {"*abc*", "<", "def> end", 3, 1, {"abc", " ", "end", "\n"}},
+            {"*abc*", "[", "x] end", 3, 1, {"abc", " ", "end", "\n"}},
+            {"*abc*", "`", "def end", 3, 1, {"abc", " ", "end", "\n"}},
+            {"*abc*", "{xyz}*", "ok* end", 4, 1, {"abc", "{", " ", "end", "\n"}},
+            {"*abc*", "(xyz)*", "ok* end", 4, 1, {"abc", "(", " ", "end", "\n"}},
+            {"*abc*", "<", "https://x>xyz end", 3, 1, {"abc", "https://x", "xyz", " ", "end", "\n"}},
+            {"*abc*", "`", "code`xyz end", 3, 1, {"abc", "code", "xyz", " ", "end", "\n"}},
+            {"*abc*", "[", "x](url) end", 3, 1, {"abc", "x", " ", "(url)", " ", "end", "\n"}},
+            {"*abc*(", "`", "def end", 4, 1, {"abc", "(", " ", "end", "\n"}},
+            {"*abc*(", "`", "def end", 8, 1, {"abc", "(`def", " ", "end", "\n"}},
+            {"*abc*(", "``", "def`", 10, 1, {"abc", "(``def`", "\n"}},
+            {"*abc*(", "`", "", 5, 1, {"abc", "(`", "\n"}},
             {"***https://x/a**\343\200", "\200", "abc* next", 15, 1,
              {"https://x/a", "\343\200\200a", " ", "next", "\n"}},
             {"*https://x/a*\342\200", "\257", "abc next", 15, 0,
@@ -3391,6 +3464,12 @@ static int test_url_span_placements(void)
     opts.osc8 = 0;
     opts.width = 6;
     fails += test_discarded_url_span(opts);
+    fails += test_styled_word_limits(opts, "*abc*<def>", "abc<def>");
+    fails += test_styled_word_limits(opts, "*abc*[x]", "abc[x]");
+    fails += test_styled_word_limits(opts, "*abc*[x]z", "abc[x]z");
+    fails += test_styled_word_limits(opts, "*abc*([x]z", "abc([x]z");
+    fails += test_styled_word_limits(opts, "*abc*{xyz}*ok*", "abc{xyz}ok");
+    fails += test_styled_word_limits(opts, "*abc*(xyz)*ok*", "abc(xyz)ok");
     fails += test_styled_word_limits(opts, "**a*b*c**defg", "abcdefg");
     fails += test_styled_word_limits(opts, "**a*b*c**!", "abc!");
     fails += test_styled_word_limits(opts, "a**_ab_**", "aab");
@@ -11172,6 +11251,7 @@ int main(int argc, char **argv)
         fails += test_list_punctuation_decisions();
         fails += test_attached_emphasis_separator();
         fails += test_truncated_word_decisions();
+        fails += test_spooled_url_wrapping();
         fails += test_one_column_continuations();
         fails += test_punctuation_display_columns();
         fails += test_punctuation_and_attached_wrapping();
@@ -11225,6 +11305,7 @@ int main(int argc, char **argv)
     fails += test_list_punctuation_decisions();
     fails += test_attached_emphasis_separator();
     fails += test_truncated_word_decisions();
+    fails += test_spooled_url_wrapping();
     fails += test_one_column_continuations();
     fails += test_punctuation_display_columns();
     fails += test_punctuation_and_attached_wrapping();
