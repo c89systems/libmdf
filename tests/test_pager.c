@@ -3577,7 +3577,64 @@ done:
     return rc;
 }
 
-static int check_cached_document(const char *path, size_t budget, size_t chunk, int styled, int text, int sparse)
+enum cache_fixture { CACHE_FITTING, CACHE_SPARSE, CACHE_LARGE_TABLE };
+
+/* The first adaptive table decision alone exceeds the cache. Later rows
+ * stream in individually. Count source work, independent of CPU speed. */
+static int page_large_table(int master, capture *out, pager_large_source *state)
+{
+    int pass;
+    int page;
+    int step;
+    int fills;
+    size_t seeks;
+    size_t reads;
+    char marker[32];
+
+    if (require_contains(out, "r0000") != 0 || state->bytes_read > 65537) return -1;
+    /* End must resume past the initial overflow, not discard output through
+     * EOF and start the entire document over to recover its last page. */
+    clear_capture(out);
+    if (write_all(master, "G", 1) != 0 || wait_for_redraw(master, out, "r2099") != 0 ||
+        require_contains(out, "100%") != 0 || state->seeks != 1) return -1;
+    reads = state->reads;
+    for (step = 1; step <= 10; step++) {
+        clear_capture(out);
+        snprintf(marker, sizeof(marker), "r%04d", 2099 - step * 9);
+        if (write_all(master, "b", 1) != 0 || wait_for_redraw(master, out, marker) != 0 ||
+            state->reads != reads || state->seeks != 1) return -1;
+    }
+    clear_capture(out);
+    if (write_all(master, "g", 1) != 0 || wait_for_redraw(master, out, "r0000") != 0) return -1;
+    page = 0;
+    for (pass = 0; pass < 3; pass++) {
+        seeks = state->seeks;
+        fills = 0;
+        for (step = 0; step < 190; step++) {
+            reads = state->reads;
+            clear_capture(out);
+            page += pass == 1 ? -1 : 1;
+            /* Nine screen rows, with three header lines before row zero. */
+            snprintf(marker, sizeof(marker), "r%04d", page == 0 ? 0 : page * 9 - 3);
+            if (write_all(master, pass == 1 ? "\033[5~" : "\033[6~", 4) != 0 ||
+                wait_for_redraw(master, out, marker) != 0) return -1;
+            snprintf(marker, sizeof(marker), "r%04d", page * 9 + 5);
+            if (require_contains(out, marker) != 0) return -1;
+            if (state->reads != reads) fills++;
+            /* A 64 KiB window holds over 60 pages. Even allowing overlap
+             * and burst overflow, refills must serve many adjacent pages. */
+            if (fills > 20 || state->seeks - seeks > 10) {
+                fprintf(stderr, "table pass %d page %d: %d refills, %lu replays\n",
+                    pass, page, fills, (unsigned long)(state->seeks - seeks));
+                return -1;
+            }
+        }
+    }
+    return state->content_allocations == 1 && state->peak <= state->allocation_limit ? 0 : -1;
+}
+
+static int check_cached_document(const char *path, size_t budget, size_t chunk, int styled, int text,
+                                 enum cache_fixture fixture)
 {
     static const char keys[] = "GkkkkkkkkkkkkkkkkkkkkjjjjjjjjjjggGkkkkkkkkkkkk";
     struct winsize size;
@@ -3596,7 +3653,7 @@ static int check_cached_document(const char *path, size_t budget, size_t chunk, 
     memset(&out, 0, sizeof(out));
     memset(&size, 0, sizeof(size));
     size.ws_col = 80;
-    size.ws_row = sparse ? 3 : 10;
+    size.ws_row = fixture == CACHE_SPARSE ? 3 : 10;
     master = -1;
     rc = -1;
     phase = -1;
@@ -3636,7 +3693,15 @@ static int check_cached_document(const char *path, size_t budget, size_t chunk, 
         _exit(status == MDF_OK && state->live == 0 && state->content_frees == 1 ? 0 : 1);
     }
     if (wait_for_redraw(master, &out, "\033[H") != 0) goto done;
-    if (sparse) {
+    if (fixture == CACHE_LARGE_TABLE) {
+        stage = "page through an oversized table in both directions without per-page replay";
+        if (page_large_table(master, &out, state) != 0 || write_all(master, "q", 1) != 0 ||
+            wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+        pid = -1;
+        rc = 0;
+        goto done;
+    }
+    if (fixture == CACHE_SPARSE) {
         stage = "bounded initial input read-ahead retains a sparse document prefix";
         if (require_contains(&out, "--%") != 0) goto done;
         for (i = 0; i < 48; i++) {
@@ -3696,6 +3761,28 @@ done:
     return rc;
 }
 
+static int check_table_paging(void)
+{
+    static const char header[] = "| ID | Label |\n| --- | --- |\n";
+    char path[] = LIBMDF_TEST_SCRATCH_DIR "/pager-table-XXXXXX";
+    char row[80];
+    int fd;
+    int i;
+    int rc;
+
+    fd = mkstemp(path);
+    if (fd < 0) return -1;
+    rc = write_all(fd, header, sizeof(header) - 1);
+    for (i = 0; rc == 0 && i < 2100; i++) {
+        snprintf(row, sizeof(row), "| r%04d | continuous scrolling across a large table |\n", i);
+        rc = write_all(fd, row, strlen(row));
+    }
+    if (close(fd) != 0) rc = -1;
+    if (rc == 0) rc = check_cached_document(path, 65536, 512, 1, 0, CACHE_LARGE_TABLE);
+    unlink(path);
+    return rc;
+}
+
 static int check_pager_preload(int compact)
 {
     static const char section[] = "## Component\n\nA paragraph with **styled** words and [a link](https://example.com).\n\n"
@@ -3751,7 +3838,7 @@ static int check_pager_preload(int compact)
         if (close(fd) != 0) { unlink(path); return -1; }
         rc = check_cached_document(path, mode < 4 || mode == 8 ? 0 : (compact ? (mode < 6 ? 1024 : 2048) : 65536),
             mode == 0 ? 1 : (mode == 1 ? 3 : 512), mode == 2 || mode == 7,
-            mode == 3 || mode == 5, mode >= 6 && mode < 8);
+            mode == 3 || mode == 5, mode >= 6 && mode < 8 ? CACHE_SPARSE : CACHE_FITTING);
         unlink(path);
         if (rc != 0) return -1;
     }
@@ -4424,7 +4511,9 @@ int main(int argc, char **argv)
     if (argc == 3 && (strcmp(argv[2], "--resize-ranks") == 0 || strcmp(argv[2], "--resize-ranks-memory") == 0))
         return check_resize_match_ranks(strcmp(argv[2], "--resize-ranks-memory") == 0) == 0 ? 0 : 1;
     if (argc == 4 && strcmp(argv[2], "--cached-file") == 0)
-        return check_cached_document(argv[3], 0, 512, 1, 0, 0) == 0 ? 0 : 1;
+        return check_cached_document(argv[3], 0, 512, 1, 0, CACHE_FITTING) == 0 ? 0 : 1;
+    if (argc == 3 && strcmp(argv[2], "--table-paging") == 0)
+        return check_table_paging() == 0 ? 0 : 1;
     if (argc == 3 && (strcmp(argv[2], "--preload") == 0 || strcmp(argv[2], "--preload-memory") == 0))
         return check_pager_preload(strcmp(argv[2], "--preload-memory") == 0) == 0 ? 0 : 1;
     if (argc == 3 && (strcmp(argv[2], "--cached-resize") == 0 || strcmp(argv[2], "--cached-resize-memory") == 0))

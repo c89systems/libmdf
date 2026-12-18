@@ -277,6 +277,8 @@ if(LIBMDF_BUILD_TESTS)
     set_tests_properties(memory_pager_resize_ranks PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 90)
     add_test(NAME test_pager_preload COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --preload)
     set_tests_properties(test_pager_preload PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 45)
+    add_test(NAME test_pager_table_paging COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --table-paging)
+    set_tests_properties(test_pager_table_paging PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 30)
     add_test(NAME memory_pager_cached_resize COMMAND "${LIBMDF_VALGRIND}"
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
       --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --cached-resize-memory)

@@ -123,6 +123,7 @@ typedef struct mdf_pager_view {
     uint64_t collect_from;
     uint64_t total_lines;
     uint64_t protected_first;
+    uint64_t preserve_history_at;
     size_t byte_limit;
     size_t row_start;
     int full;
@@ -763,6 +764,10 @@ static int mdf_pager_next_row(mdf_pager_reflow_state *reflow, int soft)
         view->origins[view->origin_count++] = view->row_origin;
     }
     view->next_line++;
+    /* A single table decision can produce more than a window. On Page Up,
+     * once the requested screen is complete, later rows in that decision
+     * must not evict the history we just recovered. */
+    if (view->next_line == view->preserve_history_at) view->protected_first = view->first_line;
     view->query_column = 0;
     view->row_text_start = view->text_count;
     view->row_origin.source_offset = view->input_offset;
@@ -1356,6 +1361,48 @@ static void mdf_pager_search_backspace(mdf_pager_search *search)
     search->query.data[search->query.len] = '\0';
 }
 
+static int mdf_pager_view_evict_batch(mdf_pager_view *view)
+{
+    char *newline;
+    size_t drop;
+    size_t j;
+    size_t kept;
+    size_t dropped_rows;
+    size_t wanted_rows;
+
+    /* Amortize moving the contiguous content and its indexes over many
+     * rows, including ordinary scrolling. Never evict the requested top. */
+    wanted_rows = view->origin_count / 4;
+    if (wanted_rows == 0) wanted_rows = 1;
+    if (wanted_rows > view->protected_first - view->first_line)
+        wanted_rows = (size_t)(view->protected_first - view->first_line);
+    dropped_rows = 0;
+    drop = 0;
+    while (dropped_rows < wanted_rows) {
+        newline = (char *)memchr(view->bytes.data + drop, '\n', view->row_start - drop);
+        if (newline == NULL) break;
+        drop = (size_t)(newline - view->bytes.data) + 1;
+        dropped_rows++;
+    }
+    if (drop == 0) return 0;
+    memmove(view->bytes.data, view->bytes.data + drop, view->bytes.len - drop);
+    view->bytes.len -= drop;
+    view->bytes.data[view->bytes.len] = '\0';
+    view->row_start -= drop;
+    view->first_line += dropped_rows;
+    if (view->origin_count >= dropped_rows) {
+        view->origin_count -= dropped_rows;
+        memmove(view->origins, view->origins + dropped_rows,
+            view->origin_count * sizeof(*view->origins));
+    }
+    kept = 0;
+    for (j = 0; j < view->soft_wrap_len; j++) {
+        if (view->soft_wraps[j] >= drop) view->soft_wraps[kept++] = view->soft_wraps[j] - drop;
+    }
+    view->soft_wrap_len = kept;
+    return 1;
+}
+
 /* Cache capacity counts rendered content. Evict before appending, never after
  * overshooting the contiguous allocation. Metadata has its own allocator. */
 static int mdf_pager_view_make_room(void *userdata, size_t incoming)
@@ -1368,39 +1415,7 @@ static int mdf_pager_view_make_room(void *userdata, size_t incoming)
         return -1;
     }
     while (incoming > view->byte_limit - view->bytes.len && view->first_line < view->protected_first) {
-        char *newline;
-        size_t drop;
-        size_t j;
-        size_t kept;
-        size_t dropped_rows;
-        size_t wanted_rows;
-
-        wanted_rows = view->protected_first == MDF_PAGER_POSITION_MAX ? view->origin_count / 4 : 1;
-        if (wanted_rows == 0) wanted_rows = 1;
-        dropped_rows = 0;
-        drop = 0;
-        while (dropped_rows < wanted_rows) {
-            newline = (char *)memchr(view->bytes.data + drop, '\n', view->row_start - drop);
-            if (newline == NULL) break;
-            drop = (size_t)(newline - view->bytes.data) + 1;
-            dropped_rows++;
-        }
-        if (drop == 0) break;
-        memmove(view->bytes.data, view->bytes.data + drop, view->bytes.len - drop);
-        view->bytes.len -= drop;
-        view->bytes.data[view->bytes.len] = '\0';
-        view->row_start -= drop;
-        view->first_line += dropped_rows;
-        if (view->origin_count >= dropped_rows) {
-            view->origin_count -= dropped_rows;
-            memmove(view->origins, view->origins + dropped_rows,
-                view->origin_count * sizeof(*view->origins));
-        }
-        kept = 0;
-        for (j = 0; j < view->soft_wrap_len; j++) {
-            if (view->soft_wraps[j] >= drop) view->soft_wraps[kept++] = view->soft_wraps[j] - drop;
-        }
-        view->soft_wrap_len = kept;
+        if (!mdf_pager_view_evict_batch(view)) break;
     }
     if (incoming > view->byte_limit - view->bytes.len) {
         view->last_match = view->completed_last_match;
@@ -2603,6 +2618,21 @@ static int mdf_pager_viewport_fits(size_t capacity, size_t rows, int width)
     return width > 0 && (size_t)width <= capacity && rows <= capacity / (size_t)width;
 }
 
+static mdf_status mdf_pager_restart_window(mdf_pager_document *doc, uint64_t wanted,
+                                            size_t rows, int width)
+{
+    size_t history;
+
+    /* Markdown must reconstruct the prefix anyway. When going back, roll
+     * the cache up to the requested screen: even the shortest complete row
+     * consumes one byte. On forward recovery leave space for read-ahead. */
+    history = rows / 4;
+    if (doc->markdown)
+        history = wanted < doc->view->first_line || doc->eof ?
+            doc->content_capacity : doc->view->line_count / 2;
+    return mdf_pager_document_restart(doc, wanted > history ? wanted - history : 0, width);
+}
+
 static mdf_status mdf_pager_document_window(mdf_pager_document *doc, uint64_t *top,
                                             size_t rows, int width, int to_end)
 {
@@ -2611,9 +2641,11 @@ static mdf_status mdf_pager_document_window(mdf_pager_document *doc, uint64_t *t
     uint64_t wanted;
     uint64_t start_offset;
     size_t prefetch;
+    int backward;
 
     view = doc->view;
     wanted = *top;
+    backward = doc->markdown && !to_end && wanted < view->first_line;
     if (!mdf_pager_viewport_fits(doc->content_capacity, rows, width))
         return MDF_ERROR_TERMINAL_SIZE;
     if (to_end && doc->search->active && !doc->search->scan.prefix_known) {
@@ -2626,11 +2658,28 @@ static mdf_status mdf_pager_document_window(mdf_pager_document *doc, uint64_t *t
         return MDF_OK;
     if (doc->width != width || wanted < view->first_line ||
         (view->full && wanted + rows > view->first_line + view->line_count)) {
-        st = mdf_pager_document_restart(doc, wanted > rows / 4 ? wanted - rows / 4 : 0, width);
+        st = mdf_pager_restart_window(doc, wanted, rows, width);
         if (st != MDF_OK) return st;
     }
     view->protected_first = to_end ? MDF_PAGER_POSITION_MAX : wanted;
+    view->preserve_history_at = backward ? wanted + rows : 0;
+    if (to_end && view->full && !doc->eof) {
+        /* An earlier emission ran past the protected screen. There is a gap
+         * after the retained rows, so start a fresh tail at the next complete
+         * row. Keep the live parser and query counters through the gap. */
+        view->first_line = view->collect_from = view->next_line + 1;
+        view->bytes.len = view->row_start = 0;
+        view->bytes.data[0] = '\0';
+        view->soft_wrap_len = view->origin_count = 0;
+        view->full = 0;
+    }
     prefetch = doc->content_capacity - doc->prefetch_reserve;
+    /* On a forward miss, leave room for multiple pages before resuming the
+     * parser. Otherwise each key consumes a little more of the overflow
+     * reserve and rebuilds the indexes for the entire window. */
+    if (!to_end && !doc->eof && !view->full && view->bytes.len >= prefetch &&
+        view->first_line < wanted)
+        mdf_pager_view_evict_batch(view);
     doc->scanning = to_end;
     start_offset = doc->offset;
     while (!doc->eof && !view->full &&
@@ -2662,18 +2711,11 @@ static mdf_status mdf_pager_document_window(mdf_pager_document *doc, uint64_t *t
         st = mdf_pager_document_probe(doc, wanted + rows);
         if (st != MDF_OK) return st;
     }
+    view->preserve_history_at = 0;
     if (mdf_pager_view_reindex(view) != 0) return MDF_ERROR_NOMEM;
     doc->scanning = 0;
     if (view->full && !to_end && wanted + rows > view->first_line + view->line_count)
         return MDF_ERROR_TERMINAL_SIZE;
-    if (to_end && !doc->eof) {
-        /* A single parser decision overran the cache. Continue the same parser
-         * to EOF; only recovery of the final evicted window needs replay. */
-        while (!doc->eof) {
-            st = mdf_pager_document_read(doc, 0);
-            if (st != MDF_OK) return st;
-        }
-    }
     if (view->eof_known && (to_end || wanted + rows > view->total_lines))
         wanted = view->total_lines > rows ? view->total_lines - rows : 0;
     /* A read-ahead pause can leave fewer rows than the screen, or none yet.
@@ -2681,7 +2723,7 @@ static mdf_status mdf_pager_document_window(mdf_pager_document *doc, uint64_t *t
     if (!to_end && !doc->eof && !view->full && wanted >= view->first_line + view->line_count)
         wanted = view->first_line + view->line_count - 1;
     if (wanted < view->first_line || wanted >= view->first_line + view->line_count) {
-        st = mdf_pager_document_restart(doc, wanted > rows / 4 ? wanted - rows / 4 : 0, width);
+        st = mdf_pager_restart_window(doc, wanted, rows, width);
         if (st != MDF_OK) return st;
         st = mdf_pager_document_window(doc, &wanted, rows, width, 0);
         if (st == MDF_OK) *top = wanted;

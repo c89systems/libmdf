@@ -55,6 +55,13 @@ Change it with
 65536). Word buffers and table decision storage retain their independent limits;
 the word buffer's 64 KiB maximum does not limit pager content.
 
+When scrolling past the cache, the pager evicts complete rows in batches
+to make room for several pages at a time. On a backward Markdown cache miss,
+it keeps the rows leading up to the requested screen. Even if one table emits
+more than a cache window at once, later rows in that decision cannot displace
+that history once the screen is complete. A miss can still take time in a
+large document because the parser must reconstruct the Markdown prefix.
+
 Indexes, search text and matches use separate bounded workspace, allocated only
 as needed. Its ceiling, including allocation growth, is 64 times the content
 allowance plus 32 KiB; it does not consume or shrink the content allowance.
