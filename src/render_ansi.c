@@ -7,8 +7,6 @@
 
 #define ANSI_LINK_LABEL_MAX_NESTING 16
 #define ANSI_LINK_LABEL_MAX_FAILED_CODE_SPANS 16
-#define ANSI_URI_SCHEME_PENDING_COLON 1
-#define ANSI_URI_SCHEME_PENDING_SLASH 2
 
 enum { ANSI_URL_HOST = 1, ANSI_URL_TEXT };
 enum { ANSI_INLINE_URL_ENTITY = 14 };
@@ -16,8 +14,16 @@ enum { ANSI_INLINE_URL_ENTITY = 14 };
 enum ansi_punct_state {
     ANSI_PUNCT_NONE,
     ANSI_PUNCT_QUOTE_ASCII,
+    ANSI_PUNCT_SCHEME_COLON,
+    ANSI_PUNCT_SCHEME_SLASH,
     ANSI_PUNCT_SENTENCE
 };
+
+static int ansi_scheme_pending(const mdf_impl *impl)
+{
+    return impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_COLON ||
+           impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_SLASH;
+}
 
 static const char *ansi_punct_prefix(int pending)
 {
@@ -3539,7 +3545,6 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
     size_t word_cols;
     int wrap;
     int has_utf8;
-    int pending_uri_slash;
     int prefix_only_line;
     int preserve_prefix_line;
     const char *final_emph_style;
@@ -3550,9 +3555,8 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
         if (ansi_flush_word_reserved(impl, sink, 0) != 0 ||
             ansi_write_visible_cstr(impl, sink, punct_prefix) != 0) return -1;
     }
-    pending_uri_slash = impl->ansi_uri_scheme_pending == ANSI_URI_SCHEME_PENDING_SLASH;
-    impl->ansi_uri_scheme_pending = 0;
-    if (pending_uri_slash) {
+    if (impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_SLASH) {
+        impl->ansi_punct_pending = ANSI_PUNCT_NONE;
         /* An unfinished scheme-like token ended at :/. Flush the ordinary
          * colon boundary, then emit the retained slash as normal text. */
         if (ansi_flush_word_reserved(impl, sink, 0) != 0 ||
@@ -3793,7 +3797,7 @@ static int ansi_inline_boundary_ready(const mdf_impl *impl)
            !impl->ansi_link_tail_pending &&
            !impl->ansi_escape_pending &&
            ansi_punct_prefix(impl->ansi_punct_pending) == NULL &&
-           impl->ansi_uri_scheme_pending == 0;
+           !ansi_scheme_pending(impl);
 }
 
 int ansi_flush_ready(const mdf_impl *impl)
@@ -4030,6 +4034,8 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
     int consumed;
 
     if (ansi_resolve_inline_boundary(impl, sink) != 0) return -1;
+    /* The parser owns the separator, but a space already rules out ://. */
+    if (ansi_scheme_pending(impl)) return ansi_flush_word(impl, sink) == 0 ? 1 : -1;
     /* A space after ] or inside <...> rejects the link. Restore the
      * label without closing the outer emphasis or waiting for more text. */
     if ((impl->inline_mode == 2 || impl->inline_mode == 11 || impl->inline_mode == 13) &&
@@ -6514,13 +6520,13 @@ static int ansi_link_label_feed_word(mdf_impl *impl, mdf_sink *sink,
             word->leading = 0;
         }
         if (word->punctuation_pending) {
-            if (word->uri_scheme_pending == ANSI_URI_SCHEME_PENDING_COLON &&
+            if (word->uri_scheme_pending == ANSI_PUNCT_SCHEME_COLON &&
                 cp == '/' && (next_cp == '/' || next_cp == 0)) {
                 word->punctuation_pending = next_cp == 0;
-                word->uri_scheme_pending = next_cp == 0 ? ANSI_URI_SCHEME_PENDING_SLASH : 0;
+                word->uri_scheme_pending = next_cp == 0 ? ANSI_PUNCT_SCHEME_SLASH : 0;
                 word->uri_slash_start = impl->ansi_pending_emit_len;
                 append_style = 1;
-            } else if (word->uri_scheme_pending == ANSI_URI_SCHEME_PENDING_SLASH) {
+            } else if (word->uri_scheme_pending == ANSI_PUNCT_SCHEME_SLASH) {
                 if (cp != '/' && ansi_link_label_flush_unconfirmed_uri(impl, sink, word) != 0) return -1;
                 word->punctuation_pending = 0;
                 word->uri_scheme_pending = 0;
@@ -6571,7 +6577,7 @@ static int ansi_link_label_feed_word(mdf_impl *impl, mdf_sink *sink,
             if (boundary == ANSI_SIM_BOUNDARY_PUNCT || boundary == ANSI_SIM_BOUNDARY_PUNCT_END) {
                 if (cp == ':' && (next_cp == '/' || next_cp == 0)) {
                     word->punctuation_pending = 1;
-                    word->uri_scheme_pending = ANSI_URI_SCHEME_PENDING_COLON;
+                    word->uri_scheme_pending = ANSI_PUNCT_SCHEME_COLON;
                 } else if (next_cp == 0 || boundary == ANSI_SIM_BOUNDARY_PUNCT_END) {
                     word->punctuation_pending = 1;
                 } else {
@@ -7120,7 +7126,7 @@ static int ansi_emit_link_label(mdf_impl *impl, mdf_sink *sink, const char *text
                                         MDF_ANSI_STYLED(impl) ? &link : NULL,
                                         &emitted_segment, 0, defer_tail ? &word : NULL);
     if (rc != 0) return rc;
-    if (defer_tail && word.uri_scheme_pending == ANSI_URI_SCHEME_PENDING_SLASH &&
+    if (defer_tail && word.uri_scheme_pending == ANSI_PUNCT_SCHEME_SLASH &&
         ansi_link_label_flush_unconfirmed_uri(impl, sink, &word) != 0) return -1;
     return defer_tail ? ansi_link_label_finish_word(impl, 1) : 0;
 }
@@ -9411,18 +9417,8 @@ static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, cha
     return 0;
 }
 
-static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c, char next)
+static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c)
 {
-    if (impl->ansi_punct_pending == ANSI_PUNCT_QUOTE_ASCII) {
-        if (ansi_is_quote_char(c)) {
-            impl->ansi_punct_pending = 0;
-        } else {
-            if (ansi_flush_word(impl, sink) != 0) {
-                return -1;
-            }
-            impl->ansi_punct_pending = 0;
-        }
-    }
     if (ansi_is_closing_punct_char(c) && impl->word.len > 0 &&
         ansi_word_ends_sentence(&impl->word) &&
         !ansi_word_in_url(&impl->word)) {
@@ -9439,20 +9435,13 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
      * Query punctuation stays in a recognized address. With a right
      * margin ansi_source_word_split bounds each row independently. */
     if (ansi_word_in_url(&impl->word)) return 0;
-    if (c == '?' || c == '!') {
+    if (c == '?' || c == '!')
         impl->ansi_punct_pending = ANSI_PUNCT_SENTENCE;
-        return 0;
-    }
-    if (ansi_is_quote_char(next)) return 0;
-    if (c == ':' && mdf_word_pending_scheme(&impl->word) && (next == '/' || next == '\0')) {
-        impl->ansi_uri_scheme_pending = ANSI_URI_SCHEME_PENDING_COLON;
-        return 0;
-    }
-    if (next == '\0') {
+    else if (c == ':' && mdf_word_pending_scheme(&impl->word))
+        impl->ansi_punct_pending = ANSI_PUNCT_SCHEME_COLON;
+    else
         impl->ansi_punct_pending = ANSI_PUNCT_QUOTE_ASCII;
-        return 0;
-    }
-    return ansi_flush_word(impl, sink);
+    return 0;
 }
 
 static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
@@ -9470,7 +9459,7 @@ static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
     }
     /* Literal bytes still follow any syntax prefix retained before the escape.
      * Use ordinary word flushing so a deferred URI slash keeps its boundary. */
-    if (impl->ansi_uri_scheme_pending && ansi_flush_word(impl, sink) != 0) return -1;
+    if (ansi_scheme_pending(impl) && ansi_flush_word(impl, sink) != 0) return -1;
     if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE &&
         ansi_resolve_sentence_punctuation(impl, sink, c) < 0) return -1;
     if (impl->inline_outer_paren_candidate) {
@@ -9492,10 +9481,27 @@ static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
 
 static int ansi_resolve_pending_punctuation(mdf_impl *impl, mdf_sink *sink, char c)
 {
-    /* The punctuation is decided here. Any later rejected label belongs
-     * to the new emphasis word, even if it starts with a multibyte rune. */
-    if (impl->ansi_punct_pending == ANSI_PUNCT_QUOTE_ASCII && (c == '*' || c == '_'))
-        return ansi_flush_word(impl, sink);
+    if (impl->ansi_punct_pending == ANSI_PUNCT_NONE) return 0;
+    /* Decide before dispatching inline syntax, even when the next byte
+     * shares a token with the punctuation. Only :// completes a supported
+     * scheme. A quote after https: attaches like any other quoted text. */
+    if (impl->ansi_punct_pending == ANSI_PUNCT_QUOTE_ASCII ||
+        impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_COLON) {
+        if (c == '/' && impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_COLON) {
+            impl->ansi_punct_pending = ANSI_PUNCT_SCHEME_SLASH;
+            return 1;
+        }
+        impl->ansi_punct_pending = ANSI_PUNCT_NONE;
+        return ansi_is_quote_char(c) ? 0 : ansi_flush_word(impl, sink);
+    }
+    if (impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_SLASH) {
+        impl->ansi_punct_pending = ANSI_PUNCT_NONE;
+        /* A lone slash starts the next ordinary word after the colon. */
+        if (c != '/' && ansi_flush_word(impl, sink) != 0) return -1;
+        if (ansi_write_visible_char(impl, sink, '/') != 0) return -1;
+        if (c == '/') return ansi_write_visible_char(impl, sink, c) == 0 ? 1 : -1;
+        return 0;
+    }
     /* Continuing a sentence mark run does not change the URL decision. */
     if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE && impl->inline_mode == 0 &&
         !impl->ansi_escape_pending && (c == '?' || c == '!'))
@@ -9641,36 +9647,6 @@ process_inline_input:
         switch (impl->inline_mode) {
         case 0:
 reprocess_inline_char:
-            if (impl->ansi_uri_scheme_pending) {
-                if (c == '/' &&
-                    impl->ansi_uri_scheme_pending == ANSI_URI_SCHEME_PENDING_COLON) {
-                    impl->ansi_uri_scheme_pending = ANSI_URI_SCHEME_PENDING_SLASH;
-                    continue;
-                }
-                if (c == '/' &&
-                    impl->ansi_uri_scheme_pending == ANSI_URI_SCHEME_PENDING_SLASH) {
-                    /* The first slash remains uncommitted until this second
-                     * slash proves that :// is a URI delimiter. */
-                    if (ansi_write_visible_char(impl, sink, '/') != 0 ||
-                        ansi_write_visible_char(impl, sink, c) != 0) {
-                        return -1;
-                    }
-                    impl->ansi_uri_scheme_pending = 0;
-                    continue;
-                }
-                if (impl->ansi_uri_scheme_pending == ANSI_URI_SCHEME_PENDING_SLASH) {
-                    impl->ansi_uri_scheme_pending = 0;
-                    if (ansi_flush_word(impl, sink) != 0 ||
-                        ansi_write_visible_char(impl, sink, '/') != 0) {
-                        return -1;
-                    }
-                    goto reprocess_inline_char;
-                }
-                if (ansi_flush_word(impl, sink) != 0) {
-                    return -1;
-                }
-                goto reprocess_inline_char;
-            }
             if (impl->inline_outer_paren_candidate) {
                 if (impl->inline_emph_pending && ((c == '[' && !literal_brackets) || c == '`')) {
                     if (ansi_emit_emphasis_before_suffix(impl, sink, '(') != 0 ||
@@ -9759,7 +9735,7 @@ reprocess_inline_char:
             } else if (c == '<') {
                 ansi_begin_inline_autolink(impl);
             } else {
-                if (ansi_handle_plain_visible_char(impl, sink, c, i + 1 < len ? src[i + 1] : '\0') != 0) return -1;
+                if (ansi_handle_plain_visible_char(impl, sink, c) != 0) return -1;
             }
             break;
         /* Plain and emphasized labels share the same bracket grammar. */

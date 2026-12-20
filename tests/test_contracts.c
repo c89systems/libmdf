@@ -6586,6 +6586,101 @@ static int test_attached_entity_limits(void)
     return fails;
 }
 
+static int test_punctuation_token_boundaries(void)
+{
+    static const struct {
+        const char *text;
+        size_t limit;
+        const char *writes[5];
+        size_t count;
+        size_t decision;
+        size_t decided_writes;
+    } cases[] = {
+        {"- a:&amp;", 2, {"-", " ", "a:", "&", "\n"}, 5, 5, 3},
+        {"-  a:&amp;", 2, {"-", " ", "a:", "&", "\n"}, 5, 6, 3},
+        {"a:&amp;", 2, {"a:", "&", "\n"}, 3, 3, 1},
+        {"a,(b", 2, {"a,", "(b", "\n"}, 3, 3, 1},
+        {"a;[b", 2, {"a;", "[b", "\n"}, 3, 3, 1},
+        {"https:\"foo\"", 4, {"http", "\n"}, 2, 0, 0},
+        {"http:'foo'", 16, {"http:'foo'", "\n"}, 2, 0, 0},
+        {"https://x", 4, {"http", "\n"}, 2, 0, 0},
+        {"https:/x", 4, {"http", "/x", "\n"}, 3, 8, 1},
+        {"https:/ ", 4, {"http", "/", "\n"}, 3, 8, 2},
+        {"https: ", 4, {"http", "\n"}, 2, 7, 1}
+    };
+    mdf_options opts;
+    mdf_token token;
+    mdf_sink sink;
+    mdf_source source;
+    chunk_source data;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    size_t mode;
+    size_t off;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    source.userdata = &data;
+    source.read = chunk_read;
+    memset(&token, 0, sizeof(token));
+    token.type = MDF_TOKEN_TEXT;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *text = cases[i].text;
+        size_t len = strlen(text);
+
+        /* List padding changes the parser's text tokens. For plain input
+         * also exercise every manual token split, including no split. */
+        for (mode = 0; mode < (text[0] == '-' ? 2 : len + 2); mode++) {
+            memset(&cap, 0, sizeof(cap));
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+            fails += expect(mdf_set_word_buffer(inst, cases[i].limit, 1) == MDF_OK, text);
+            if (mode == 0) {
+                data.src = text;
+                data.len = len;
+                data.off = 0;
+                data.chunk = len;
+                fails += expect(mdf_render(inst, &source, &sink) == MDF_OK, text);
+            } else if (mode == 1) {
+                for (off = 0; off < len; off++) {
+                    fails += feed_checked_byte(inst, &sink, &cap, text + off);
+                    if (off + 1 == cases[i].decision)
+                        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].decided_writes, text);
+                    if (!cases[i].decision || off + 1 < cases[i].decision)
+                        fails += expect(cap.write_count <= (text[0] == '-' ? 1u : 0u), text);
+                }
+                fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, text);
+            } else {
+                token.text = text;
+                token.len = mode - 1;
+                fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, text);
+                if (!cases[i].decision || token.len < cases[i].decision)
+                    fails += expect(!cap.write_count && !cap.trace_count, text);
+                else if (token.len == cases[i].decision)
+                    fails += expect_write_sequence(&cap, cases[i].writes, cases[i].decided_writes, text);
+                if (token.len < len) {
+                    token.text += token.len;
+                    token.len = len - token.len;
+                    fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, text);
+                }
+                fails += expect(mdf_finish(inst, &sink) == MDF_OK, text);
+            }
+            fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count, text);
+            fails += expect_trace_matches_writes(&cap, text);
+            inst->destroy(inst);
+            capture_free(&cap);
+        }
+    }
+    return fails;
+}
+
 static int test_manual_dotted_word(void)
 {
     static const char *const writes[] = {"abc.Def", " ", "ok", "\n"};
@@ -11309,6 +11404,7 @@ int main(int argc, char **argv)
     fails += test_one_column_continuations();
     fails += test_punctuation_display_columns();
     fails += test_punctuation_and_attached_wrapping();
+    fails += test_punctuation_token_boundaries();
     fails += test_manual_dotted_word();
     fails += test_autolink_inside_attached_emphasis();
     fails += test_less_than_after_emphasis();

@@ -231,6 +231,12 @@ Markdown link labels can mix plain and emphasized text, as in
 
 ### Bare address boundaries
 
+The colon in `https:"foo"` is ordinary punctuation. A literal ASCII quote
+after a colon, comma or semicolon stays in the same word. In `a:&amp;`,
+the `&` immediately decides the preceding `a:` and the entity gets a fresh
+word budget. A supported scheme followed by `:/` needs just one more byte
+to decide whether the slash starts a new word or completes the prefix.
+
 ANSI supports emphasis around a whole address. **Partial styling inside a
 bare address is intentionally unsupported.** Stars and underscores there
 are literal. The same rule applies in a hostname, path and query. Use a
