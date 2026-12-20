@@ -3880,11 +3880,21 @@ static int ansi_emphasis_in_url(mdf_impl *impl)
     return impl->inline_emph_streaming && ansi_word_in_url(ansi_emphasis_payload(impl));
 }
 
+/* In See&nbsp;**_https://x/a_** the inner opener belongs to the
+ * attached word. It counts for matching, but setting nested_count
+ * would switch the payload from emph_word to the ordinary word. */
+static int ansi_url_inner_count(const mdf_impl *impl)
+{
+    if (impl->inline_emph_nested_count) return impl->inline_emph_nested_count;
+    return impl->inline_emph_nested_delim && impl->inline_emph_count == 2 &&
+           impl->inline_emph_nested_close_count >= 0;
+}
+
 /* The open styles identify every possible closer. Store only the length
  * of the matching run, including when nested styles use different markers. */
 static char ansi_url_delimiter_at(const mdf_impl *impl, int index)
 {
-    return index < impl->inline_emph_nested_count ? impl->inline_emph_nested_delim : impl->inline_emph_delim;
+    return index < ansi_url_inner_count(impl) ? impl->inline_emph_nested_delim : impl->inline_emph_delim;
 }
 
 static int ansi_url_closer_count(const mdf_impl *impl)
@@ -3893,7 +3903,7 @@ static int ansi_url_closer_count(const mdf_impl *impl)
     int inner;
 
     run = impl->inline_emph_close_count;
-    inner = impl->inline_emph_nested_count;
+    inner = ansi_url_inner_count(impl);
     /* A triple opener combines strong and italic. A shorter run can
      * end just one at a boundary, never inside the address. */
     if (!inner && impl->inline_emph_count == 3 && run < 3) return run;
@@ -3922,6 +3932,7 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
     char punct;
     int run;
     int count;
+    int inner;
     int i;
 
     run = impl->inline_emph_close_count;
@@ -3946,8 +3957,9 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
     }
     if (!count) return 0;
     charged = ansi_word_charge(impl);
-    if (impl->inline_emph_nested_count > 0) {
-        count -= impl->inline_emph_nested_count;
+    inner = ansi_url_inner_count(impl);
+    if (inner) {
+        count -= inner;
         if (ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
     }
     if (count && count < impl->inline_emph_count) {
@@ -4205,7 +4217,8 @@ static int ansi_handle_visible_space(mdf_impl *impl, mdf_sink *sink)
     }
     impl->ansi_pending_space = 1;
     impl->ansi_pending_space_no_split = 0;
-    impl->ansi_pending_space_plain = 0;
+    /* A truncated span can already have reserved a plain separator. */
+    if (impl->inline_mode != 5) impl->ansi_pending_space_plain = 0;
     return 0;
 }
 
@@ -8578,12 +8591,15 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
             if (ansi_flush_word(impl, sink) != 0) return -1;
             impl->inline_emph_after_word = 0;
             mdf_word_clear(&impl->emph_word);
-            /* The prefix spent this word's budget, but the next word
-             * still belongs to the streamed span and can close its style. */
-            if (impl->inline_emph_nested_delim) {
-                impl->inline_emph_streaming = 2;
-                if (MDF_ANSI_STYLED(impl))
-                    impl->ansi_pending_inline_style = ansi_inline_emphasis_prefix(impl, 1, NULL, 0);
+            /* Truncation discards payload, never the word boundary.
+             * Later words can open nested styles even if no styled
+             * bytes of the first word reached the sink. */
+            impl->inline_emph_streaming = 2;
+            if (MDF_ANSI_STYLED(impl)) {
+                /* Start the style on the first visible word, leaving the
+                 * parser-owned separator in the preceding style. */
+                impl->ansi_pending_space_plain = 1;
+                impl->ansi_pending_inline_style = ansi_inline_emphasis_prefix(impl, 1, NULL, 0);
             }
         }
         return 0;
@@ -8781,10 +8797,9 @@ static int ansi_close_nested_emphasis(mdf_impl *impl, mdf_sink *sink, int skip_e
     /* A nested closer decides the styled segment. Emit it now and keep
      * its byte count until a real word boundary, even after truncation. */
     charged = ansi_word_charge(impl);
-    if (ansi_flush_word(impl, sink) != 0) return -1;
+    if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
     ansi_carry_word_charge(impl, charged);
-    closed_style = MDF_ANSI_STYLED(impl) ?
-        ansi_inline_nested_emphasis_style(impl, impl->inline_emph_nested_count, NULL, 0) : NULL;
+    closed_style = MDF_ANSI_STYLED(impl) ? ansi_inline_emphasis_prefix(impl, 1, NULL, 0) : NULL;
     if (!skip_extra) impl->inline_emph_nested_delim = 0;
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = skip_extra ? -1 : 0;
@@ -9890,7 +9905,7 @@ ansi_case5_reprocess:
                     }
                 }
                 if (!impl->inline_url_punct && (c == '*' || c == '_')) {
-                    if (run < impl->inline_emph_count + impl->inline_emph_nested_count &&
+                    if (run < impl->inline_emph_count + ansi_url_inner_count(impl) &&
                         c == ansi_url_delimiter_at(impl, run)) {
                         impl->inline_emph_close_count++;
                         break;

@@ -3888,6 +3888,11 @@ static int test_attached_urls_in_quotes(void)
 
 static int test_attached_word_storage_decisions(void)
 {
+    static const char *const nested_url[] = {"See https://x/a", " ", "end", "\n"};
+    static const char *const nested_styled[] = {"See \033[1m\033[3m\033[1;35mhttps://x/a", "\033[0m ", "end", "\n"};
+    static const char *const nested_file[] = {"See ", "\033[1m\033[3m\033[1;35mhttps://x/a", "\033[0m ", "end", "\n"};
+    static const char *const nested_path[] = {"See https://x/a_**/b_c.", " ", "end", "\n"};
+    static const char *const nested_resume[] = {"See https://x/a", " ", "then", " ", "end", "\n"};
     static const char terminal[] = "https://x.co/*abc*/def\n";
     static const char *const adjacent_words[] = {"here", " ", "ABCDb", "\n", "yzabcdef", "\n", "more", " ", "end", "\n"};
     static const char *const adjacent_words_file[] = {"here", " ", "ABCDb", "\n", "yzabc", "def", "\n", "more", " ", "end", "\n"};
@@ -3972,6 +3977,12 @@ static int test_attached_word_storage_decisions(void)
         size_t count;
     } cases[] = {
         {"here ABCD*b**yzabcdef more* end", 4096, 10, 0, adjacent_words, 10},
+        {"See&nbsp;**_https://x/a_** end", 4096, 80, 0, nested_url, 4},
+        {"See&nbsp;**_https://x/a_** end", 4096, 80, 1, nested_styled, 4},
+        {"See&nbsp;**_https://x/a_** end", 4, 80, 1, nested_file, 5},
+        {"See&nbsp;__*https://x/a*__ end", 4096, 80, 1, nested_styled, 4},
+        {"See&nbsp;**_https://x/a_**/b_c_**. end", 4096, 80, 0, nested_path, 4},
+        {"See&nbsp;**_https://x/a_ then** end", 4096, 80, 0, nested_resume, 6},
         {"here ABCD*b**yzabcdef more* end", 5, 10, 0, adjacent_words_file, 11},
         {"**https://example.com/path**\n", 4096, 8, 1, leading_domain, 2},
         {"a**<https://example.com>** next", 4096, 80, 0, strong_link, 5},
@@ -9278,6 +9289,57 @@ static int test_attached_geometry_contract(void)
     return fails;
 }
 
+static int test_attached_nested_boundaries(void)
+{
+    static const struct {
+        const char *first;
+        const char *rest;
+        size_t limit;
+        int styled;
+        const char *writes[8];
+        size_t count;
+    } cases[] = {
+        {"See&nbsp;**_https://x/a_**", "end", 15, 0, {"See https://x/a", " ", "end", "\n"}, 4},
+        {"label=*foo", "**ok** abc* end", 6, 0, {"label=", " ", "ok", " ", "abc", " ", "end", "\n"}, 8},
+        {"label=*foo", "**ok** abc* end", 5, 0, {"label", " ", "ok", " ", "abc", " ", "end", "\n"}, 8},
+        {"label=*foo", "**ok** abc* end", 7, 0, {"label=f", " ", "ok", " ", "abc", " ", "end", "\n"}, 8},
+        {"label=*foo", "**ok** abc* end", 6, 1,
+         {"label=", " ", "\033[0m\033[1m\033[3m\033[1;35mok", "\033[0m\033[3m\033[34m ", "abc", "\033[0m ", "end", "\n"}, 8}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memset(&cap, 0, sizeof(cap));
+        opts.ansi_mode = cases[i].styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += expect(mdf_set_word_buffer(inst, cases[i].limit, 1) == MDF_OK, cases[i].first);
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].first);
+        fails += expect(!cap.write_count && !cap.trace_count, "attached word awaits its boundary");
+        fails += feed_checked_byte(inst, &sink, &cap, " ");
+        fails += expect_write_sequence(&cap, cases[i].writes, 1, cases[i].first);
+        fails += expect_trace_matches_writes(&cap, cases[i].first);
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].rest);
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, cases[i].rest);
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count, cases[i].rest);
+        fails += expect_trace_matches_writes(&cap, cases[i].rest);
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
 static int test_truncated_emphasis_contract(void)
 {
     static const struct {
@@ -11496,6 +11558,7 @@ int main(int argc, char **argv)
     fails += test_runtime_width_list_prefix_progress_contract();
     fails += test_runtime_geometry_stream_contract();
     fails += test_attached_geometry_contract();
+    fails += test_attached_nested_boundaries();
     fails += test_truncated_emphasis_contract();
     fails += test_runtime_geometry_pending_contract();
     fails += test_runtime_geometry_midline_contract();
