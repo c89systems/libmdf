@@ -3205,7 +3205,7 @@ mdf_status mdf_set_geometry(mdf *renderer, int width, int margin_left, int margi
         impl->quote_prefix_indent = quote_visible_indent + margin_left;
     }
     if (impl->format == MDF_FORMAT_ANSI &&
-        (ansi_reflow_pending_code(impl) != 0 || ansi_reflow_pending_link(impl) != 0)) {
+        (ansi_reflow_pending_code(impl) != 0 || ansi_reflow_pending_link(impl, 0) != 0)) {
         /* Reflow may have consumed the old decision buffer before an
          * allocation failure.  Do not allow later calls to continue with
          * silently lost input; reset lets the caller replay its source. */

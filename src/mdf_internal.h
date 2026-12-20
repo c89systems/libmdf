@@ -400,7 +400,7 @@ int mdf_emit_buffer_append(mdf_impl *impl, const char *src, size_t len);
 int mdf_emit_buffer_append_cstr(mdf_impl *impl, const char *src);
 int mdf_emit_buffer_commit(mdf_impl *impl, mdf_sink *sink);
 int ansi_reflow_pending_code(mdf_impl *impl);
-int ansi_reflow_pending_link(mdf_impl *impl);
+int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols);
 mdf_status mdf_parser_create(const mdf_options *opts, mdf_parser **out);
 void mdf_parser_enable_incremental_limits(mdf_parser *self);
 const mdf_theme_style *mdf_theme_resolve(const char *name);

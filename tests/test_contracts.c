@@ -3888,6 +3888,12 @@ static int test_attached_urls_in_quotes(void)
 
 static int test_attached_word_storage_decisions(void)
 {
+    static const char *const nested_paren[] = {"Check", " ", "(", "this", " ", "point)", "\n"};
+    static const char *const nested_first[] = {"(", "this", " ", "point)", "\n"};
+    static const char *const nested_brace[] = {
+        "\033[3m\033[34mCheck", " ", "{", "\033[0m\033[1m\033[3m\033[1;35mthis",
+        "\033[0m\033[3m\033[34m ", "point}", "\033[0m", "\n"
+    };
     static const char *const nested_url[] = {"See https://x/a", " ", "end", "\n"};
     static const char *const nested_styled[] = {"See \033[1m\033[3m\033[1;35mhttps://x/a", "\033[0m ", "end", "\n"};
     static const char *const nested_file[] = {"See ", "\033[1m\033[3m\033[1;35mhttps://x/a", "\033[0m ", "end", "\n"};
@@ -3977,6 +3983,10 @@ static int test_attached_word_storage_decisions(void)
         size_t count;
     } cases[] = {
         {"here ABCD*b**yzabcdef more* end", 4096, 10, 0, adjacent_words, 10},
+        {"*Check (**this** point)*", 4096, 80, 0, nested_paren, 7},
+        {"_Check (__this__ point)_", 4096, 80, 0, nested_paren, 7},
+        {"*Check {**this** point}*", 4096, 80, 1, nested_brace, 8},
+        {"*(**this** point)*", 4096, 80, 0, nested_first, 5},
         {"See&nbsp;**_https://x/a_** end", 4096, 80, 0, nested_url, 4},
         {"See&nbsp;**_https://x/a_** end", 4096, 80, 1, nested_styled, 4},
         {"See&nbsp;**_https://x/a_** end", 4, 80, 1, nested_file, 5},
@@ -7462,6 +7472,77 @@ static int test_autolink_punctuation_contract(void)
     fails += expect_output_equals(&cap, "https://example.com/path.\n",
                                   "autolink punctuation remains attached when rendered");
     capture_free(&cap);
+    return fails;
+}
+
+static int test_adjacent_autolink_decisions(void)
+{
+    static const struct {
+        int width;
+        int right;
+        int styled;
+        int resize;
+        const char *prefix;
+        const char *tail;
+        const char *writes[8];
+        size_t before_link;
+        size_t after_close;
+        size_t after_tail;
+        size_t total;
+    } cases[] = {
+        {15, 1, 0, 0, "See *abc*", " now",
+         {"See", " ", "abc", "\n", "https://bar", "\n", "now", "\n"}, 3, 4, 5, 8},
+        {19, 1, 0, 0, "See *abc*", " now",
+         {"See", " ", "abc", "https://bar", "\n", "now", "\n"}, 3, 3, 4, 7},
+        {19, 1, 0, 0, "See *abc*", ". now",
+         {"See", " ", "abc", "\n", "https://bar.", " ", "now", "\n"}, 3, 3, 5, 8},
+        {12, 1, 0, 0, "", ". now",
+         {"https://bar", "\n", ".", " ", "now", "\n"}, 0, 0, 3, 6},
+        {15, 0, 0, 0, "See *abc*", " now",
+         {"See", " ", "abc", "https://bar", " ", "now", "\n"}, 3, 3, 4, 7},
+        {80, 0, 1, 0, "*Hello*", " now",
+         {"\033[3m\033[34mHello", "\033[0m\033[4m\033[1;34mhttps://bar", "\033[0m ", "now", "\n"}, 1, 1, 2, 5},
+        {80, 0, 1, 60, "*Hello*", ". now",
+         {"\033[3m\033[34mHello", "\033[0m\033[4m\033[1;34mhttps://bar\033[0m.", " ", "now", "\n"}, 1, 1, 2, 5}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memset(&cap, 0, sizeof(cap));
+        opts.width = cases[i].width;
+        opts.margin_right = cases[i].right;
+        opts.ansi_mode = cases[i].styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].prefix);
+        fails += feed_checked_byte(inst, &sink, &cap, "<");
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].before_link, "opener decides emphasis");
+        fails += feed_bytewise(inst, &sink, &cap, "https://bar");
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].before_link, "unconfirmed link cannot wrap");
+        fails += feed_checked_byte(inst, &sink, &cap, ">");
+        if (cases[i].resize) fails += expect(mdf_set_width(inst, cases[i].resize) == MDF_OK, "resize pending link");
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].after_close, "confirmed link decides wrap");
+        fails += feed_checked_byte(inst, &sink, &cap, cases[i].tail);
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].after_tail, "separator or punctuation decides link");
+        fails += expect_trace_matches_writes(&cap, "adjacent link decision matches trace");
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].tail + 1);
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish adjacent link");
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].total, "adjacent link preserves layout and styles");
+        fails += expect_trace_matches_writes(&cap, "adjacent link stream matches trace");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
     return fails;
 }
 
@@ -11550,6 +11631,7 @@ int main(int argc, char **argv)
     fails += test_osc8_quote_style_contract();
     fails += test_osc8_label_style_contract();
     fails += test_autolink_punctuation_contract();
+    fails += test_adjacent_autolink_decisions();
     fails += test_runtime_width_autolink_margin_contract();
     fails += test_runtime_width_quoted_list_autolink_contract();
     fails += test_runtime_width_autolink_noop_contract();

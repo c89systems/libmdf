@@ -364,15 +364,15 @@ static int ansi_is_closing_punct_char(char c)
     return c == ')' || c == ']' || c == '}';
 }
 
-static int ansi_word_is_opening_punct_only(mdf_impl *impl)
+static int ansi_word_is_opening_punct_only(mdf_impl *impl, mdf_word_storage *word)
 {
     mdf_text_view text;
     size_t i;
 
     /* A retained "(" or "{" cannot establish a standalone opener if
      * part of this word has already been emitted or discarded. */
-    if (impl->word.emitted || impl->word.truncated || !impl->word.len) return 0;
-    text = mdf_text_word(&impl->word);
+    if (word->emitted || word->truncated || !word->len) return 0;
+    text = mdf_text_word(word);
     for (i = 0; i < text.len; i++) {
         switch (((char)ansi_source_byte(impl, text, i))) {
         case '(':
@@ -3393,6 +3393,16 @@ static int ansi_emit_pending_autolink_with_punct(mdf_impl *impl, mdf_sink *sink,
     if (!impl->ansi_pending_autolink_emit_valid) {
         return 0;
     }
+    if (!ansi_terminal_link_wrap(impl) && !ansi_word_fits_here(impl, 1, 0)) {
+        /* Only the pending link can move. If it fills a fresh line too,
+         * preserve the whole address and wrap before the punctuation. */
+        if (ansi_reflow_pending_link(impl, 1) != 0) return -1;
+        if (!ansi_word_fits_here(impl, 1, 0)) {
+            if (ansi_flush_pending_autolink_emit(impl, sink) != 0 ||
+                ansi_emit_newline(impl, sink) != 0) return -1;
+            return ansi_emit_visible_chunk(impl, sink, &c, 1);
+        }
+    }
     if (impl->ansi_pending_style_reset && MDF_ANSI_STYLED(impl)) {
         if (ansi_pending_emit_append_attached(impl, "\033[0m", 4) != 0) {
             mdf_impl_mark_oom(impl);
@@ -4046,6 +4056,9 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
     int consumed;
 
     if (ansi_resolve_inline_boundary(impl, sink) != 0) return -1;
+    /* A real space rules out punctuation attached to the closing angle. */
+    if (impl->ansi_pending_autolink_emit_valid)
+        return ansi_flush_pending_autolink_emit(impl, sink) == 0 ? 1 : -1;
     /* The parser owns the separator, but a space already rules out ://. */
     if (ansi_scheme_pending(impl)) return ansi_flush_word(impl, sink) == 0 ? 1 : -1;
     /* A space after ] or inside <...> rejects the link. Restore the
@@ -5681,35 +5694,44 @@ static void ansi_update_visible_url_fit(mdf_impl *impl, const char *s, size_t le
     ansi_update_visible_output_state(impl, "\342\200\246", 3);
 }
 
-static int ansi_capture_autolink_reflow(mdf_impl *impl, mdf_sink *sink,
-                                        const char *text, size_t text_len)
+/* Initial placement and resize use the same visible columns. The
+ * destination bytes may include a hidden scheme or multibyte runes. */
+static size_t ansi_autolink_columns(const char *text, size_t len, size_t cols, int limit, size_t *start)
 {
-    const char *saved_pending_inline_style;
-    const char *saved_active_inline_style;
-    int limit;
+    *start = 0;
+    if (limit <= 0 || cols <= (size_t)limit) return cols;
+    *start = url_visible_fit_start(text, len, limit);
+    return *start ? visible_cols(text + *start, len - *start) : (size_t)limit;
+}
 
-    saved_pending_inline_style = impl->ansi_pending_inline_style;
-    saved_active_inline_style = impl->ansi_active_inline_style;
-    limit = ansi_content_limit(impl);
-    if (ansi_terminal_link_wrap(impl)) limit = 0;
-    if (ansi_ensure_left_margin(impl, sink) != 0 ||
-        mdf_emit_buffer_reset(impl) != 0 ||
-        (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append_cstr(impl, mdf_theme_link_text(impl)) != 0) ||
+static int ansi_autolink_needs_wrap(mdf_impl *impl, size_t cols)
+{
+    /* A separator can already have been emitted before a resize. With
+     * no separator, keep terminal autowrap for zero-right-margin links. */
+    return (!ansi_terminal_link_wrap(impl) || impl->ansi_prev_char == ' ') &&
+           impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
+           !ansi_word_fits_here(impl, cols, 0);
+}
+
+/* Retain the reset with the link it precedes. Punctuation or a resize
+ * can still change this emission before it reaches the sink. */
+static int ansi_capture_autolink(mdf_impl *impl, const char *text, size_t text_len, int limit)
+{
+    int styled;
+
+    styled = MDF_ANSI_STYLED(impl);
+    if (mdf_emit_buffer_reset(impl) != 0 ||
+        (styled && impl->ansi_pending_style_reset && mdf_emit_buffer_append_cstr(impl, "\033[0m") != 0) ||
+        (styled && mdf_emit_buffer_append_cstr(impl, mdf_theme_link_text(impl)) != 0) ||
         ansi_emit_buffer_append_url_fit(impl, text, text_len, limit) != 0 ||
         ansi_pending_emit_append(impl, impl->emit_buf, impl->emit_len) != 0 ||
         mdf_emit_buffer_reset(impl) != 0) {
-        impl->ansi_pending_inline_style = saved_pending_inline_style;
-        impl->ansi_active_inline_style = saved_active_inline_style;
         mdf_impl_mark_oom(impl);
         return -1;
     }
+    if (impl->ansi_pending_style_reset) impl->quote_text_open = 0;
+    impl->ansi_pending_style_reset = styled;
     ansi_update_visible_url_fit(impl, text, text_len, limit);
-    impl->ansi_pending_inline_style = saved_pending_inline_style != NULL ?
-                                      saved_pending_inline_style : saved_active_inline_style;
-    impl->ansi_active_inline_style = NULL;
-    if (MDF_ANSI_STYLED(impl)) {
-        impl->ansi_pending_style_reset = 1;
-    }
     return 0;
 }
 
@@ -7534,42 +7556,27 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
                                    int reset_before_link_style)
 {
     int limit;
-    size_t fitted_len;
+    size_t fitted_cols;
     size_t start;
     size_t total_cols;
     int is_email;
     const char *saved_pending_inline_style;
     const char *saved_active_inline_style;
 
-    start = 0;
-    fitted_len = text_len;
-    limit = ansi_content_limit(impl);
+    limit = ansi_terminal_link_wrap(impl) ? 0 : ansi_content_limit(impl);
     total_cols = visible_cols(text, text_len);
+    fitted_cols = ansi_autolink_columns(text, text_len, total_cols, limit, &start);
     is_email = autolink_is_email(text, text_len);
-    if (ansi_terminal_link_wrap(impl)) limit = 0;
-    if (limit > 0) {
-        if ((int)total_cols > limit) {
-            start = url_visible_fit_start(text, text_len, limit);
-        }
-        if (start > 0) {
-            fitted_len = text_len - start;
-        } else if ((int)total_cols > limit) {
-            fitted_len = (size_t)limit;
-        }
-    }
-    if (impl->opts.osc8) {
-        if (ansi_flush_word(impl, sink) != 0) return -1;
-        if (ansi_flush_pending_space_for(impl, sink, fitted_len) != 0) return -1;
-        if (impl->opts.width > 0 && impl->ansi_col > 0 &&
-            impl->ansi_col + (int)fitted_len > impl->opts.width &&
-            ansi_emit_newline(impl, sink) != 0) return -1;
-        if (text_len > 0 && ansi_ensure_left_margin(impl, sink) != 0) return -1;
-        if (ansi_begin_osc8_link(impl, sink, is_email ? "mailto:" : "", text, text_len) != 0) return -1;
-    } else {
-        if (ansi_flush_pending_space_for(impl, sink, fitted_len) != 0) return -1;
-        if (text_len > 0 && ansi_ensure_left_margin(impl, sink) != 0) return -1;
-    }
-    if (reset_before_link_style &&
+    /* Closed emphasis can leave an occupied line without a pending
+     * space. Decide placement at '>' before emitting any link style. */
+    if (ansi_flush_pending_space_for(impl, sink, fitted_cols) != 0) return -1;
+    if (ansi_autolink_needs_wrap(impl, fitted_cols) && ansi_emit_newline(impl, sink) != 0) return -1;
+    if (text_len > 0 && ansi_ensure_left_margin(impl, sink) != 0) return -1;
+    if (impl->opts.osc8 &&
+        ansi_begin_osc8_link(impl, sink, is_email ? "mailto:" : "", text, text_len) != 0) return -1;
+    /* A link can be the first content of an open span. Only a style
+     * already sent to the terminal needs a reset before the link. */
+    if (reset_before_link_style && impl->ansi_active_inline_style &&
         MDF_ANSI_STYLED(impl) &&
         impl->ansi_col > ansi_current_prefix_width(impl)) {
         impl->ansi_pending_style_reset = 1;
@@ -7643,19 +7650,8 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
             return -1;
         }
         ansi_pending_emit_clear(impl);
-        impl->ansi_pending_emit_start_col = impl->ansi_col;
-        impl->ansi_pending_autolink_emit_valid = 0;
-        if (mdf_emit_buffer_reset(impl) != 0 ||
-            (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append_cstr(impl, mdf_theme_link_text(impl)) != 0) ||
-            mdf_emit_buffer_append(impl, text, text_len) != 0 ||
-            ansi_pending_emit_append(impl, impl->emit_buf, impl->emit_len) != 0 ||
-            mdf_emit_buffer_reset(impl) != 0) {
-            impl->ansi_pending_inline_style = saved_pending_inline_style;
-            impl->ansi_active_inline_style = saved_active_inline_style;
-            mdf_impl_mark_oom(impl);
-            return -1;
-        }
-        if (ansi_pending_link_store(impl, text, text_len, 1, 0) != 0) {
+        if (ansi_pending_link_store(impl, text, text_len, 1, 0) != 0 ||
+            ansi_capture_autolink(impl, text, text_len, 0) != 0) {
             impl->ansi_pending_inline_style = saved_pending_inline_style;
             impl->ansi_active_inline_style = saved_active_inline_style;
             mdf_impl_mark_oom(impl);
@@ -7666,7 +7662,6 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
         impl->ansi_pending_link_state.inline_style =
             saved_pending_inline_style != NULL ? saved_pending_inline_style : saved_active_inline_style;
         impl->ansi_pending_autolink_emit_valid = 1;
-        ansi_update_visible_output_state(impl, text, text_len);
     } else if (ansi_write_visible(impl, sink, text, text_len) != 0) {
         impl->ansi_pending_inline_style = saved_pending_inline_style;
         impl->ansi_active_inline_style = saved_active_inline_style;
@@ -7938,7 +7933,7 @@ int ansi_reflow_pending_code(mdf_impl *impl)
     return ansi_store_pending_inline_code(impl, code, code_len, &state);
 }
 
-int ansi_reflow_pending_link(mdf_impl *impl)
+int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols)
 {
     ansi_pending_emit_sink pending;
     mdf_sink capture_sink;
@@ -7980,31 +7975,19 @@ int ansi_reflow_pending_link(mdf_impl *impl)
     impl->opts.write_trace.emit = NULL;
     if (kind == 1) {
         size_t display_cols;
+        size_t fit_start;
         int limit;
 
-        /* The separator before this deferred link may already be committed.
-         * Re-evaluate the link at that cursor, but do not replay the
-         * separator merely to ask the normal pending-space path to wrap. */
-        display_cols = visible_cols(impl->ansi_pending_link, link_len);
-        limit = ansi_content_limit(impl);
-        if (ansi_terminal_link_wrap(impl)) limit = 0;
-        if (limit > 0 && display_cols > (size_t)limit) {
-            size_t fit_start;
-
-            fit_start = url_visible_fit_start(impl->ansi_pending_link, link_len, limit);
-            display_cols = fit_start > 0 ?
-                           visible_cols(impl->ansi_pending_link + fit_start, link_len - fit_start) :
-                           (size_t)limit;
-        }
-        wrapped = impl->opts.width > 0 &&
-                  impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
-                  impl->ansi_col + (int)display_cols > impl->opts.width;
-        if (wrapped && ansi_emit_newline(impl, &capture_sink) != 0) {
+        limit = ansi_terminal_link_wrap(impl) ? 0 : ansi_content_limit(impl);
+        display_cols = ansi_autolink_columns(impl->ansi_pending_link, link_len,
+                                             visible_cols(impl->ansi_pending_link, link_len),
+                                             limit, &fit_start);
+        wrapped = ansi_autolink_needs_wrap(impl, display_cols + trailing_cols);
+        if ((wrapped && ansi_emit_newline(impl, &capture_sink) != 0) ||
+            ansi_ensure_left_margin(impl, &capture_sink) != 0) {
             rc = -1;
         } else {
-            rc = ansi_capture_autolink_reflow(impl, &capture_sink,
-                                               impl->ansi_pending_link,
-                                               link_len);
+            rc = ansi_capture_autolink(impl, impl->ansi_pending_link, link_len, limit);
         }
     } else {
         ansi_sim_input inputs[3];
@@ -9121,10 +9104,14 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
         impl->inline_emph_count++;
     } else {
         impl->inline_emph_close_count++;
+        /* In *Check (**this** point)* the first star after '(' can
+         * still start a nested run. Let the next byte settle the run
+         * before closing the outer style. */
         if (impl->inline_emph_close_count == impl->inline_emph_count &&
             !(impl->inline_emph_streaming >= 2 &&
               impl->ansi_pending_space &&
-              impl->word.len == 0)) {
+              impl->word.len == 0) &&
+            !ansi_word_is_opening_punct_only(impl, ansi_emphasis_payload(impl))) {
             if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
         }
     }
@@ -9741,7 +9728,7 @@ reprocess_inline_char:
                 }
                 impl->ansi_literal_underscore_run = 1;
             } else if (c == '*' || c == '_') {
-                if (ansi_word_is_opening_punct_only(impl)) {
+                if (ansi_word_is_opening_punct_only(impl, &impl->word)) {
                     if (ansi_flush_word(impl, sink) != 0) return -1;
                 }
                 ansi_begin_inline_emphasis(impl, c);
