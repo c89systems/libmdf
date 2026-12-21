@@ -115,6 +115,7 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
 static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len, int literal_brackets);
 static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink *sink);
 static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, char next);
+static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim);
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink);
 static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink);
 enum ansi_url_boundary { ANSI_URL_CONTINUES, ANSI_URL_END, ANSI_URL_ATTACHED_SUFFIX };
@@ -445,7 +446,7 @@ static int ansi_word_in_url(const mdf_word_storage *word)
 /* Nonbreaking whitespace restarts recognition without splitting layout. */
 static int ansi_word_contains_url(const mdf_word_storage *word)
 {
-    return word->emitted_url || word->previous_url || ansi_word_in_url(word);
+    return word->emitted_url || mdf_word_layout_url_prefix(word, word->len);
 }
 
 static size_t ansi_source_url_prefix(mdf_impl *impl, mdf_text_view text)
@@ -458,13 +459,7 @@ static size_t ansi_source_url_prefix(mdf_impl *impl, mdf_text_view text)
     if (piece->word && piece->offset == 0) {
         /* A styled slice can end before a nonbreaking suffix. Its prefix
          * must not depend on how many bytes fit in a file-backed read. */
-        if (piece->word->previous_url) return piece->word->previous_url;
-        n = piece->word->head_len;
-        if (piece->len < piece->word->len) {
-            if (piece->len <= piece->word->head_offset) return 0;
-            if (n > piece->len - piece->word->head_offset) n = piece->len - piece->word->head_offset;
-        }
-        return mdf_word_url_prefix(piece->word->head, n);
+        return mdf_word_layout_url_prefix(piece->word, piece->len);
     }
     n = piece->len;
     if (n < 2) return 0;
@@ -3947,6 +3942,7 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
     int run;
     int count;
     int inner;
+    int outer;
     int i;
 
     run = impl->inline_emph_close_count;
@@ -3955,6 +3951,9 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
      * Partial URL styling is intentionally unsupported. Emit the literal
      * run in source order without searching ahead for a better match. */
     count = boundary == ANSI_URL_CONTINUES ? 0 : ansi_url_closer_count(impl);
+    outer = impl->inline_url_outer_count;
+    impl->inline_url_outer_count = 0;
+    if (outer && run + outer != ansi_url_inner_count(impl) + impl->inline_emph_count) count = 0;
     for (i = 0; i < run - count; i++) {
         if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, ansi_url_delimiter_at(impl, i)) != 0)
             return -1;
@@ -3967,7 +3966,13 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
         if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, impl->inline_url_punct) != 0) return -1;
         impl->inline_url_punct = 0;
     }
-    if (!count) return 0;
+    if (!count) {
+        for (i = 0; i < outer; i++) {
+            if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, impl->inline_emph_delim) != 0)
+                return -1;
+        }
+        return 0;
+    }
     charged = ansi_word_charge(impl);
     if (charged >= ansi_word_limit(impl)) impl->inline_url_punct = 0;
     inner = ansi_url_inner_count(impl);
@@ -3995,9 +4000,8 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
     if (punct && boundary == ANSI_URL_END && ansi_terminal_link_wrap(impl) && impl->word.emitted == charged) {
         if (ansi_emit_visible_source(impl, sink, mdf_text_memory(&punct, 1), 1) != 0) return -1;
         impl->word.emitted++;
-        return 0;
-    }
-    return punct ? ansi_write_visible_char(impl, sink, punct) : 0;
+    } else if (punct && ansi_write_visible_char(impl, sink, punct) != 0) return -1;
+    return outer ? ansi_inline_close_streamed_emphasis(impl, sink) : 0;
 }
 
 /* A rejected entity is a query continuation. Only the matching prefix
@@ -4016,9 +4020,25 @@ static int ansi_restore_url_entity(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
+/* In *one**two* the final single closer settles two adjacent italic
+ * spans. Only the current word is still pending. Never restyle a nested
+ * span whose first word has already been emitted. */
+static int ansi_resolve_adjacent_emphasis(mdf_impl *impl, mdf_sink *sink)
+{
+    if (impl->inline_emph_nested_close_count != 1 || impl->inline_emph_nested_count != 2 ||
+        impl->inline_emph_count != 1 || impl->inline_emph_nested_delim != impl->inline_emph_delim ||
+        !impl->word.emitted || impl->inline_emph_nested_saw_space) return 0;
+    impl->inline_emph_nested_count = 0;
+    impl->inline_emph_nested_close_count = 0;
+    impl->inline_emph_nested_delim = 0;
+    if (MDF_ANSI_STYLED(impl)) impl->ansi_pending_inline_style = ansi_inline_emphasis_prefix(impl, 1, NULL, 0);
+    return ansi_inline_close_streamed_emphasis(impl, sink);
+}
+
 static int ansi_resolve_inline_boundary(mdf_impl *impl, mdf_sink *sink)
 {
     if (impl->ansi_emph_marker_pending && ansi_resolve_emph_marker(impl, sink, ' ') != 0) return -1;
+    if (impl->inline_mode == 5 && ansi_resolve_adjacent_emphasis(impl, sink) != 0) return -1;
     /* Commit the first word of an attached nested span at its boundary.
      * Its opener cannot be put back after the word reaches the sink. */
     if (impl->inline_mode == 5 && impl->inline_emph_after_word &&
@@ -8854,6 +8874,33 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     return 0;
 }
 
+/* A pair inside single emphasis can open strong text. For the first
+ * word the second marker already commits its prefix. In later words
+ * the pair may still be a surplus closer (*hello world**), so leave
+ * that run for the next byte or boundary. */
+static int ansi_resolve_single_marker(mdf_impl *impl, mdf_sink *sink, char next)
+{
+    char marker;
+
+    marker = impl->inline_emph_delim;
+    impl->ansi_emph_marker_pending = 0;
+    if (!impl->inline_emph_close_count && !impl->inline_emph_nested_delim) {
+        if (next != marker) return ansi_inline_close_streamed_emphasis(impl, sink);
+        if (impl->inline_emph_streaming >= 2) impl->inline_emph_close_count = 1;
+        else if (ansi_begin_nested_style(impl, sink, marker) != 0) return -1;
+        impl->ansi_emph_marker_pending = marker;
+        return 0;
+    }
+    /* Content confirms the nested opener. A third marker in
+     * *one***two** instead starts an adjacent strong span. */
+    if (next != marker && !isspace((unsigned char)next)) return 0;
+    if (impl->inline_emph_close_count) return ansi_inline_close_streamed_emphasis(impl, sink);
+    if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
+    if (next != marker) return ansi_write_visible_char(impl, sink, marker);
+    ansi_begin_inline_emphasis(impl, marker);
+    return 0;
+}
+
 /* Neither an identifier suffix nor an attached inner closer can be
  * decided by a token cut. Escaped markers bypass this decision entirely. */
 static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, char next)
@@ -8861,6 +8908,7 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, char next)
     char marker;
 
     marker = impl->ansi_emph_marker_pending;
+    if (marker == impl->inline_emph_delim) return ansi_resolve_single_marker(impl, sink, next);
     if (impl->inline_emph_nested_delim && next == impl->inline_emph_delim) return 0;
     impl->ansi_emph_marker_pending = 0;
     if (next == impl->inline_emph_delim) return ansi_begin_nested_style(impl, sink, marker);
@@ -9132,6 +9180,13 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
         impl->inline_emph_close_count == 0 &&
         impl->inline_emph_count < 3) {
         impl->inline_emph_count++;
+    } else if (impl->inline_emph_count == 1 && impl->inline_emph_streaming &&
+               !impl->inline_emph_after_word && !impl->inline_emph_nested_delim &&
+               !impl->inline_emph_close_count && ansi_emphasis_payload(impl)->len) {
+        /* In *Use:**bold** here* the next marker opens strong emphasis.
+         * A different byte or a real boundary closes the single style.
+         * Attached spans (a*b**c*) keep their adjacent-span rule. */
+        impl->ansi_emph_marker_pending = impl->inline_emph_delim;
     } else {
         impl->inline_emph_close_count++;
         /* In *Check (**this** point)* the first star after '(' can
@@ -9878,7 +9933,14 @@ reprocess_inline_char:
             }
             break;
         case 5:
-            if (impl->ansi_emph_marker_pending && ansi_resolve_emph_marker(impl, sink, c) != 0) return -1;
+            if (impl->ansi_emph_marker_pending) {
+                if (ansi_resolve_emph_marker(impl, sink, c) != 0) return -1;
+                if (impl->inline_mode != 5) goto reprocess_inline_char;
+            }
+            if (impl->inline_emph_nested_close_count == 1 && c != impl->inline_emph_nested_delim) {
+                if (ansi_resolve_adjacent_emphasis(impl, sink) != 0) return -1;
+                if (impl->inline_mode != 5) goto reprocess_inline_char;
+            }
             if ((c == ' ' || c == '\t' || c == '\n') && ansi_empty_attached_emphasis(impl)) {
                 if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
                 break;
@@ -9932,6 +9994,14 @@ ansi_case5_reprocess:
                         if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
                         break;
                     }
+                }
+                /* In **See _https://x_.** the period belongs to the
+                 * outer style. Bound the count by the remaining layers
+                 * and wait for a boundary so a*.*b stays URL data. */
+                if (impl->inline_url_punct && c == impl->inline_emph_delim &&
+                    run + impl->inline_url_outer_count < ansi_url_inner_count(impl) + impl->inline_emph_count) {
+                    impl->inline_url_outer_count++;
+                    break;
                 }
                 boundary = ANSI_URL_CONTINUES;
                 if (ansi_is_quote_char(c)) boundary = ANSI_URL_ATTACHED_SUFFIX;

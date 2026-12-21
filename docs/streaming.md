@@ -178,7 +178,11 @@ After a question mark or exclamation mark, the first space resolves
 the word. Other openers such as `hello*` stay undecided while the parser
 holds trailing whitespace across `mdf_flush()`. A marker with content, such
 as `What?_now_`, still styles that content.
-After a streamed style, a longer closing run stays part of that closer.
+In `*Use:**bold** here*`, the second star after the colon commits `Use:`.
+The following text starts nested strong emphasis. In `*one***two**`, the
+third star instead establishes an adjacent strong span. After an earlier
+word has streamed, the space or end of input in `*hello world**` confirms
+the longer closing run.
 Plain text ends the run. In `*hello world*-test* next`, the first space
 after `-test*` commits `world-test*` and leaves the separator for `next`.
 The existing escape recovery for a malformed mixed run still treats a
@@ -194,7 +198,9 @@ Configure an idle renderer with
 `renderer->set_word_buffer(renderer, memory_bytes, disable_spooling)`:
 zero selects 4096 bytes, and the largest accepted memory limit is 65536 bytes.
 With spooling disabled, a word retains only its memory-limit prefix and drops
-excess bytes until its normal boundary. For example:
+excess bytes until its normal boundary. The parser still tracks delimiters in
+discarded text. Only a complete address prefix within the retained bytes
+can enable terminal autowrap.
 
 ```c
 renderer->set_word_buffer(renderer, 8192, 0); /* spool beyond 8 KiB */
@@ -263,6 +269,11 @@ address for another delimiter. Whitespace, a closing quote, adjacent inline
 code, an explicit link or the end of input can settle a closing run.
 A no-break space or a recognized space or quote entity can also end the
 style. A query such as `*https://x/a*&q=v*` preserves `*&q=v`.
+
+In `**See _https://example.com_.** Done`, the period stays bold and the
+space confirms both closers. The renderer counts only as many markers
+after the punctuation as the outer style requires. If the run continues
+into address text, the markers and punctuation remain literal URL bytes.
 
 The last two rows of the table leave the opening style unmatched. As with other
 streamed emphasis, the next ordinary space emits the word immediately.

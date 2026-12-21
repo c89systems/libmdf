@@ -1948,6 +1948,23 @@ static int test_punctuation_and_attached_wrapping(void)
         {"What?_ Next sentence.", 80, 6, {"What?_", " ", "Next", " ", "sentence.", "\n"}},
         {"What!__ Next", 80, 4, {"What!__", " ", "Next", "\n"}},
         {"What?* Next", 80, 4, {"What?*", " ", "Next", "\n"}},
+        {"*Use:**bold** here*", 80, 6,
+         {"\033[3m\033[34mUse:", "\033[0m\033[1m\033[3m\033[1;35mbold",
+          "\033[0m\033[3m\033[34m ", "here", "\033[0m", "\n"}},
+        {"*Use**bold** here*", 80, 6,
+         {"\033[3m\033[34mUse", "\033[0m\033[1m\033[3m\033[1;35mbold",
+          "\033[0m\033[3m\033[34m ", "here", "\033[0m", "\n"}},
+        {"*one***two** end", 80, 5,
+         {"\033[3m\033[34mone", "\033[0m\033[1m\033[1;37mtwo", "\033[0m ", "end", "\n"}},
+        {"*one**two* end", 80, 5,
+         {"\033[3m\033[34mone", "\033[0m\033[3m\033[34mtwo", "\033[0m ", "end", "\n"}},
+        {"*ab**cd*ef", 80, 4,
+         {"\033[3m\033[34mab", "\033[0m\033[3m\033[34mcd", "\033[0mef", "\n"}},
+        {"**See _https://example.com_.** Done", 80, 7,
+         {"\033[1m\033[1;37mSee", " ", "\033[0m\033[1m\033[3m\033[1;35mhttps://example.com",
+          "\033[0m\033[1m\033[1;37m.", "\033[0m ", "Done", "\n"}},
+        {"***https://x**.* Done", 80, 5,
+         {"\033[1m\033[3m\033[1;35mhttps://x", "\033[0m\033[3m\033[34m.", "\033[0m ", "Done", "\n"}},
         {"What?_yes_ next", 80, 4, {"What?\033[3m\033[34myes", "\033[0m ", "next", "\n"}},
         {"*http://example.com*", 8, 2, {"\033[3m\033[34mhttp://example.com\033[0m", "\n"}},
         {"**https://example.com**", 8, 2, {"\033[1m\033[1;37mhttps://example.com\033[0m", "\n"}},
@@ -3405,9 +3422,26 @@ static int test_styled_word_limits(mdf_options opts, const char *markdown, const
 static int test_discarded_url_span(mdf_options opts)
 {
     static const char *const writes[] = {"http", "\n", "next", "\n"};
+    static const char *const ordinary[] = {"a", "b", "c", "d", "e", "f", "\n", "g", "h", "\n"};
+    static const char *const partial[] = {"h", "t", "t", "p", "s", ":", "\n", "/", "\n"};
+    static const char *const retained[] = {"https://", "\n"};
+    static const struct {
+        const char *input;
+        size_t limit;
+        const char *const *expected;
+        size_t count;
+    } cases[] = {
+        {"abcdefghijk\302\240www.x", 8, ordinary, 9},
+        {"abcdefghijk&nbsp;https://x", 8, ordinary, 9},
+        {"abcdefghijk\302\240www.x\302\240end", 8, ordinary, 9},
+        {"abcdefghijk\302\240https://x?a*b*", 8, ordinary, 9},
+        {"https://x\302\240end", 7, partial, 8},
+        {"https://x\302\240end", 8, retained, 1}
+    };
     mdf_sink sink;
     mdf *inst;
     capture cap;
+    size_t i;
     int fails;
 
     fails = 0;
@@ -3432,6 +3466,20 @@ static int test_discarded_url_span(mdf_options opts)
     fails += expect_trace_matches_writes(&cap, "discarded URL span traces match writes");
     inst->destroy(inst);
     capture_free(&cap);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += expect(mdf_set_word_buffer(inst, cases[i].limit, 1) == MDF_OK, "bound visible word");
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].input);
+        fails += expect(!cap.write_count && !cap.trace_count, "discarded syntax cannot commit the word");
+        fails += feed_checked_byte(inst, &sink, &cap, " ");
+        fails += expect_write_sequence(&cap, cases[i].expected, cases[i].count, cases[i].input);
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, cases[i].input);
+        fails += expect_write_sequence(&cap, cases[i].expected, cases[i].count + 1, cases[i].input);
+        fails += expect_trace_matches_writes(&cap, cases[i].input);
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
     return fails;
 }
 
@@ -9230,6 +9278,14 @@ static int test_html_blockquote_nested_emphasis_contract(void)
                              "font-weight:700;font-style:italic;\">production executive",
                              "html quoted mid-line strong keeps bold italic style");
     capture_free(&cap);
+    st = render_capture(MDF_FORMAT_HTML, &opts, "*Use:**bold** here*\n\n**See _https://example.com_.** Done\n", 1, &cap);
+    fails += expect(st == MDF_OK && !cap.failed, "HTML adjacent nested styles render");
+    fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">bold</span>", "HTML inner strong");
+    fails += expect_contains(cap.out, "font-style:italic;\"> here</span>", "HTML outer emphasis resumes");
+    fails += expect_contains(cap.out, "font-style:italic;\">https://example.com</span>", "HTML inner URL closes");
+    fails += expect_contains(cap.out, "font-weight:700;\">.</span>", "HTML punctuation belongs to outer style");
+    fails += expect_contains(cap.out, "\"> Done</span>", "HTML outer style closes before Done");
+    capture_free(&cap);
     return fails;
 }
 
@@ -9414,6 +9470,16 @@ static int test_inline_layout_decisions(void)
          {"  ", "-", " ", "[X]", " ", "a", "\n", "  ", "      ", "b", "\n"}, 0, 4, 11},
         {"abc **_hello_", "*", "*", 8, 0, 0, 0,
          {"abc", "\n", "hello", "\n"}, 1, 3, 4},
+        {"*Use:*", "*", "bold** here*", 80, 0, 0, 0,
+         {"Use:", "bold", " ", "here", "\n"}, 0, 1, 5},
+        {"Note _Use:_", "_", "bold__ here_", 80, 0, 0, 0,
+         {"Note", " ", "Use:", "bold", " ", "here", "\n"}, 1, 3, 7},
+        {"*foo bar**", "b", "az** test*", 80, 0, 0, 0,
+         {"foo", " ", "bar", "baz", " ", "test", "\n"}, 1, 3, 7},
+        {"**See _https://example.com_.**", " ", "Done", 80, 0, 0, 0,
+         {"See", " ", "https://example.com.", " ", "Done", "\n"}, 1, 3, 6},
+        {"**See _https://x_.**extra_**", " ", "Done", 80, 0, 0, 0,
+         {"See", " ", "https://x_.**extra", " ", "Done", "\n"}, 1, 3, 6},
         {"abc **_hell_", "*", "*", 8, 0, 0, 0,
          {"abc", " ", "hell", "\n"}, 1, 3, 4},
         {"abc **_hello_", "*", "*", 8, 0, 0, 1,

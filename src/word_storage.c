@@ -64,6 +64,20 @@ size_t mdf_word_url_prefix(const unsigned char *s, size_t len)
     return word_prefix_matches(s, len, "http://") ? 7 : 0;
 }
 
+/* The lexical head keeps advancing after truncation so that delimiters
+ * still parse correctly. Only a prefix inside the retained range can
+ * affect wrapping, including before a discarded nonbreaking space. */
+size_t mdf_word_layout_url_prefix(const mdf_word_storage *word, size_t end)
+{
+    size_t n;
+
+    if (word->previous_url) return word->previous_url;
+    if (end <= word->head_offset) return 0;
+    n = end - word->head_offset;
+    if (n > word->head_len) n = word->head_len;
+    return mdf_word_url_prefix(word->head, n);
+}
+
 int mdf_word_pending_scheme(const mdf_word_storage *word)
 {
     return (word->head_len == 4 && (word_prefix_matches(word->head, 4, "ftp:") ||
@@ -85,7 +99,7 @@ static void word_note_syntax(mdf_word_storage *word, unsigned char byte, size_t 
     }
     if (byte == ' ' || byte == '\t' || space < 0) {
         if (!word->previous_url)
-            word->previous_url = (unsigned char)mdf_word_url_prefix(word->head, word->head_len);
+            word->previous_url = (unsigned char)mdf_word_layout_url_prefix(word, offset);
         word->head_offset = offset + 1;
         word->head_len = 0;
         return;

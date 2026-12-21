@@ -51,6 +51,7 @@ typedef struct mdf_text_view {
 
 struct mdf_impl;
 size_t mdf_word_url_prefix(const unsigned char *s, size_t len);
+size_t mdf_word_layout_url_prefix(const mdf_word_storage *word, size_t end);
 int mdf_word_pending_scheme(const mdf_word_storage *word);
 int mdf_word_append(struct mdf_impl *impl, mdf_word_storage *word, const char *src, size_t len);
 /* Include an earlier segment in this word's memory and spool budgets. */

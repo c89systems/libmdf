@@ -283,6 +283,7 @@ typedef struct mdf_impl {
     int inline_emph_count;
     int inline_emph_close_count;
     char inline_url_punct; /* One possible sentence mark after a closing run. */
+    unsigned char inline_url_outer_count; /* Outer markers after that mark. */
     int inline_emph_pending;
     int inline_emph_after_word;
     int inline_emph_parenthesized;
