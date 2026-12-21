@@ -202,6 +202,12 @@ excess bytes until its normal boundary. The parser still tracks delimiters in
 discarded text. Only a complete address prefix within the retained bytes
 can enable terminal autowrap.
 
+Inside emphasis, a possible link can release the preceding text immediately.
+If the link turns out to be literal, those emitted bytes still count toward
+the same word limit. With a four-byte limit and spooling disabled,
+the first `[` in `*abcd[0][1][2]* next` releases `abcd`. The bracketed text
+is discarded and `next` gets its own budget.
+
 ```c
 renderer->set_word_buffer(renderer, 8192, 0); /* spool beyond 8 KiB */
 renderer->set_word_buffer(renderer, 4096, 1); /* truncate beyond 4 KiB */
@@ -274,6 +280,10 @@ In `**See _https://example.com_.** Done`, the period stays bold and the
 space confirms both closers. The renderer counts only as many markers
 after the punctuation as the outer style requires. If the run continues
 into address text, the markers and punctuation remain literal URL bytes.
+If the run grows too long to close only the outer style, it can still
+close the entire span. In `***https://x/a(*foo*)*** next`, the two stars
+inside the parentheses stay literal and the final three close both styles
+before `next`.
 
 The last two rows of the table leave the opening style unmatched. As with other
 streamed emphasis, the next ordinary space emits the word immediately.

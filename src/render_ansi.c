@@ -8818,16 +8818,24 @@ static int ansi_resume_outer_style(mdf_impl *impl, const char *closed_style)
     return 0;
 }
 
-static int ansi_close_nested_emphasis(mdf_impl *impl, mdf_sink *sink, int skip_extra)
+/* A change of style or a possible link decides the preceding segment
+ * immediately. Only a confirmed link or word boundary resets its budget.
+ * Rejected labels and autolinks recover into the same charged word. */
+static int ansi_emit_emphasis_segment(mdf_impl *impl, mdf_sink *sink)
 {
-    const char *closed_style;
     size_t charged;
 
-    /* A nested closer decides the styled segment. Emit it now and keep
-     * its byte count until a real word boundary, even after truncation. */
     charged = ansi_word_charge(impl);
     if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
     ansi_carry_word_charge(impl, charged);
+    return 0;
+}
+
+static int ansi_close_nested_emphasis(mdf_impl *impl, mdf_sink *sink, int skip_extra)
+{
+    const char *closed_style;
+
+    if (ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
     closed_style = MDF_ANSI_STYLED(impl) ? ansi_inline_emphasis_prefix(impl, 1, NULL, 0) : NULL;
     if (!skip_extra) impl->inline_emph_nested_delim = 0;
     impl->inline_emph_nested_count = 0;
@@ -8841,13 +8849,9 @@ static int ansi_close_nested_emphasis(mdf_impl *impl, mdf_sink *sink, int skip_e
  * as for a pair of separately opened nested styles. */
 static int ansi_close_triple_part(mdf_impl *impl, mdf_sink *sink, int count)
 {
-    size_t charged;
-
-    charged = ansi_word_charge(impl);
     impl->inline_emph_close_count = 0;
-    if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
+    if (ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
     impl->inline_emph_count -= count;
-    ansi_carry_word_charge(impl, charged);
     return ansi_resume_outer_style(impl, mdf_theme_emphasis_strong(impl));
 }
 
@@ -9861,7 +9865,7 @@ reprocess_inline_char:
                     impl->inline_mode = 5;
                     if (ansi_resolve_url_delimiter(impl, sink, ANSI_URL_END) != 0) return -1;
                     if (impl->inline_mode == 5) {
-                        if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
+                        if (ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
                         impl->inline_mode = 11;
                     } else {
                         if (ansi_end_word_before_inline(impl, sink) != 0) return -1;
@@ -10012,6 +10016,19 @@ ansi_case5_reprocess:
                 if (impl->inline_url_punct && c == impl->inline_emph_delim &&
                     run + impl->inline_url_outer_count < ansi_url_inner_count(impl) + impl->inline_emph_count) {
                     impl->inline_url_outer_count++;
+                    break;
+                }
+                /* In ***https://x/a(*foo*)*** the last star rules out
+                 * split closers. Only the earlier *) is literal. Keep
+                 * the contiguous run after it as a possible full closer. */
+                if (impl->inline_url_outer_count && c == impl->inline_emph_delim &&
+                    c == ansi_url_delimiter_at(impl, 0)) {
+                    int trailing;
+
+                    trailing = impl->inline_url_outer_count;
+                    impl->inline_url_outer_count = 0;
+                    if (ansi_resolve_url_delimiter(impl, sink, ANSI_URL_CONTINUES) != 0) return -1;
+                    impl->inline_emph_close_count = trailing + 1;
                     break;
                 }
                 boundary = ANSI_URL_CONTINUES;
@@ -10207,13 +10224,13 @@ ansi_case5_content:
                     break;
                 }
                 impl->inline_url_bracket = context == ANSI_URL_TEXT;
-                if (!impl->inline_url_bracket && ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
+                if (!impl->inline_url_bracket && ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
                 impl->inline_mode = 10;
                 impl->inline_text_len = 0;
                 impl->inline_url_len = 0;
             } else if (c == '<') {
                 if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
-                if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
+                if (ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
                 impl->inline_mode = 13;
                 impl->inline_url_len = 0;
             } else if (c == '\\') {

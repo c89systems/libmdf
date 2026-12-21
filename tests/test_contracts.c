@@ -1671,6 +1671,11 @@ static int test_truncated_word_decisions(void)
         {"www.a*b*c_aa___", " ", "ok next", 8, {"www.a*b*", " ", "ok", " ", "next", "\n"}},
         {"www.a*bc_x*_1", " ", "ok next", 8, {"www.a*bc", " ", "ok", " ", "next", "\n"}},
         {"abcd**_ef", " ", "gh_** next", 4, {"abcd", " ", "gh", " ", "next", "\n"}},
+        {"*abcd", "[", "0][1][2]* ok next", 4, {"abcd", " ", "ok", " ", "next", "\n"}},
+        {"*abcd", "<", "xyz>* ok next", 4, {"abcd", " ", "ok", " ", "next", "\n"}},
+        {"*abcd", "[", "a b]* next", 4, {"abcd", " ", "b]", " ", "next", "\n"}},
+        {"*abcd", "[", "x](y)*", 4, {"abcd", "x", " ", "(y)", "\n"}},
+        {"*abcd", "<", "https://x>word* next", 4, {"abcd", "https://x", "word", " ", "next", "\n"}},
         {"*ab*?", " ", "xyz end", 4, {"ab?", " ", "xyz", " ", "end", "\n"}},
         {"*ab*?", "n", "ext end", 4, {"ab?", "next", " ", "end", "\n"}},
         {"**ab**?!", "n", "ext end", 4, {"ab?!", "next", " ", "end", "\n"}},
@@ -1986,6 +1991,10 @@ static int test_punctuation_and_attached_wrapping(void)
         {"***https://x/a* b**", 80, 5,
          {"\033[1m\033[3m\033[1;35mhttps://x/a", "\033[0m\033[1m\033[1;37m ", "b", "\033[0m", "\n"}},
         {"***https://x/a**.b***", 80, 2, {"\033[1m\033[3m\033[1;35mhttps://x/a**.b\033[0m", "\n"}},
+        {"***https://x/a(*foo*)***", 8, 2, {"\033[1m\033[3m\033[1;35mhttps://x/a(*foo*)\033[0m", "\n"}},
+        {"___https://x/a(_foo_)___", 8, 2, {"\033[1m\033[3m\033[1;35mhttps://x/a(_foo_)\033[0m", "\n"}},
+        {"***https://x/a**.***", 8, 2, {"\033[1m\033[3m\033[1;35mhttps://x/a**.\033[0m", "\n"}},
+        {"***https://x/a*)****", 8, 2, {"\033[1m\033[3m\033[1;35mhttps://x/a*)*\033[0m", "\n"}},
         {"https://x/a\343\200\200*italic* next", 80, 4,
          {"https://x/a\343\200\200\033[3m\033[34mitalic", "\033[0m ", "next", "\n"}},
         {"*foo https://x/a*. end", 80, 6,
@@ -3534,6 +3543,10 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "*abc*<def>", "abc<def>");
     fails += test_styled_word_limits(opts, "*abc*[x]", "abc[x]");
     fails += test_styled_word_limits(opts, "*abc*[x]z", "abc[x]z");
+    fails += test_styled_word_limits(opts, "*abcd[0][1][2]*", "abcd[0][1][2]");
+    fails += test_styled_word_limits(opts, "*abcd\\[0\\]\\[1\\]*", "abcd[0][1]");
+    fails += test_styled_word_limits(opts, "a*bcd[0][1][2]*", "abcd[0][1][2]");
+    fails += test_styled_word_limits(opts, "**ab[0]<tag>[1]**", "ab[0]<tag>[1]");
     fails += test_styled_word_limits(opts, "*abc*([x]z", "abc([x]z");
     fails += test_styled_word_limits(opts, "*abc*{xyz}*ok*", "abc{xyz}ok");
     fails += test_styled_word_limits(opts, "*abc*(xyz)*ok*", "abc(xyz)ok");
@@ -9587,6 +9600,10 @@ static int test_inline_layout_decisions(void)
          {"See", " ", "https://example.com.", " ", "Done", "\n"}, 1, 3, 6},
         {"**See _https://x_.**extra_**", " ", "Done", 80, 0, 0, 0,
          {"See", " ", "https://x_.**extra", " ", "Done", "\n"}, 1, 3, 6},
+        {"***https://x/a(*foo*)***", " ", "next", 80, 0, 0, 0,
+         {"https://x/a(*foo*)", " ", "next", "\n"}, 0, 1, 4},
+        {"***https://x/a(*foo*)***", " ", "next", 80, 0, 0, 1,
+         {"\033[1m\033[3m\033[1;35mhttps://x/a(*foo*)\033[0m", " ", "next", "\n"}, 0, 1, 4},
         {"abc **_hell_", "*", "*", 8, 0, 0, 0,
          {"abc", " ", "hell", "\n"}, 1, 3, 4},
         {"abc **_hello_", "*", "*", 8, 0, 0, 1,
