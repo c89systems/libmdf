@@ -3888,6 +3888,19 @@ static int test_attached_urls_in_quotes(void)
 
 static int test_attached_word_storage_decisions(void)
 {
+    static const char *const ssh[] = {"ssh://example.org/xyz", " ", "hi", "\n"};
+    static const char *const ssh_period[] = {"\033[4m\033[1;34mssh://example.org/xy\033[0m.", " ", "hi", "\n"};
+    static const char *const bare_ssh[] = {"ssh:", "\n", "//example.org/xyz", " ", "hi", "\n"};
+    static const char *const nested_list[] = {"-", " ", "http://x.", " ", "next", "\n"};
+    static const char *const styled_list[] = {
+        "\033[36m-", "\033[0m", " ", "\033[0m\033[1m\033[3m\033[1;35mhttp://x", "\033[0m.", " ", "next", "\n"
+    };
+    static const char *const styled_list_spooled[] = {
+        "\033[36m-", "\033[0m", " ", "\033[0m\033[1m\033[3m\033[1;35mhttp", "://x", "\033[0m.", " ", "next", "\n"
+    };
+    static const char *const styled_midline[] = {
+        "Word", " ", "\033[0m", "\n", "\033[1m\033[3m\033[1;35mhttp://x", "\033[0m.", "\n", "next", "\n"
+    };
     static const char *const nested_paren[] = {"Check", " ", "(", "this", " ", "point)", "\n"};
     static const char *const nested_first[] = {"(", "this", " ", "point)", "\n"};
     static const char *const nested_brace[] = {
@@ -3983,6 +3996,13 @@ static int test_attached_word_storage_decisions(void)
         size_t count;
     } cases[] = {
         {"here ABCD*b**yzabcdef more* end", 4096, 10, 0, adjacent_words, 10},
+        {"<ssh://example.org/xyz> hi", 4096, 10, 0, ssh, 4},
+        {"<ssh://example.org/xy>. hi", 4096, 10, 1, ssh_period, 4},
+        {"ssh://example.org/xyz hi", 4096, 10, 0, bare_ssh, 6},
+        {"- **_http://x_**. next", 4096, 10, 0, nested_list, 6},
+        {"- **_http://x_**. next", 4096, 10, 1, styled_list, 8},
+        {"- **_http://x_**. next", 4, 10, 1, styled_list_spooled, 9},
+        {"Word **_http://x_**. next", 4096, 13, 1, styled_midline, 9},
         {"*Check (**this** point)*", 4096, 80, 0, nested_paren, 7},
         {"_Check (__this__ point)_", 4096, 80, 0, nested_paren, 7},
         {"*Check {**this** point}*", 4096, 80, 1, nested_brace, 8},
@@ -9370,6 +9390,52 @@ static int test_attached_geometry_contract(void)
     return fails;
 }
 
+static int test_nested_opener_prefix(void)
+{
+    static const struct {
+        const char *markers;
+        size_t limit;
+        const char *writes[3];
+        size_t count;
+    } cases[] = {
+        {"****", 4, {"abcd", "\n"}, 2},
+        {"****", 5, {"abcd", "*", "\n"}, 3},
+        {"****", 6, {"abcd", "*x", "\n"}, 3},
+        {"*****", 80, {"abcd", "**x", "\n"}, 3}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += expect(mdf_set_word_buffer(inst, cases[i].limit, 1) == MDF_OK, "limit attached word");
+        fails += feed_bytewise(inst, &sink, &cap, "abcd");
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].markers);
+        fails += expect(!cap.write_count && !cap.trace_count, "marker run alone can still be literal");
+        fails += feed_checked_byte(inst, &sink, &cap, "x");
+        fails += expect_write_sequence(&cap, cases[i].writes, 1, "nested content decides plain prefix");
+        fails += expect_trace_matches_writes(&cap, "plain prefix trace agrees at the deciding byte");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish unmatched nested markers");
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].count, "markers follow charged prefix");
+        fails += expect_trace_matches_writes(&cap, "nested recovery preserves sink and trace order");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
 static int test_attached_nested_boundaries(void)
 {
     static const struct {
@@ -9378,14 +9444,17 @@ static int test_attached_nested_boundaries(void)
         size_t limit;
         int styled;
         const char *writes[8];
+        size_t first_count;
         size_t count;
     } cases[] = {
-        {"See&nbsp;**_https://x/a_**", "end", 15, 0, {"See https://x/a", " ", "end", "\n"}, 4},
-        {"label=*foo", "**ok** abc* end", 6, 0, {"label=", " ", "ok", " ", "abc", " ", "end", "\n"}, 8},
-        {"label=*foo", "**ok** abc* end", 5, 0, {"label", " ", "ok", " ", "abc", " ", "end", "\n"}, 8},
-        {"label=*foo", "**ok** abc* end", 7, 0, {"label=f", " ", "ok", " ", "abc", " ", "end", "\n"}, 8},
+        {"See&nbsp;**_https://x/a_**", "end", 15, 0, {"See https://x/a", " ", "end", "\n"}, 1, 4},
+        {"**_http://x_**.", "end", 8, 1, {"\033[0m\033[1m\033[3m\033[1;35mhttp://x", "\033[0m ", "end", "\n"}, 1, 4},
+        {"**_http://x_**.", "end", 9, 1, {"\033[0m\033[1m\033[3m\033[1;35mhttp://x", "\033[0m.", " ", "end", "\n"}, 2, 5},
+        {"label=*foo", "**ok** abc* end", 6, 0, {"label=", " ", "ok", " ", "abc", " ", "end", "\n"}, 1, 8},
+        {"label=*foo", "**ok** abc* end", 5, 0, {"label", " ", "ok", " ", "abc", " ", "end", "\n"}, 1, 8},
+        {"label=*foo", "**ok** abc* end", 7, 0, {"label=f", " ", "ok", " ", "abc", " ", "end", "\n"}, 1, 8},
         {"label=*foo", "**ok** abc* end", 6, 1,
-         {"label=", " ", "\033[0m\033[1m\033[3m\033[1;35mok", "\033[0m\033[3m\033[34m ", "abc", "\033[0m ", "end", "\n"}, 8}
+         {"label=", " ", "\033[0m\033[1m\033[3m\033[1;35mok", "\033[0m\033[3m\033[34m ", "abc", "\033[0m ", "end", "\n"}, 1, 8}
     };
     mdf_options opts;
     mdf_sink sink;
@@ -9409,7 +9478,7 @@ static int test_attached_nested_boundaries(void)
         fails += feed_bytewise(inst, &sink, &cap, cases[i].first);
         fails += expect(!cap.write_count && !cap.trace_count, "attached word awaits its boundary");
         fails += feed_checked_byte(inst, &sink, &cap, " ");
-        fails += expect_write_sequence(&cap, cases[i].writes, 1, cases[i].first);
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].first_count, cases[i].first);
         fails += expect_trace_matches_writes(&cap, cases[i].first);
         fails += feed_bytewise(inst, &sink, &cap, cases[i].rest);
         fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, cases[i].rest);
@@ -11641,6 +11710,7 @@ int main(int argc, char **argv)
     fails += test_runtime_geometry_stream_contract();
     fails += test_attached_geometry_contract();
     fails += test_attached_nested_boundaries();
+    fails += test_nested_opener_prefix();
     fails += test_truncated_emphasis_contract();
     fails += test_runtime_geometry_pending_contract();
     fails += test_runtime_geometry_midline_contract();

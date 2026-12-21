@@ -3419,8 +3419,7 @@ static int ansi_emit_pending_autolink_with_punct(mdf_impl *impl, mdf_sink *sink,
         ansi_pending_emit_clear(impl);
         return -1;
     }
-    impl->ansi_col++;
-    impl->ansi_prev_char = c;
+    ansi_update_url_output_state(impl, &c, 1);
     impl->ansi_line_has_space = 1;
     if (ansi_flush_pending_emit(impl, sink) != 0) {
         impl->ansi_pending_autolink_emit_valid = 0;
@@ -3928,6 +3927,11 @@ static size_t ansi_word_charge(const mdf_impl *impl)
     return impl->word.emitted + impl->word.len + impl->emph_word.len;
 }
 
+static size_t ansi_word_limit(const mdf_impl *impl)
+{
+    return impl->disable_word_spooling ? impl->word_memory_limit : MDF_WORD_FILE_MAX;
+}
+
 static void ansi_carry_word_charge(mdf_impl *impl, size_t charged)
 {
     size_t pending;
@@ -3947,8 +3951,6 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
 
     run = impl->inline_emph_close_count;
     if (impl->inline_mode != 5 || !run || !ansi_emphasis_in_url(impl)) return 0;
-    punct = impl->inline_url_punct;
-    impl->inline_url_punct = 0;
     /* Internal markers are URL bytes, even if they match the opener.
      * Partial URL styling is intentionally unsupported. Emit the literal
      * run in source order without searching ahead for a better match. */
@@ -3961,12 +3963,13 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
     /* In *https://x/a*.ext* the dot is URL data. At a confirmed closer
      * it follows the style reset but still shares the word budget.
      * Without styling, keep it in the same write even at a nested close. */
-    if (punct && (!count || !MDF_ANSI_STYLED(impl))) {
-        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, punct) != 0) return -1;
-        punct = 0;
+    if (impl->inline_url_punct && (!count || !MDF_ANSI_STYLED(impl))) {
+        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, impl->inline_url_punct) != 0) return -1;
+        impl->inline_url_punct = 0;
     }
     if (!count) return 0;
     charged = ansi_word_charge(impl);
+    if (charged >= ansi_word_limit(impl)) impl->inline_url_punct = 0;
     inner = ansi_url_inner_count(impl);
     if (inner) {
         count -= inner;
@@ -3975,10 +3978,20 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
     if (count && count < impl->inline_emph_count) {
         if (ansi_close_triple_part(impl, sink, count) != 0) return -1;
     } else if (count && ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
+    punct = impl->inline_url_punct;
+    impl->inline_url_punct = 0;
     if (punct || boundary == ANSI_URL_ATTACHED_SUFFIX) {
         if (impl->inline_emph_pending && impl->inline_emph_after_word &&
-            ansi_inline_emit_pending_emphasis(impl, sink, 0) != 0) return -1;
+            ansi_inline_emit_pending_emphasis(impl, sink, punct && ansi_terminal_link_wrap(impl)) != 0) return -1;
         ansi_carry_word_charge(impl, charged);
+    }
+    /* A nested closer can already have emitted the whole address. Its
+     * reset preserves terminal autowrap for the final mark. An attached
+     * suffix (e.g. comma followed by &nbsp;) still forms one decision. */
+    if (punct && boundary == ANSI_URL_END && ansi_terminal_link_wrap(impl) && impl->word.emitted == charged) {
+        if (ansi_emit_visible_source(impl, sink, mdf_text_memory(&punct, 1), 1) != 0) return -1;
+        impl->word.emitted++;
+        return 0;
     }
     return punct ? ansi_write_visible_char(impl, sink, punct) : 0;
 }
@@ -4276,7 +4289,7 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink, ch
             *consumed = 1;
             return 0;
         }
-        if (!isalnum(u) && charged < (impl->disable_word_spooling ? impl->word_memory_limit : MDF_WORD_FILE_MAX)) {
+        if (!isalnum(u) && charged < ansi_word_limit(impl)) {
             const char *emit_style;
 
             total_cols = ansi_pending_word_columns(impl) + (utf8_continuation_byte(next) ? 0 : 1);
@@ -5660,7 +5673,9 @@ static void ansi_update_visible_url_fit(mdf_impl *impl, const char *s, size_t le
     int cols;
 
     if (limit <= 0 || (int)visible_cols(s, len) <= limit) {
-        ansi_update_visible_output_state(impl, s, len);
+        /* An explicit autolink is already confirmed, even for schemes
+         * such as ssh:// that do not trigger bare-address detection. */
+        ansi_update_url_output_state(impl, s, len);
         return;
     }
     start = url_visible_fit_start(s, len, limit);
@@ -8566,8 +8581,13 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
     const char *prefix;
     const char *active_prefix;
     size_t word_cols;
+    size_t reserve;
     char heading_style_buf[160];
 
+    /* Include the one trailing mark in layout before a nested style
+     * closes, even though its bytes will follow the style reset. */
+    reserve = impl->inline_url_punct && ansi_terminal_link_wrap(impl);
+    if (reserve && impl->inline_emph_streaming >= 2) return ansi_flush_word_reserved(impl, sink, reserve);
     if (impl->inline_emph_streaming >= 2) return ansi_flush_word(impl, sink);
     if (impl->emph_word.len == 0) {
         if (impl->emph_word.truncated && impl->inline_emph_after_word) {
@@ -8599,7 +8619,7 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
             return 0;
         }
     }
-    word_cols = ansi_source_columns(impl, mdf_text_word(&impl->emph_word));
+    word_cols = ansi_source_columns(impl, mdf_text_word(&impl->emph_word)) + reserve;
     prefix = ansi_inline_emphasis_prefix(impl, closing ? 1 : 0, heading_style_buf, sizeof(heading_style_buf));
     active_prefix = ansi_inline_emphasis_prefix(impl, 1, NULL, 0);
     if (impl->inline_emph_after_word &&
@@ -8812,8 +8832,12 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     size_t charged;
 
     charged = ansi_word_charge(impl);
-    if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0 ||
-        ansi_flush_pending_space_only_for(impl, sink, 0) != 0) return -1;
+    if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
+    /* In abcd****x the outer span has no payload yet. Commit abcd
+     * before the inner span takes over word storage. A recovered marker
+     * can then only follow the prefix and shares its remaining budget. */
+    if (impl->inline_emph_after_word && ansi_flush_attached_emphasis_prefix(impl, sink, 0) != 0) return -1;
+    if (ansi_flush_pending_space_only_for(impl, sink, 0) != 0) return -1;
     impl->inline_emph_nested_delim = marker;
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = 1;
