@@ -3556,6 +3556,7 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
     punct_prefix = ansi_punct_prefix(impl->ansi_punct_pending);
     if (punct_prefix != NULL) {
         impl->ansi_punct_pending = ANSI_PUNCT_NONE;
+        impl->ansi_literal_punct_prefix = 0;
         if (ansi_flush_word_reserved(impl, sink, 0) != 0 ||
             ansi_write_visible_cstr(impl, sink, punct_prefix) != 0) return -1;
     }
@@ -3788,7 +3789,7 @@ int ansi_flush_word(mdf_impl *impl, mdf_sink *sink)
     return ansi_flush_word_reserved(impl, sink, 0);
 }
 
-static int ansi_inline_boundary_ready(const mdf_impl *impl)
+static int ansi_inline_boundary_ready(const mdf_impl *impl, int literal)
 {
     return impl->inline_mode == 0 &&
            !impl->inline_outer_paren_candidate &&
@@ -3800,13 +3801,14 @@ static int ansi_inline_boundary_ready(const mdf_impl *impl)
            !impl->ansi_pending_fallback_emit_valid &&
            !impl->ansi_link_tail_pending &&
            !impl->ansi_escape_pending &&
-           ansi_punct_prefix(impl->ansi_punct_pending) == NULL &&
+           (ansi_punct_prefix(impl->ansi_punct_pending) == NULL ||
+            (literal && impl->ansi_literal_punct_prefix)) &&
            !ansi_scheme_pending(impl);
 }
 
 int ansi_flush_ready(const mdf_impl *impl)
 {
-    return !impl->inline_emph_pending && ansi_inline_boundary_ready(impl);
+    return !impl->inline_emph_pending && ansi_inline_boundary_ready(impl, 0);
 }
 
 int ansi_space_boundary_ready(const mdf_impl *impl)
@@ -4129,7 +4131,7 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
         if (impl->inline_emph_nested_count > 0) impl->inline_emph_nested_saw_space = 1;
         return ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) == 0 ? 1 : -1;
     }
-    if (impl->inline_emph_pending && ansi_inline_boundary_ready(impl) &&
+    if (impl->inline_emph_pending && ansi_inline_boundary_ready(impl, 0) &&
         (impl->inline_emph_after_word || impl->word.len || impl->word.truncated ||
          (!impl->ansi_pending_space && impl->ansi_col > ansi_current_rendered_prefix_width(impl)) ||
          impl->emph_word.truncated || ansi_source_is_url_like(impl, mdf_text_word(&impl->emph_word)))) {
@@ -9566,7 +9568,7 @@ static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
     return rc;
 }
 
-static int ansi_resolve_pending_punctuation(mdf_impl *impl, mdf_sink *sink, char c)
+static int ansi_resolve_pending_punctuation(mdf_impl *impl, mdf_sink *sink, char c, int literal)
 {
     if (impl->ansi_punct_pending == ANSI_PUNCT_NONE) return 0;
     /* Decide before dispatching inline syntax, even when the next byte
@@ -9593,12 +9595,18 @@ static int ansi_resolve_pending_punctuation(mdf_impl *impl, mdf_sink *sink, char
     if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE && impl->inline_mode == 0 &&
         !impl->ansi_escape_pending && (c == '?' || c == '!'))
         return ansi_write_visible_char(impl, sink, c) == 0 ? 1 : -1;
-    /* Escapes, entities and emphasis resolve their own continuation.
-     * An already-started UTF-8 sequence must resolve first. */
-    if (impl->ansi_punct_pending > ANSI_PUNCT_SENTENCE ||
+    /* A literal byte is already visible, even if it would introduce
+     * Markdown syntax. A split quote or NBSP can continue in the next
+     * literal fragment without opening that path to unfinished Markdown. */
+    if (literal || impl->ansi_punct_pending > ANSI_PUNCT_SENTENCE ||
         (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE && !impl->ansi_escape_pending &&
-         impl->inline_mode != 6 && c != '\\' && c != '&' && c != '*' && c != '_'))
-        return ansi_resolve_sentence_punctuation(impl, sink, c);
+         impl->inline_mode != 6 && c != '\\' && c != '&' && c != '*' && c != '_')) {
+        int consumed;
+
+        consumed = ansi_resolve_sentence_punctuation(impl, sink, c);
+        impl->ansi_literal_punct_prefix = literal && consumed > 0;
+        return consumed;
+    }
     return 0;
 }
 
@@ -9610,7 +9618,10 @@ static int ansi_url_bracket_kind(mdf_impl *impl)
     word = impl->inline_mode == 5 ? ansi_emphasis_payload(impl) : &impl->word;
     prefix = mdf_word_url_prefix(word->head, word->head_len);
     if (!prefix) return 0;
-    if (prefix != 4 && word->len == word->head_offset + prefix && !word->truncated) return ANSI_URL_HOST;
+    /* A bracket directly after // starts the host, even past the word
+     * cut. A discarded host byte still makes [label](url) a later link.
+     * https:// fills the entire head, so its length alone is ambiguous. */
+    if (prefix != 4 && word->head_len == prefix && !word->past_head) return ANSI_URL_HOST;
     return ANSI_URL_TEXT;
 }
 
@@ -9624,7 +9635,7 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
     for (i = 0; i < len; i++) {
         c = src[i];
 process_inline_input:
-        consumed = ansi_resolve_pending_punctuation(impl, sink, c);
+        consumed = ansi_resolve_pending_punctuation(impl, sink, c, 0);
         if (consumed < 0) return -1;
         if (consumed) continue;
         if (c != '_') impl->ansi_literal_underscore_run = 0;
@@ -9737,7 +9748,7 @@ reprocess_inline_char:
             if (impl->inline_outer_paren_candidate) {
                 if (impl->inline_emph_pending && ((c == '[' && !literal_brackets) || c == '`')) {
                     if (ansi_emit_emphasis_before_suffix(impl, sink, '(') != 0 ||
-                        ansi_resolve_pending_punctuation(impl, sink, '(') < 0) return -1;
+                        ansi_resolve_pending_punctuation(impl, sink, '(', 0) < 0) return -1;
                 }
                 if (c == '[' && !literal_brackets) {
                     impl->inline_outer_paren_candidate = 0;
@@ -11770,6 +11781,13 @@ static int ansi_process_literal_text(mdf_renderer *self, mdf_sink *sink, const c
     memset(&newline, 0, sizeof(newline));
     newline.type = MDF_TOKEN_NEWLINE;
     for (i = 0; i < len; i++) {
+        if (impl->ansi_punct_pending != ANSI_PUNCT_NONE) {
+            int consumed;
+
+            consumed = ansi_resolve_pending_punctuation(impl, sink, data[i], 1);
+            if (consumed < 0) return -1;
+            if (consumed) continue;
+        }
         if (data[i] == '\n') {
             if (ansi_write_token(self, &newline, sink) != 0) return -1;
         } else {
@@ -12126,7 +12144,7 @@ mdf_status mdf_renderer_write_token_internal(mdf_renderer *self, const mdf_token
     }
     if (token->type == MDF_TOKEN_LITERAL_TEXT) {
         if (token->len == 0) return MDF_OK;
-        if (!ansi_flush_ready(impl)) {
+        if (impl->inline_emph_pending || !ansi_inline_boundary_ready(impl, 1)) {
             mdf_set_error(self, "literal text requires closed inline Markdown syntax");
             return MDF_ERROR_INVALID;
         }

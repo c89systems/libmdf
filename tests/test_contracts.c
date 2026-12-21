@@ -1663,6 +1663,8 @@ static int test_truncated_word_decisions(void)
         const char *writes[6];
     } cases[] = {
         {"https://[::1]:8080/path", " ", "ok next", 5, {"https", " ", "ok", " ", "next", "\n"}},
+        {"https://[::1](x)", " ", "ok next", 4, {"http", " ", "ok", " ", "next", "\n"}},
+        {"x\302\240https://[::1](x)", " ", "ok next", 4, {"x\302\240h", " ", "ok", " ", "next", "\n"}},
         {"www.x/*_bar_*.txt", " ", "ok next", 8, {"www.x/*_", " ", "ok", " ", "next", "\n"}},
         {"www.x/*_*.txt", " ", "ok next", 8, {"www.x/*_", " ", "ok", " ", "next", "\n"}},
         {"www.a*b*c_aa_", " ", "ok next", 8, {"www.a*b*", " ", "ok", " ", "next", "\n"}},
@@ -3380,6 +3382,17 @@ static int test_url_markers(void)
     fails += expect_trace_matches_writes(&cap, "truncated path and adjacent link traces match");
     inst->destroy(inst);
     capture_free(&cap);
+
+    /* A discarded host byte still separates the scheme from a real link. */
+    memset(&cap, 0, sizeof(cap));
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+    fails += expect(mdf_set_word_buffer(inst, 4, 1) == MDF_OK, "discard host and part of scheme");
+    fails += feed_bytewise(inst, &sink, &cap, "https://x[a](b) ok");
+    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish link after discarded host");
+    fails += expect_output_equals(&cap, "httpa (b) ok\n", "a link after a discarded host remains a link");
+    fails += expect_trace_matches_writes(&cap, "link after discarded host traces match");
+    inst->destroy(inst);
+    capture_free(&cap);
     return fails;
 }
 
@@ -3512,6 +3525,12 @@ static int test_url_span_placements(void)
     opts.osc8 = 0;
     opts.width = 6;
     fails += test_discarded_url_span(opts);
+    fails += test_styled_word_limits(opts, "https://[::1](x)", "https://[::1](x)");
+    fails += test_styled_word_limits(opts, "*HTTPS://[::1](x)*", "HTTPS://[::1](x)");
+    fails += test_styled_word_limits(opts, "http://[::1](x)", "http://[::1](x)");
+    fails += test_styled_word_limits(opts, "ftp://[::1](x)", "ftp://[::1](x)");
+    fails += test_styled_word_limits(opts, "git://[::1](x)", "git://[::1](x)");
+    fails += test_styled_word_limits(opts, "//[::1](x)", "//[::1](x)");
     fails += test_styled_word_limits(opts, "*abc*<def>", "abc<def>");
     fails += test_styled_word_limits(opts, "*abc*[x]", "abc[x]");
     fails += test_styled_word_limits(opts, "*abc*[x]z", "abc[x]z");
@@ -6769,6 +6788,94 @@ static int test_punctuation_token_boundaries(void)
             fails += expect_trace_matches_writes(&cap, text);
             inst->destroy(inst);
             capture_free(&cap);
+        }
+    }
+    return fails;
+}
+
+static int test_punctuation_before_literal(void)
+{
+    static const struct {
+        const char *prefix;
+        const char *literal;
+        size_t limit;
+        size_t decision;
+        const char *writes[3];
+    } cases[] = {
+        {"foo?", "barb", 4, 1, {"foo?", "barb", "\n"}},
+        {"foo?", "bar!", 4, 1, {"foo?", "bar!", "\n"}},
+        {"ab!", "?bar", 4, 2, {"ab!?", "bara", "\n"}},
+        {"a", "?b", 8, 0, {"a?baz", "\n"}},
+        {"foo!", "*abc", 4, 1, {"foo!", "*abc", "\n"}},
+        {"foo?", "_abc", 4, 1, {"foo?", "_abc", "\n"}},
+        {"foo!", "&amp;", 8, 1, {"foo!", "&amp;az", "\n"}},
+        {"foo?", "\\*ab", 4, 1, {"foo?", "\\*ab", "\n"}},
+        {"foo,", "barb", 4, 1, {"foo,", "barb", "\n"}},
+        {"foo:", "\"b", 8, 0, {"foo:\"baz", "\n"}},
+        {"a?", "\"b", 8, 0, {"a?\"baz", "\n"}},
+        {"a!", "\302\240b", 8, 0, {"a!\302\240baz", "\n"}},
+        {"a?", "\342\200\235b", 8, 0, {"a?\342\200\235baz", "\n"}},
+        {"a?", "\342\200\242b", 8, 3, {"a?", "\342\200\242baz", "\n"}}
+    };
+    mdf_options opts;
+    mdf_token token;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    size_t offset;
+    size_t length;
+    int bytewise;
+    int styled;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    memset(&token, 0, sizeof(token));
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        length = strlen(cases[i].literal);
+        for (styled = 0; styled <= 1; styled++) {
+            opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            for (bytewise = 0; bytewise <= 1; bytewise++) {
+                memset(&cap, 0, sizeof(cap));
+                if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+                fails += expect(mdf_set_word_buffer(inst, cases[i].limit, 1) == MDF_OK, "bound mixed word");
+                token.type = MDF_TOKEN_TEXT;
+                token.text = cases[i].prefix;
+                token.len = strlen(token.text);
+                fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, token.text);
+                fails += expect(!cap.write_count && !cap.trace_count, "punctuation awaits visible input");
+                for (offset = 0; offset < length;) {
+                    if (bytewise) {
+                        fails += expect(mdf_write_literal(inst, cases[i].literal + offset, 1, &sink) == MDF_OK,
+                                        cases[i].literal);
+                        offset++;
+                    } else {
+                        token.type = MDF_TOKEN_LITERAL_TEXT;
+                        token.text = cases[i].literal;
+                        token.len = length;
+                        fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, token.text);
+                        offset = length;
+                    }
+                    fails += expect_write_sequence(&cap, cases[i].writes,
+                                                   cases[i].decision && offset >= cases[i].decision, cases[i].literal);
+                    fails += expect_trace_matches_writes(&cap, cases[i].literal);
+                }
+                token.type = MDF_TOKEN_TEXT;
+                token.text = "az";
+                token.len = 2;
+                fails += expect(mdf_write_token(inst, &token, &sink) == MDF_OK, "resume Markdown");
+                fails += expect(mdf_finish(inst, &sink) == MDF_OK, "finish mixed tokens");
+                fails += expect_write_sequence(&cap, cases[i].writes, cases[i].decision ? 3 : 2, cases[i].literal);
+                fails += expect_trace_matches_writes(&cap, cases[i].literal);
+                inst->destroy(inst);
+                capture_free(&cap);
+            }
         }
     }
     return fails;
@@ -11762,6 +11869,7 @@ int main(int argc, char **argv)
     fails += test_punctuation_display_columns();
     fails += test_punctuation_and_attached_wrapping();
     fails += test_punctuation_token_boundaries();
+    fails += test_punctuation_before_literal();
     fails += test_manual_dotted_word();
     fails += test_autolink_inside_attached_emphasis();
     fails += test_less_than_after_emphasis();

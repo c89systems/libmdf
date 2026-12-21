@@ -102,9 +102,11 @@ static void word_note_syntax(mdf_word_storage *word, unsigned char byte, size_t 
             word->previous_url = (unsigned char)mdf_word_layout_url_prefix(word, offset);
         word->head_offset = offset + 1;
         word->head_len = 0;
+        word->past_head = 0;
         return;
     }
     if (word->head_len < sizeof(word->head)) word->head[word->head_len++] = byte;
+    else word->past_head = 1;
 }
 
 static void word_note(mdf_word_storage *word, unsigned char byte, size_t offset)
@@ -260,6 +262,7 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
 
     memset(word->head, 0, sizeof(word->head));
     word->head_len = 0;
+    word->past_head = 0;
     memset(word->tail, 0, sizeof(word->tail));
     word->space_prefix = 0;
     word->head_offset = 0;

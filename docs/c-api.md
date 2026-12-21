@@ -86,7 +86,10 @@ renderer->finish(renderer);
 ```
 
 Literal fragments cannot interrupt unresolved inline Markdown syntax. They
-leave punctuation, backslashes, entities and link syntax visible. Newlines use
+leave punctuation, backslashes, entities and link syntax visible. If a TEXT
+token ends in sentence punctuation, the first visible literal character
+settles whether the word continues. For example, after `foo?` the `b` in
+literal `barb` releases `foo?` and starts a fresh word budget. Newlines use
 the normal NEWLINE-token layout. The free function `mdf_write_literal` takes an
 explicit sink. Both ANSI and HTML output support this API.
 

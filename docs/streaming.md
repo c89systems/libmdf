@@ -291,7 +291,10 @@ A complete Markdown link immediately after a URL path or query still renders
 as a link, including after a literal wildcard or underscore. The byte after
 the closing bracket determines whether a link destination can follow.
 Literal brackets share the URL's word limit. Brackets immediately after
-the two slashes in a recognized prefix can enclose an IPv6 host.
+the two slashes in a recognized prefix can enclose an IPv6 host. The parser
+tracks this position even if the word limit discards part of the prefix.
+After the first host byte, a bracket can start a separate Markdown link,
+even when that host byte was discarded.
 
 Set `width` to the terminal's physical column count so subsequent words wrap
 from the actual cursor, including delayed wrapping at an exact right edge.
