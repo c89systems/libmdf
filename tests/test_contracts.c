@@ -3705,7 +3705,7 @@ static int test_nested_url_boundary(void)
         fails += expect_write_sequence(&cap, writes, 1, "outer word emits at the first space");
         fails += feed_bytewise(inst, &sink, &cap, cases[i].address);
         p = cases[i].tail;
-        fails += expect_write_sequence(&cap, writes, 2, "nested URL waits for the boundary");
+        fails += expect_write_sequence(&cap, writes, 1, "separator and nested URL wait for the boundary");
         fails += feed_checked_byte(inst, &sink, &cap, p++);
         fails += expect_write_sequence(&cap, writes, 3, "space commits address even inside an open style");
         fails += expect_trace_matches_writes(&cap, "nested URL trace agrees at the deciding byte");
@@ -3899,7 +3899,10 @@ static int test_attached_word_storage_decisions(void)
         "\033[36m-", "\033[0m", " ", "\033[0m\033[1m\033[3m\033[1;35mhttp", "://x", "\033[0m.", " ", "next", "\n"
     };
     static const char *const styled_midline[] = {
-        "Word", " ", "\033[0m", "\n", "\033[1m\033[3m\033[1;35mhttp://x", "\033[0m.", "\n", "next", "\n"
+        "Word", " ", "\033[0m\033[1m\033[3m\033[1;35mhttp://x", "\033[0m.", " ", "next", "\n"
+    };
+    static const char *const styled_wrap[] = {
+        "Word", "\033[0m", "\n", "\033[1m\033[3m\033[1;35mhttp://x", "\033[0m.", "\n", "next", "\n"
     };
     static const char *const nested_paren[] = {"Check", " ", "(", "this", " ", "point)", "\n"};
     static const char *const nested_first[] = {"(", "this", " ", "point)", "\n"};
@@ -4002,7 +4005,8 @@ static int test_attached_word_storage_decisions(void)
         {"- **_http://x_**. next", 4096, 10, 0, nested_list, 6},
         {"- **_http://x_**. next", 4096, 10, 1, styled_list, 8},
         {"- **_http://x_**. next", 4, 10, 1, styled_list_spooled, 9},
-        {"Word **_http://x_**. next", 4096, 13, 1, styled_midline, 9},
+        {"Word **_http://x_**. next", 4096, 13, 1, styled_midline, 7},
+        {"Word **_http://x_**. next", 4096, 9, 1, styled_wrap, 8},
         {"*Check (**this** point)*", 4096, 80, 0, nested_paren, 7},
         {"_Check (__this__ point)_", 4096, 80, 0, nested_paren, 7},
         {"*Check {**this** point}*", 4096, 80, 1, nested_brace, 8},
@@ -9390,6 +9394,81 @@ static int test_attached_geometry_contract(void)
     return fails;
 }
 
+static int test_inline_layout_decisions(void)
+{
+    static const struct {
+        const char *before;
+        const char *deciding;
+        const char *rest;
+        int width, left, right, styled;
+        const char *writes[12];
+        size_t initial, resolved, total;
+    } cases[] = {
+        {"- [x]", " ", "a", 10, 2, 1, 0,
+         {"  ", "-", " ", "[x]", " ", "a", "\n"}, 0, 4, 7},
+        {"- [x]", " ", "a", 10, 2, 1, 1,
+         {"  ", "\033[36m-", "\033[0m", " ", "[x]", " ", "a", "\n"}, 0, 5, 8},
+        {"- [ ]", " ", "a", 10, 2, 1, 0,
+         {"  ", "-", " ", "[", " ", "]", " ", "a", "\n"}, 0, 6, 9},
+        {"- [X]", " ", "a b", 10, 2, 1, 0,
+         {"  ", "-", " ", "[X]", " ", "a", "\n", "  ", "      ", "b", "\n"}, 0, 4, 11},
+        {"abc **_hello_", "*", "*", 8, 0, 0, 0,
+         {"abc", "\n", "hello", "\n"}, 1, 3, 4},
+        {"abc **_hell_", "*", "*", 8, 0, 0, 0,
+         {"abc", " ", "hell", "\n"}, 1, 3, 4},
+        {"abc **_hello_", "*", "*", 8, 0, 0, 1,
+         {"abc", "\033[0m", "\n", "\033[1m\033[3m\033[1;35mhello", "\033[0m", "\n"}, 1, 4, 6},
+        {"abc **_hell_", "*", "*", 8, 0, 0, 1,
+         {"abc", " ", "\033[0m\033[1m\033[3m\033[1;35mhell", "\033[0m", "\n"}, 1, 3, 5},
+        {"**_https://x_**&nbsp", ";", "abc hi", 10, 0, 0, 0,
+         {"https://x", " abc", " ", "hi", "\n"}, 0, 1, 5},
+        {"**_https://x_**&nbsp", ";", "abcdefghijklmnop hi", 10, 0, 0, 0,
+         {"https://x", " abcdefghijklmnop", " ", "hi", "\n"}, 0, 1, 5},
+        {"***https://x*&nbsp", ";", "abc** hi", 10, 0, 0, 0,
+         {"https://x", " abc", " ", "hi", "\n"}, 0, 1, 5},
+        {"**_https://x_**\302", "\240", "abc hi", 10, 0, 0, 0,
+         {"https://x", "\302\240abc", " ", "hi", "\n"}, 0, 1, 5},
+        {"**_https://x_**&nbsp", ";", "abc hi", 10, 0, 0, 1,
+         {"\033[0m\033[1m\033[3m\033[1;35mhttps://x", "\033[0m abc", " ", "hi", "\n"}, 0, 1, 5},
+        {"***https://x**&nbsp", ";", "abc* hi", 10, 0, 0, 1,
+         {"\033[1m\033[3m\033[1;35mhttps://x", "\033[0m\033[3m\033[34m abc", "\033[0m ", "hi", "\n"}, 0, 1, 5}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        memset(&cap, 0, sizeof(cap));
+        opts.width = cases[i].width;
+        opts.margin_left = cases[i].left;
+        opts.margin_right = cases[i].right;
+        opts.ansi_mode = cases[i].styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].before);
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].initial, cases[i].before);
+        fails += feed_checked_byte(inst, &sink, &cap, cases[i].deciding);
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].resolved, cases[i].before);
+        fails += expect_trace_matches_writes(&cap, cases[i].before);
+        fails += feed_bytewise(inst, &sink, &cap, cases[i].rest);
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, cases[i].before);
+        fails += expect_write_sequence(&cap, cases[i].writes, cases[i].total, cases[i].before);
+        fails += expect_trace_matches_writes(&cap, cases[i].before);
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
 static int test_nested_opener_prefix(void)
 {
     static const struct {
@@ -11710,6 +11789,7 @@ int main(int argc, char **argv)
     fails += test_runtime_geometry_stream_contract();
     fails += test_attached_geometry_contract();
     fails += test_attached_nested_boundaries();
+    fails += test_inline_layout_decisions();
     fails += test_nested_opener_prefix();
     fails += test_truncated_emphasis_contract();
     fails += test_runtime_geometry_pending_contract();

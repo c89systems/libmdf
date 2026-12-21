@@ -29,6 +29,7 @@ typedef struct mdf_word_storage {
     char discarded_tail;
     unsigned char has_question;
     unsigned char previous_url; /* First URL prefix length before nonbreaking whitespace. */
+    unsigned char emitted_url; /* A style boundary already emitted this word's URL. */
     size_t numeric_colon;
     int non_ascii;
     int has_angle;

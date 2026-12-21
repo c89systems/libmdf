@@ -445,7 +445,7 @@ static int ansi_word_in_url(const mdf_word_storage *word)
 /* Nonbreaking whitespace restarts recognition without splitting layout. */
 static int ansi_word_contains_url(const mdf_word_storage *word)
 {
-    return word->previous_url || ansi_word_in_url(word);
+    return word->emitted_url || word->previous_url || ansi_word_in_url(word);
 }
 
 static size_t ansi_source_url_prefix(mdf_impl *impl, mdf_text_view text)
@@ -3641,7 +3641,7 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
                 if (ansi_emit_visible_chunk(impl, sink, " ", 1) != 0) return -1;
             } else if (ansi_write_word_byte(impl, sink, ' ') != 0) return -1;
         }
-    } else if (wrap && !prefix_only_line) {
+    } else if (wrap && !prefix_only_line && !(impl->word.emitted_url && ansi_terminal_link_wrap(impl))) {
         if (ansi_emit_newline(impl, sink) != 0) return -1;
     }
     if (impl->heading_open && impl->heading_style_suspended && MDF_ANSI_STYLED(impl)) {
@@ -3984,6 +3984,10 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
         if (impl->inline_emph_pending && impl->inline_emph_after_word &&
             ansi_inline_emit_pending_emphasis(impl, sink, punct && ansi_terminal_link_wrap(impl)) != 0) return -1;
         ansi_carry_word_charge(impl, charged);
+        /* A nested or partial triple closer commits the address now.
+         * Its nonbreaking suffix still belongs to the same layout word. */
+        if (boundary == ANSI_URL_ATTACHED_SUFFIX && impl->word.emitted == charged)
+            impl->word.emitted_url = 1;
     }
     /* A nested closer can already have emitted the whole address. Its
      * reset preserves terminal autowrap for the final mark. An attached
@@ -8837,7 +8841,9 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
      * before the inner span takes over word storage. A recovered marker
      * can then only follow the prefix and shares its remaining budget. */
     if (impl->inline_emph_after_word && ansi_flush_attached_emphasis_prefix(impl, sink, 0) != 0) return -1;
-    if (ansi_flush_pending_space_only_for(impl, sink, 0) != 0) return -1;
+    /* The opener decides the style, but only the nested word decides
+     * whether its preceding separator fits. Keep it outside the style. */
+    if (impl->ansi_pending_space) impl->ansi_pending_space_plain = 1;
     impl->inline_emph_nested_delim = marker;
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = 1;
@@ -10027,6 +10033,10 @@ ansi_case5_content:
                 /* A shorter run inside a strong span starts a nested style.
                  * It shares the same word limit as a different marker. */
                 if (ansi_begin_nested_style(impl, sink, impl->inline_emph_delim) != 0) return -1;
+                /* In *foo * bar* baz* the second space confirms that
+                 * the first separator is literal, even before bar. */
+                if (isspace((unsigned char)c) && ansi_flush_pending_space_only_for(impl, sink, 0) != 0)
+                    return -1;
                 impl->inline_emph_close_count = 0;
                 if (ansi_activate_nested_style(impl, run) != 0) return -1;
                 goto ansi_case5_reprocess;

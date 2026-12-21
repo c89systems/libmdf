@@ -144,20 +144,6 @@ int ansi_flush_pre_code_if_active(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
-static int ansi_prepare_task_marker(mdf_impl *impl, mdf_sink *sink)
-{
-    if (ansi_flush_pending_list_marker_if_any(impl, sink) != 0) {
-        return -1;
-    }
-    if (ansi_flush_pre_code_if_active(impl, sink) != 0) {
-        return -1;
-    }
-    if (impl->list_item_open) {
-        impl->ansi_wrap_indent += 4;
-    }
-    return 0;
-}
-
 int ansi_start_list_item(mdf_impl *impl, mdf_sink *sink, const mdf_token *token)
 {
     if (ansi_flush_pre_code_if_active(impl, sink) != 0) return -1;
@@ -177,14 +163,16 @@ int ansi_start_list_item(mdf_impl *impl, mdf_sink *sink, const mdf_token *token)
 
 int ansi_write_task_token(mdf_impl *impl, mdf_sink *sink, const mdf_token *token, int checked)
 {
-    char marker;
+    char marker[] = "[ ]";
 
-    if (ansi_prepare_task_marker(impl, sink) != 0) return -1;
-    if (!checked) {
-        return ansi_emit_task_marker(impl, sink, ' ');
-    }
-    marker = (token->text != NULL && token->len == 1 && token->text[0] == 'X') ? 'X' : 'x';
-    return ansi_emit_task_marker(impl, sink, marker);
+    if (ansi_flush_pending_list_marker_if_any(impl, sink) != 0 ||
+        ansi_flush_pre_code_if_active(impl, sink) != 0) return -1;
+    if (checked) marker[1] = (token->text != NULL && token->len == 1 && token->text[0] == 'X') ? 'X' : 'x';
+    /* The confirmed marker occupies the first line. Only the body and
+     * its continuation lines need to reserve the extra four columns. */
+    if (ansi_write_visible_cstr(impl, sink, marker) != 0 || ansi_flush_word(impl, sink) != 0) return -1;
+    if (impl->list_item_open) impl->ansi_wrap_indent += 4;
+    return 0;
 }
 
 int ansi_finish_list_item(mdf_impl *impl, mdf_sink *sink)
@@ -367,17 +355,6 @@ int ansi_finish_document_end(mdf_impl *impl, mdf_sink *sink)
         return ansi_write_newline(impl, sink);
     }
     return 0;
-}
-
-int ansi_emit_task_marker(mdf_impl *impl, mdf_sink *sink, char marker)
-{
-    char buf[4];
-
-    buf[0] = '[';
-    buf[1] = marker;
-    buf[2] = ']';
-    buf[3] = '\0';
-    return ansi_write_visible_cstr(impl, sink, buf);
 }
 
 int ansi_set_pending_list_marker_state(mdf_impl *impl, const char *text, size_t len)
