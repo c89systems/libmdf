@@ -121,6 +121,11 @@ A fenced code line that fits between the margins after indentation emits as
 a unit. Once it overflows, delimiters resolve individual segments. With five
 content columns, the `f` in `abcdef` immediately commits `abcd…`. The renderer
 skips the hidden tail through the next delimiter, including combining marks.
+If a code marker fills the line, the next visible column starts a continuation.
+If one column remains, an overlong segment attached to the marker can use it
+for the ellipsis. A continuation counts the left margin and any quote markers
+already written. It omits hanging indentation or a repeated quote prefix
+when that prefix would leave no room for code.
 
 An unresolved ANSI link label and destination together, an inline code span,
 or pending preformatted text awaiting a wrap decision can each retain up to

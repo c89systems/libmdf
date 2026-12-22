@@ -245,7 +245,11 @@ int ansi_begin_blockquote(mdf_impl *impl, mdf_sink *sink, int prior_quote_prefix
     int prior_visible_indent;
 
     if (ansi_flush_pending_breaks(impl, sink) != 0) return -1;
-    if (ansi_flush_pending_space(impl, sink) != 0) return -1;
+    /* If the next source marker needs a new line, repeating every marker
+     * already emitted would overflow before the block content even starts. */
+    if (was_quote_open && impl->ansi_pending_space && impl->opts.width > 0 && impl->ansi_col >= impl->opts.width - 1) {
+        if (ansi_write_newline(impl, sink) != 0) return -1;
+    } else if (ansi_flush_pending_space(impl, sink) != 0) return -1;
     impl->quote_open = 1;
     impl->quote_depth++;
     impl->quote_wrap_active = 1;

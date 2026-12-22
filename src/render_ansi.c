@@ -165,7 +165,6 @@ static int ansi_pending_emit_append(mdf_impl *impl, const char *src, size_t len)
 static void ansi_pre_code_reset_line_state(mdf_impl *impl);
 static int ansi_pre_code_wrap_prefix_len(mdf_impl *impl);
 static int ansi_pre_code_space_starts_wrap_prefix(mdf_impl *impl);
-static int ansi_pre_code_line_has_only_whitespace_prefix(mdf_impl *impl, int prefix_width);
 static void ansi_pre_code_note_segment(mdf_impl *impl, const char *segment, size_t len);
 static int ansi_pre_code_prepare_segment(mdf_impl *impl, mdf_sink *sink, const char *segment, size_t len, const char **prefix);
 
@@ -4589,6 +4588,7 @@ static void ansi_pre_code_reset_line_state(mdf_impl *impl)
     impl->pre_code_scanned = 0;
     impl->pre_code_columns = 0;
     impl->pre_code_overlong = 0;
+    impl->pre_code_can_wrap = 0;
     impl->pre_code_elided = 0;
     impl->pre_code_leading_cols = 0;
     impl->pre_code_marker_len = 0;
@@ -4650,17 +4650,13 @@ static int ansi_pre_code_space_starts_wrap_prefix(mdf_impl *impl)
     return impl->pre_code_prefix_state == 1 && ansi_pre_code_wrap_prefix_len(impl) > 0;
 }
 
-static int ansi_pre_code_line_has_only_whitespace_prefix(mdf_impl *impl, int prefix_width)
-{
-    return impl->pre_code_prefix_state == 0 && impl->ansi_col > prefix_width;
-}
-
 static const char ansi_pre_code_reopen_prefix_marker[] = "";
 
 static void ansi_pre_code_note_segment(mdf_impl *impl, const char *segment, size_t len)
 {
     size_t i;
 
+    impl->pre_code_can_wrap = 1;
     for (i = 0; i < len; i++) {
         char c;
 
@@ -4709,30 +4705,59 @@ static int ansi_pre_code_prepare_segment(mdf_impl *impl, mdf_sink *sink, const c
     return 0;
 }
 
-static int ansi_emit_pre_wrap_newline(mdf_impl *impl, mdf_sink *sink)
+/* Only the first physical line gets the enclosing list indent. A hanging
+ * indent is optional if it would leave no room even for an ellipsis. */
+static int ansi_pre_code_list_indent(const mdf_impl *impl)
+{
+    if (!impl->list_item_open || impl->ansi_col || impl->ansi_pending_space ||
+        impl->pre_code_prefix_state || impl->ansi_wrap_indent >= impl->opts.width - ansi_left_margin_due(impl))
+        return 0;
+    return impl->ansi_wrap_indent;
+}
+
+static int ansi_pre_code_content_limit(const mdf_impl *impl)
+{
+    int used;
+
+    used = impl->ansi_col + ansi_left_margin_due(impl) + impl->ansi_pending_space + ansi_pre_code_list_indent(impl);
+    return used < impl->opts.width ? impl->opts.width - used : 0;
+}
+
+/* Wrap once per segment. A marker may keep its following space on the
+ * same line only if that line has room for the elision decision. */
+static int ansi_wrap_pre_code_segment(mdf_impl *impl, mdf_sink *sink, char first)
 {
     ansi_pre_wrap_state state;
+    int depth;
 
+    /* A resize can exhaust even a freshly emitted prefix. Never pass
+     * zero remaining columns to the segment writer as unlimited width. */
+    if (!impl->pre_code_can_wrap && ansi_pre_code_content_limit(impl)) return 0;
+    if (first == ' ' && ansi_pre_code_space_starts_wrap_prefix(impl) && ansi_pre_code_content_limit(impl))
+        return 0;
     if (impl->code_style_open && MDF_ANSI_STYLED(impl)) {
         if (mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
         impl->code_style_open = 0;
     }
-    ansi_pre_wrap_state_capture(&state, impl);
-    ansi_pre_wrap_state_suspend(impl);
-    if (ansi_emit_newline(impl, sink) != 0) {
+    depth = impl->quote_depth > 0 ? impl->quote_depth : (impl->quote_wrap_active ? 1 : 0);
+    if (depth && ansi_line_start_quote_prefix_indent(impl) + depth * 2 >= impl->opts.width - impl->opts.margin_left) {
+        /* Repeating these markers would leave no column for code. */
+        if (ansi_emit_plain_newline(impl, sink) != 0) return -1;
+    } else {
+        int rc;
+
+        ansi_pre_wrap_state_capture(&state, impl);
+        ansi_pre_wrap_state_suspend(impl);
+        rc = ansi_emit_newline(impl, sink);
         ansi_pre_wrap_state_restore(impl, &state);
-        return -1;
+        if (rc != 0) return -1;
     }
-    ansi_pre_wrap_state_restore(impl, &state);
-    if (impl->opts.margin_left > 0) {
-        ansi_reset_line_output_state(impl);
-    }
-    if (impl->pre_code_wrap_indent > 0) {
+    /* ansi_emit_newline already counted the quote prefix and its margin.
+     * Use that cursor for both the hanging indent and the segment. */
+    impl->pre_code_can_wrap = 0;
+    impl->pre_code_prefix_state = 2;
+    if (impl->pre_code_wrap_indent > 0 && impl->pre_code_wrap_indent < ansi_pre_code_content_limit(impl)) {
         if (ansi_write_spaces(impl, sink, (size_t)impl->pre_code_wrap_indent) != 0) return -1;
-        impl->ansi_prev_char = ' ';
-        impl->pre_code_prefix_state = 2;
-        impl->pre_code_leading_cols = 0;
-        impl->pre_code_marker_len = 0;
     }
     impl->code_style_open = 0;
     return 0;
@@ -5008,27 +5033,11 @@ static int ansi_emit_code_prefix(mdf_impl *impl, mdf_sink *sink, const char *pre
     return mdf_emit_buffer_commit(impl, sink);
 }
 
-/* The first segment starts after any list indentation and pending
- * margin. Later segments may move to a fresh continuation line.
- * opts.width already excludes the right margin. */
-static int ansi_pre_code_content_limit(const mdf_impl *impl, int at_cursor)
-{
-    int used;
-
-    if (!at_cursor && impl->pre_code_overlong) {
-        used = impl->opts.margin_left + impl->pre_code_wrap_indent;
-    } else {
-        used = impl->ansi_col + ansi_left_margin_due(impl);
-        if (!at_cursor && !impl->ansi_col && impl->list_item_open) used += impl->ansi_wrap_indent;
-    }
-    return used < impl->opts.width ? impl->opts.width - used : 1;
-}
-
 static int ansi_code_effective_segment_limit(mdf_impl *impl, int limit)
 {
     int effective_limit;
 
-    if (impl->in_pre && limit > 0) return ansi_pre_code_content_limit(impl, 1);
+    if (impl->in_pre && limit > 0) return ansi_pre_code_content_limit(impl);
     effective_limit = limit;
     if (limit > 0 && (impl->opts.margin_left > 0 || impl->opts.margin_right > 0)) {
         if (impl->ansi_col > 0 && impl->ansi_col < effective_limit) {
@@ -5164,9 +5173,7 @@ static int ansi_write_preformatted_code(mdf_impl *impl, mdf_sink *sink, const ch
     size_t seg_start;
     size_t i;
     int limit;
-    int prefix_width;
 
-    prefix_width = ansi_pre_prefix_width(impl);
     limit = impl->opts.width > 0 ? impl->opts.width : 0;
     if (!impl->pre_code_overlong && len && ansi_word_fits_here(impl, visible_cols(text, len), 0)) {
         const char *prefix;
@@ -5215,12 +5222,8 @@ static int ansi_write_preformatted_code(mdf_impl *impl, mdf_sink *sink, const ch
         i += adv;
         if (i < len && !ansi_pre_code_delimiter(cp)) continue;
         segment_len = i - seg_start;
-        if (impl->ansi_col > prefix_width &&
-            !ansi_word_fits_here(impl, visible_cols(text + seg_start, segment_len), 0) &&
-            !(text[seg_start] == ' ' && ansi_pre_code_space_starts_wrap_prefix(impl)) &&
-            !ansi_pre_code_line_has_only_whitespace_prefix(impl, prefix_width)) {
-            if (ansi_emit_pre_wrap_newline(impl, sink) != 0) return -1;
-        }
+        if (!ansi_word_fits_here(impl, visible_cols(text + seg_start, segment_len), 0) &&
+            ansi_wrap_pre_code_segment(impl, sink, text[seg_start]) != 0) return -1;
         if (ansi_pre_code_prepare_segment(impl, sink, text + seg_start, segment_len, &prefix) != 0) return -1;
         if (ansi_write_inline_code_segment_with_prefix(impl, sink, prefix, text + seg_start, segment_len, limit) != 0)
             return -1;
@@ -5233,16 +5236,16 @@ static int ansi_write_preformatted_code(mdf_impl *impl, mdf_sink *sink, const ch
 static int ansi_emit_pre_code_prefix(mdf_impl *impl, mdf_sink *sink, size_t len)
 {
     int i;
+    int indent;
 
     if (len == 0) {
         return 0;
     }
     if (ansi_flush_pending_space(impl, sink) != 0) return -1;
-    if (impl->list_item_open && impl->ansi_col == 0 && impl->ansi_wrap_indent > 0) {
-        for (i = 0; i < impl->ansi_wrap_indent; i++) {
-            if (mdf_emit_cstr(impl, sink, " ") != 0) return -1;
-            impl->ansi_col++;
-        }
+    indent = ansi_pre_code_list_indent(impl);
+    for (i = 0; i < indent; i++) {
+        if (mdf_emit_cstr(impl, sink, " ") != 0) return -1;
+        impl->ansi_col++;
     }
     if (ansi_write_preformatted_code(impl, sink, impl->pre_code_buf, len) != 0) {
         return -1;
@@ -5267,7 +5270,7 @@ static int ansi_feed_pre_code(mdf_impl *impl, mdf_sink *sink, const char *text, 
     size_t i;
     size_t limit;
 
-    limit = (size_t)ansi_pre_code_content_limit(impl, 0);
+    limit = (size_t)ansi_pre_code_content_limit(impl);
     for (i = 0; i < len; i++) {
         if (impl->pre_code_elided) {
             if (ansi_pre_code_delimiter((unsigned char)text[i])) impl->pre_code_elided = 0;
@@ -5296,14 +5299,20 @@ static int ansi_feed_pre_code(mdf_impl *impl, mdf_sink *sink, const char *text, 
                 while (end && !ansi_pre_code_delimiter((unsigned char)impl->pre_code_buf[end - 1])) end--;
                 if (end) {
                     if (ansi_emit_pre_code_prefix(impl, sink, end) != 0) return -1;
-                    limit = (size_t)ansi_pre_code_content_limit(impl, 0);
+                    limit = (size_t)ansi_pre_code_content_limit(impl);
                     continue;
                 }
+            }
+            /* The first rune that no longer fits decides the wrap. Only
+             * then is the actual room on the continuation known. */
+            if (impl->pre_code_columns > limit) {
+                if (ansi_wrap_pre_code_segment(impl, sink, impl->pre_code_buf[0]) != 0) return -1;
+                limit = (size_t)ansi_pre_code_content_limit(impl);
             }
             if (ansi_pre_code_delimiter(cp) || impl->pre_code_columns > limit) {
                 impl->pre_code_elided = !ansi_pre_code_delimiter(cp);
                 if (ansi_emit_pre_code_prefix(impl, sink, impl->pre_code_scanned) != 0) return -1;
-                limit = (size_t)ansi_pre_code_content_limit(impl, 0);
+                limit = (size_t)ansi_pre_code_content_limit(impl);
             }
         }
     }
@@ -12074,10 +12083,12 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
         if (ansi_flush_word(impl, sink) != 0) return -1;
         if (ansi_flush_pending_breaks(impl, sink) != 0) return -1;
-        /* A list's soft newline leaves its last word on the current line.
-         * Finish that line before measuring the first code segment. */
-        if (impl->list_item_open && impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
-            ansi_write_newline(impl, sink) != 0) return -1;
+        /* Finish list text left by a soft newline, or a quote prefix
+         * that leaves no room for even one column of code. */
+        if ((impl->list_item_open && impl->ansi_col > ansi_current_rendered_prefix_width(impl)) ||
+            (impl->opts.width > 0 && impl->ansi_col && !ansi_pre_code_content_limit(impl))) {
+            if (ansi_write_newline(impl, sink) != 0) return -1;
+        }
         ansi_pre_code_reset_line_state(impl);
         impl->in_pre = 1;
         return 0;

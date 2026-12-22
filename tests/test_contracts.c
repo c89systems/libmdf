@@ -1215,19 +1215,19 @@ static int feed_bytewise(mdf *inst, mdf_sink *sink, capture *cap, const char *te
     return fails;
 }
 
-static int test_ansi_decision_goldens(int bytewise)
+typedef struct ansi_decision_golden {
+    const char *input;
+    int width;
+    int styled;
+    size_t limit;
+    size_t resize_at;
+    size_t at[32];
+    const char *writes[32];
+} ansi_decision_golden;
+
+static int check_ansi_decision_goldens(const ansi_decision_golden *cases, size_t n,
+                                       int left, int right, int bytewise)
 {
-    static const struct {
-        const char *input;
-        int width;
-        int styled;
-        size_t limit;
-        size_t resize_at;
-        size_t at[20];
-        const char *writes[20];
-    } cases[] = {
-#include "../testdata/goldens/streaming/ansi-decisions.golden"
-    };
     mdf_options opts;
     mdf_sink sink;
     mdf *inst;
@@ -1238,7 +1238,7 @@ static int test_ansi_decision_goldens(int bytewise)
     fails = 0;
     sink.userdata = &cap;
     sink.write = capture_write;
-    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    for (i = 0; i < n; i++) {
         size_t j;
         size_t count;
         int failed;
@@ -1246,6 +1246,8 @@ static int test_ansi_decision_goldens(int bytewise)
         memset(&cap, 0, sizeof(cap));
         mdf_options_init(&opts);
         opts.width = cases[i].width;
+        opts.margin_left = left;
+        opts.margin_right = right;
         opts.ansi_mode = cases[i].styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
         opts.osc8 = 0;
         opts.write_trace.userdata = &cap;
@@ -1286,6 +1288,20 @@ static int test_ansi_decision_goldens(int bytewise)
         capture_free(&cap);
     }
     return fails;
+}
+
+static int test_ansi_decision_goldens(int bytewise)
+{
+    static const ansi_decision_golden cases[] = {
+#include "../testdata/goldens/streaming/ansi-decisions.golden"
+    };
+    static const ansi_decision_golden inset[] = {
+#include "../testdata/goldens/streaming/fenced-code-margins.golden"
+    };
+    int fails;
+
+    fails = check_ansi_decision_goldens(cases, sizeof(cases) / sizeof(cases[0]), 0, 0, bytewise);
+    return fails + check_ansi_decision_goldens(inset, sizeof(inset) / sizeof(inset[0]), 2, 1, bytewise);
 }
 
 static int test_mixed_markdown_stream_decisions(void)
@@ -1625,6 +1641,46 @@ static int test_long_mixed_stream(void)
     fails += expect_trace_matches_writes(&cap, "long mixed stream EOF preserves sink writes");
     inst->destroy(inst);
     capture_free(&cap);
+    return fails;
+}
+
+static int test_fenced_code_margins(void)
+{
+    static const char *const inputs[] = {
+        "```\n    - abcdef/xyz\n   # abcdef/xyz\n 123. abcdef/xyz\n  2) abcdef/xyz\n```\n",
+        "> ```\n> aaaaa/xyz/abcde/1234\n> ```\n",
+        "> > ```\n> > aaaa/xyz\n> > ```\n",
+        "> > > ```\n> > > aa/xyz\n> > > ```\n",
+        "- x\n  ```\n  aaa/bb/cccccc\n  ```\n"
+    };
+    mdf_options opts;
+    capture whole;
+    capture fed;
+    size_t i;
+    int styled;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.osc8 = 0;
+    opts.margin_left = 2;
+    opts.margin_right = 1;
+    for (styled = 0; styled <= 1; styled++) {
+        opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        for (opts.width = 6; opts.width <= 17; opts.width++) {
+            for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+                fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, inputs[i], 4096, &whole) == MDF_OK, inputs[i]);
+                fails += expect(incremental_capture(&opts, inputs[i], 1, &fed) == MDF_OK, inputs[i]);
+                fails += expect(whole.out_len > 0, "wrapped code reaches the sink");
+                if (whole.out) fails += expect_line_margins(whole.out, opts.margin_left, opts.width - opts.margin_right, inputs[i]);
+                fails += expect_capture_writes_equal(&fed, &whole, inputs[i]);
+                fails += expect_trace_matches_writes(&whole, inputs[i]);
+                fails += expect_trace_matches_writes(&fed, inputs[i]);
+                capture_free(&whole);
+                capture_free(&fed);
+            }
+        }
+    }
     return fails;
 }
 
@@ -12106,6 +12162,7 @@ int main(int argc, char **argv)
     fails += test_long_mixed_stream();
     fails += test_syntax_retention();
     fails += test_stream_overlong_code();
+    fails += test_fenced_code_margins();
     fails += test_mixed_markdown_stream_decisions();
     fails += test_list_stream_decisions();
     fails += test_list_punctuation_decisions();

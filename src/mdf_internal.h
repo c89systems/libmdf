@@ -211,6 +211,7 @@ typedef struct mdf_impl {
     size_t pre_code_scanned;
     size_t pre_code_columns;
     int pre_code_overlong;
+    int pre_code_can_wrap;
     int pre_code_elided;
     int pre_code_leading_cols;
     char pre_code_marker[16];
