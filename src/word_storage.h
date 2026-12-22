@@ -8,6 +8,10 @@
 #define MDF_WORD_MEMORY_MAX MDF_WORD_BUFFER_MAX_BYTES
 #define MDF_WORD_FILE_MAX MDF_WORD_SPOOL_MAX_BYTES
 
+enum mdf_word_entity_state {
+    MDF_WORD_ENTITY_NONE, MDF_WORD_ENTITY_AMP, MDF_WORD_ENTITY_NAME, MDF_WORD_ENTITY_END
+};
+
 /* One undecided word. File backing is explicit and never emits input. */
 typedef struct mdf_word_storage {
     char *data;
@@ -25,6 +29,7 @@ typedef struct mdf_word_storage {
     unsigned short space_prefix;
     unsigned char head_len;
     unsigned char past_head; /* More lexical bytes followed the full prefix. */
+    unsigned char entity_state; /* Lexical &name; suffix, including discarded bytes. */
     unsigned char tail[4];
     /* Lexical state beyond the cut must not change retained layout metadata. */
     unsigned char discarded_tail[4]; /* Last lexical UTF-8 character, including a split at the cut. */

@@ -988,6 +988,8 @@ static int attached_cutoffs(void)
         {"**ab**cd**ef**", "abcdef"},
         {"*ab*cd*ef*gh*ij*", "abcdefghij"},
         {"*ab**cd*ef", "abcdef"},
+        {"*ab**cd**ef**gh**", "abcdefgh"},
+        {"_Note:_important_,", "Note:important,"},
         {"a*b*cdefgh*ij*", "abcdefghij"},
         {"a*b*cdefgh**ij**kl", "abcdefghijkl"},
         {"a*b*cdefgh*ij**kl*mn", "abcdefghijklmn"},

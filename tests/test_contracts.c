@@ -2483,7 +2483,7 @@ static int test_punctuation_before_styled_url(void)
 static int test_interrupted_inline_decisions(void)
 {
     static const char *const prefixes[] = {
-        "_word__\342\200", "*word**\360\220\204", "***A**\342\200", "***A*\360\220\204",
+        "_word__\342\200", "_Note:_\342\200", "*word**\360\220\204", "***A**\342\200", "***A*\360\220\204",
         "*https://x/a*\302", "*https://x/a*\342\200", "**https://x/a**[key",
         "*https://x/*.", "hello!\342", "hello!\342\200", "hello?\302", "https:", "https:/", "https:*", "https:**/**",
         "https://x?q=[a\\", "https://x?q=*foo*&b[a]", "**https://x?q=a[key]",
@@ -6894,7 +6894,7 @@ static int test_punctuation_token_boundaries(void)
     static const struct {
         const char *text;
         size_t limit;
-        const char *writes[5];
+        const char *writes[7];
         size_t count;
         size_t decision;
         size_t decided_writes;
@@ -6904,6 +6904,12 @@ static int test_punctuation_token_boundaries(void)
         {"a:&amp;", 2, {"a:", "&", "\n"}, 3, 3, 1},
         {"a,(b", 2, {"a,", "(b", "\n"}, 3, 3, 1},
         {"a;[b", 2, {"a;", "[b", "\n"}, 3, 3, 1},
+        {"_Note:_important_, please_", 80, {"Note:", "important", ",", " ", "please", "\n"}, 6, 8, 1},
+        {"_Note：_重要_, please_ now", 4, {"Note", " ", "plea", " ", "now", "\n"}, 6, 12, 1},
+        {"_Note;_ok_, next_", 80, {"Note;", "ok", ",", " ", "next", "\n"}, 6, 8, 1},
+        {"_a&#160;_foo after", 4, {"a&#1", " ", "afte", "\n"}, 4, 13, 1},
+        {"*ab**cd**ef**gh** end* now", 4, {"ab", "cd", " ", "end", " ", "now", "\n"}, 7, 5, 1},
+        {"*ab**cd**ef**gh** end* now", 2, {"ab", " ", "en", " ", "no", "\n"}, 6, 5, 1},
         {"https:\"foo\"", 4, {"http", "\n"}, 2, 0, 0},
         {"http:'foo'", 16, {"http:'foo'", "\n"}, 2, 0, 0},
         {"https://x", 4, {"http", "\n"}, 2, 0, 0},
@@ -9577,7 +9583,8 @@ static int test_html_blockquote_nested_emphasis_contract(void)
                              "html quoted mid-line strong keeps bold italic style");
     capture_free(&cap);
     st = render_capture(MDF_FORMAT_HTML, &opts, "*Use:**bold** here*\n\n**See _https://example.com_.** Done\n\n"
-                        "***2 * 3 = 6***\n\n*Use:***both*** now*\n\n**Note:***important*** text**\n", 1, &cap);
+                        "***2 * 3 = 6***\n\n*Use:***both*** now*\n\n**Note:***important*** text**\n\n"
+                        "_Note:_important_, please_\n", 1, &cap);
     fails += expect(st == MDF_OK && !cap.failed, "HTML adjacent nested styles render");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">bold</span>", "HTML inner strong");
     fails += expect_contains(cap.out, "font-style:italic;\"> here</span>", "HTML outer emphasis resumes");
@@ -9589,6 +9596,7 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     fails += expect_contains(cap.out, "font-style:italic;\"> now</span>", "HTML resumes italic after triple");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">important</span>", "HTML triple inside strong");
     fails += expect_contains(cap.out, "font-weight:700;\"> text</span>", "HTML resumes strong after triple");
+    fails += expect_contains(cap.out, "font-style:italic;\">, please</span>", "HTML resumes outer underscore style");
     capture_free(&cap);
     return fails;
 }

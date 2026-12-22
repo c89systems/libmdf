@@ -193,6 +193,12 @@ quote in `_word__”` makes the same decision. For an ambiguous pair the
 renderer retains at most three incomplete UTF-8 bytes between feeds and
 classifies the next character as soon as its final byte arrives. A pair
 after punctuation can still open nested text as in `*Use:**(bold)** now*`.
+In `_Note:_important_, please_`, the first letter after the colon and
+underscore confirms a nested opener. The renderer emits `Note:` then,
+leaves `important` plain and resumes italics on the comma. A space or
+closing quote after that underscore instead closes the outer style.
+Inside emphasis, an entity-shaped suffix such as `&amp;` stays literal.
+Its terminating semicolon does not start a nested style.
 After an earlier word has streamed, the space or end of input in
 `*hello world**` confirms the longer closing run.
 Inside triple emphasis, markers between spaces are literal. In
@@ -204,8 +210,11 @@ after `-test*` commits `world-test*` and leaves the separator for `next`.
 The existing escape recovery for a malformed mixed run still treats a
 single escaped marker as part of the run (`_*(_\*__ ]` gives `*(*]`).
 
-Nested emphasis emits decided words at word boundaries, so its storage limits
-apply to each word rather than the complete span. Once nested words have been
+Nested emphasis emits decided words at word boundaries. The storage limit
+applies to each word across all of its styles. With a four-byte
+limit and spooling disabled, `*ab**cd**ef**gh** end* now` renders as
+`abcd end now`. The renderer still reads the delimiters around discarded
+text, so `end` stays italic and `now` is plain. Once nested words have been
 emitted, a missing closing marker ends the style at the outer boundary or EOF;
 the unmatched opener is not reinserted. For example, `*foo _bar baz*` renders as
 `foo bar baz`. Use `*foo \_bar baz*` to request the literal `foo _bar baz`.

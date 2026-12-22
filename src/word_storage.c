@@ -90,6 +90,19 @@ static void word_note_syntax(mdf_word_storage *word, unsigned char byte, size_t 
 {
     int space;
 
+    /* A semicolon ending an entity is part of the text in emphasis.
+     * Recognize its shape without retaining or decoding the name. */
+    if (byte == '&') word->entity_state = MDF_WORD_ENTITY_AMP;
+    else if (word->entity_state) {
+        if (word->entity_state == MDF_WORD_ENTITY_NAME && byte == ';')
+            word->entity_state = MDF_WORD_ENTITY_END;
+        else if (word->entity_state != MDF_WORD_ENTITY_END &&
+                 ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+                  (byte >= '0' && byte <= '9') || (word->entity_state == MDF_WORD_ENTITY_AMP && byte == '#')))
+            word->entity_state = MDF_WORD_ENTITY_NAME;
+        else word->entity_state = MDF_WORD_ENTITY_NONE;
+    }
+
     /* Unicode spaces restart address recognition within the same layout
      * word, even across feed boundaries and discarded bytes. */
     space = 0;
@@ -267,6 +280,7 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
     memset(word->head, 0, sizeof(word->head));
     word->head_len = 0;
     word->past_head = 0;
+    word->entity_state = MDF_WORD_ENTITY_NONE;
     memset(word->tail, 0, sizeof(word->tail));
     word->space_prefix = 0;
     word->head_offset = 0;

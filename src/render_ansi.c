@@ -3892,6 +3892,16 @@ static mdf_word_storage *ansi_emphasis_payload(mdf_impl *impl)
     return impl->inline_emph_streaming < 2 ? &impl->emph_word : &impl->word;
 }
 
+/* A segment can consist entirely of discarded bytes when earlier styles
+ * spent the word budget. Its delimiters still belong to the same span. */
+static int ansi_emphasis_has_content(mdf_impl *impl)
+{
+    const mdf_word_storage *word;
+
+    word = ansi_emphasis_payload(impl);
+    return word->len || word->truncated;
+}
+
 static int ansi_emphasis_in_url(mdf_impl *impl)
 {
     return impl->inline_emph_streaming && ansi_word_in_url(ansi_emphasis_payload(impl));
@@ -4142,7 +4152,7 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
         (!impl->inline_emph_nested_delim ||
          ((impl->inline_emph_nested_count > 0 || impl->inline_emph_after_word) &&
           !impl->inline_emph_nested_close_count)) &&
-        (ansi_emphasis_payload(impl)->len || ansi_emphasis_payload(impl)->truncated)) {
+        ansi_emphasis_has_content(impl)) {
         /* An unmatched opener, including one before a partially marked
          * address, follows normal streamed emphasis. The space commits
          * this word now, even when the style continues to the block end. */
@@ -8898,10 +8908,14 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
     marker = impl->inline_emph_delim;
     impl->ansi_emph_marker_pending = 0;
     if (!impl->inline_emph_close_count && !impl->inline_emph_nested_delim) {
-        if (next != marker) return ansi_inline_close_streamed_emphasis(impl, sink);
-        /* The first word can reach the sink here. Keep only the left
-         * context needed if the run grows to three markers. */
-        impl->ansi_emph_pair_after_punct = mdf_unicode_is_punctuation(ansi_emphasis_previous_codepoint(impl));
+        if (next != marker) {
+            /* Between punctuation and a word the marker can only open
+             * emphasis, as in _Note:_important_, please_. A space or
+             * punctuation on the right still permits the outer closer. */
+            if (impl->ansi_emph_after_punct && !mdf_unicode_is_whitespace(next) &&
+                !mdf_unicode_is_punctuation(next)) return ansi_begin_nested_style(impl, sink, marker);
+            return ansi_inline_close_streamed_emphasis(impl, sink);
+        }
         if (impl->inline_emph_streaming >= 2) impl->inline_emph_close_count = 1;
         else if (ansi_begin_nested_style(impl, sink, marker) != 0) return -1;
         impl->ansi_emph_marker_pending = marker;
@@ -8910,7 +8924,7 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
     /* A third marker extends the nested opener in *Use:***both*** now*
      * but starts an adjacent strong span in *one***two**. In later
      * words the pair was held as a possible surplus closer until now. */
-    if (next == marker && impl->ansi_emph_pair_after_punct) {
+    if (next == marker && impl->ansi_emph_after_punct) {
         if (impl->inline_emph_close_count) {
             impl->inline_emph_close_count = 0;
             if (ansi_begin_nested_style(impl, sink, marker) != 0) return -1;
@@ -8921,7 +8935,7 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
     /* A pair between a letter and punctuation can't open strong text
      * (_word__”). After punctuation it can (*Use:**(bold)** now*). */
     if (impl->inline_emph_count == 1 && next != marker && !mdf_unicode_is_whitespace(next) &&
-        (impl->ansi_emph_pair_after_punct || !mdf_unicode_is_punctuation(next))) return 0;
+        (impl->ansi_emph_after_punct || !mdf_unicode_is_punctuation(next))) return 0;
     if (impl->inline_emph_close_count) return ansi_inline_close_streamed_emphasis(impl, sink);
     if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
     if (next != marker) return ansi_write_visible_char(impl, sink, marker);
@@ -8977,8 +8991,8 @@ static int ansi_start_nested_run(mdf_impl *impl, mdf_sink *sink, int space)
     return ansi_activate_nested_style(impl, run);
 }
 
-/* Paired markers and partial triple closers need one complete character
- * of lookahead. Settle the run before delivering those bytes in its style. */
+/* Ambiguous markers need one complete character of lookahead. Settle
+ * the run before delivering those bytes in its style. */
 static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink)
 {
     size_t len;
@@ -9241,10 +9255,11 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
         impl->inline_emph_count++;
     } else if (impl->inline_emph_count == 1 && impl->inline_emph_streaming &&
                !impl->inline_emph_after_word && !impl->inline_emph_nested_delim &&
-               !impl->inline_emph_close_count && ansi_emphasis_payload(impl)->len) {
-        /* In *Use:**bold** here* the next marker opens strong emphasis.
-         * A different byte or a real boundary closes the single style.
-         * Attached spans (a*b**c*) keep their adjacent-span rule. */
+               !impl->inline_emph_close_count && ansi_emphasis_has_content(impl)) {
+        /* Save the left context before a second marker can emit the
+         * prefix. Attached spans (a*b**c*) keep their adjacent-span rule. */
+        impl->ansi_emph_after_punct = ansi_emphasis_payload(impl)->entity_state != MDF_WORD_ENTITY_END &&
+                                      mdf_unicode_is_punctuation(ansi_emphasis_previous_codepoint(impl));
         impl->ansi_emph_marker_pending = impl->inline_emph_delim;
     } else {
         impl->inline_emph_close_count++;
@@ -9261,7 +9276,7 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
              * confirms the strong closer. No payload needs to be copied. */
             if (impl->inline_emph_count == 2 && !impl->inline_emph_nested_delim &&
                 mdf_unicode_is_punctuation(ansi_emphasis_previous_codepoint(impl))) {
-                impl->ansi_emph_pair_after_punct = 1;
+                impl->ansi_emph_after_punct = 1;
                 impl->ansi_emph_marker_pending = impl->inline_emph_delim;
                 return 0;
             }
@@ -10024,7 +10039,7 @@ reprocess_inline_char:
             }
             if (impl->ansi_emph_marker_pending) {
                 if (impl->ansi_emph_marker_pending == impl->inline_emph_delim && impl->inline_emph_count == 1 &&
-                    (impl->inline_emph_close_count || impl->inline_emph_nested_delim) &&
+                    (impl->ansi_emph_after_punct || impl->inline_emph_close_count || impl->inline_emph_nested_delim) &&
                     utf8_expected_len((unsigned char)c) > 1) {
                     impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
                     break;
