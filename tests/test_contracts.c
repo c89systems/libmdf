@@ -1557,6 +1557,11 @@ static int test_long_mixed_stream(void)
 static int test_stream_overlong_code(void)
 {
     static const char *const writes[] = {"a", "b", "c", "d", "…", "\n", "x", "y", ".", "z", "\n", "next", "\n"};
+    static const char *const inset[] = {
+        "  ", "a", "b", "c", "d", "…", "\n", "  ", "x", "y", ".", "z", "\n", "  ", "abcde", "\n",
+        "  ", "a", "b", "c", "…", "\n"
+    };
+    static const char accents[] = "\314\201\314\201\314\201\314\201\314\201\314\201\314\201\314\201";
     mdf_options opts;
     mdf_sink sink;
     mdf *inst;
@@ -1588,6 +1593,41 @@ static int test_stream_overlong_code(void)
     fails += expect_write_sequence(&cap, writes, 13, "normal code decisions resume on the next line");
     fails += expect_trace_matches_writes(&cap, "overlong code writes match trace");
     inst->destroy(inst);
+    capture_free(&cap);
+
+    /* The sixth column decides elision even if no subsequent byte adds width. */
+    opts.margin_left = 2;
+    for (opts.margin_right = 0; opts.margin_right <= 1; opts.margin_right++) {
+        opts.width = 7 + opts.margin_right;
+        memset(&cap, 0, sizeof(cap));
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        fails += feed_bytewise(inst, &sink, &cap, "```text\nabcde");
+        fails += expect(cap.write_count == 0, "five code columns still fit between margins");
+        fails += feed_checked_byte(inst, &sink, &cap, "f");
+        fails += expect_write_sequence(&cap, inset, 6, "overflow emits with the left margin reserved once");
+        for (i = 0; i < 65537 && !fails; i++) {
+            fails += expect(mdf_feed(inst, accents, sizeof(accents) - 1, &sink) == MDF_OK &&
+                            cap.write_count == 6 && cap.trace_count == 6, "skip over 1 MiB of hidden combining marks");
+        }
+        fails += feed_bytewise(inst, &sink, &cap, "/xy.");
+        fails += expect_write_sequence(&cap, inset, 11, "resume segments at the next delimiter with margins");
+        fails += feed_bytewise(inst, &sink, &cap, "z\nabcde\nabc界");
+        fails += expect_write_sequence(&cap, inset, 16, "exact fit after overflow stays one code emission");
+        fails += feed_checked_byte(inst, &sink, &cap, "X");
+        fails += expect_write_sequence(&cap, inset, 21, "wide rune cannot occupy the ellipsis column");
+        fails += feed_bytewise(inst, &sink, &cap, "\n```\n");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish inset code");
+        fails += expect_write_sequence(&cap, inset, 22, "inset code finishes without replay");
+        fails += expect_trace_matches_writes(&cap, "inset code trace matches writes");
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    opts.width = 9;
+    opts.margin_right = 0;
+    fails += expect(incremental_capture(&opts, "- item\n\n```\nabcdefgh/abcdef\n```\n", 1, &cap) == MDF_OK,
+                    "fenced code after a list renders with margins");
+    fails += expect_output_equals(&cap, "  - item\n\n    abcd…\n  abcdef\n", "reserve list indent only where emitted");
+    fails += expect_trace_matches_writes(&cap, "indented code trace matches writes");
     capture_free(&cap);
     return fails;
 }

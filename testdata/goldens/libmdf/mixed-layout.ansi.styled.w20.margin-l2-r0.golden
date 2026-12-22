@@ -103,11 +103,11 @@
   [90m│ [0m [90m │ [0m [90m │ [0mHTML. [90m │[0m
   [90m└───┴───┴────────┘[0m
 
-  [32mstatic int boun…[0m
+  [32mstatic int bounda…[0m
   [32mconst char *s)[0m
   [32m{[0m
-  [32m    return s !=…0][0m
-  [32m == '-' && s[1][0m
+  [32m    return s != N…[0m
+  [32m0] == '-' && s[1][0m
   [32m == '-' && s[2][0m
   [32m == '-';[0m
   [32m}[0m

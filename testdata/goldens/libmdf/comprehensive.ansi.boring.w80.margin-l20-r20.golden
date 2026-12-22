@@ -140,7 +140,7 @@
 
                     make test
                     cmdf --deck --slide-numbers -x fade -
-                    o deck.html testdat…deck-corpus/
+                    o deck.html testdata/deck-corpus/
                     comprehensive.md
                     open deck.html
 

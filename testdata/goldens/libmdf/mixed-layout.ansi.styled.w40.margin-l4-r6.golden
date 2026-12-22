@@ -68,10 +68,11 @@
     [90m│ [0m     [90m │ [0m      [90m │ [0mHTML.    [90m │[0m
     [90m└───────┴────────┴───────────┘[0m
 
-    [32mstatic int boundary(const cha…[0m
+    [32mstatic int boundary([0m
+    [32mconst char *s)[0m
     [32m{[0m
     [32m    return s != NULL && s[0][0m
-    [32m == '-' && s[1] == '-' &&…2][0m
+    [32m == '-' && s[1] == '-' && s[2][0m
     [32m == '-';[0m
     [32m}[0m
 

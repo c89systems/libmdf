@@ -236,10 +236,10 @@
 
   int main(void)
   {
-      const char …--
-  ";
-      return boun…0]
-   == '-' ? 0 : 1;
+      const char *b…
+  --";
+      return bounda…
+  0] == '-' ? 0 : 1;
   }
 
   The fenced ---
@@ -567,9 +567,9 @@
   like a slide
   separator:
 
-  Paragraph befor…
+  Paragraph before …
   ---
-  Paragraph after…
+  Paragraph after a…
 
   The deck must keep
   this entire fenced

@@ -143,7 +143,7 @@
   [1;32m# [0m[1;32mPreformatted Text[0m
 
   [32mmake test[0m
-  [32mcmdf --deck --slide-numbers -x fade…[0m
+  [32mcmdf --deck --slide-numbers -x fade -[0m
   [32mo deck.html testdata/deck-corpus/[0m
   [32mcomprehensive.md[0m
   [32mopen deck.html[0m
@@ -265,7 +265,7 @@
 
   [32mParagraph before a thematic break.[0m
   [32m---[0m
-  [32mParagraph after a thematic break in…[0m
+  [32mParagraph after a thematic break insi…[0m
 
   The deck must keep this entire fenced
   block on one slide.

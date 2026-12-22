@@ -138,7 +138,7 @@
   [32mint main(void)[0m
   [32m{[0m
   [32m    const char *boundary = "---";[0m
-  [32m    return boundary[0] == '-' ? …[0m
+  [32m    return boundary[0] == '-' ? 0 :[0m
   [32m 1;[0m
   [32m}[0m
 
@@ -149,7 +149,7 @@
 
   [32mmake test[0m
   [32mcmdf --deck --slide-numbers -[0m
-  [32mx fade -o deck.html testdata/dec…[0m
+  [32mx fade -o deck.html testdata/deck-[0m
   [32mcorpus/comprehensive.md[0m
   [32mopen deck.html[0m
 
@@ -287,7 +287,7 @@
 
   [32mParagraph before a thematic break.[0m
   [32m---[0m
-  [32mParagraph after a thematic break…[0m
+  [32mParagraph after a thematic break i…[0m
 
   The deck must keep this entire
   fenced block on one slide.

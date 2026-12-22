@@ -143,7 +143,7 @@
   # Preformatted Text
 
   make test
-  cmdf --deck --slide-numbers -x fade…
+  cmdf --deck --slide-numbers -x fade -
   o deck.html testdata/deck-corpus/
   comprehensive.md
   open deck.html
@@ -265,7 +265,7 @@
 
   Paragraph before a thematic break.
   ---
-  Paragraph after a thematic break in…
+  Paragraph after a thematic break insi…
 
   The deck must keep this entire fenced
   block on one slide.

@@ -1767,6 +1767,11 @@ static int utf8_continuation_byte(char c)
     return ((unsigned char)c & 0xc0) == 0x80;
 }
 
+static size_t utf8_expected_len(unsigned char lead)
+{
+    return lead < 0xc2 || lead > 0xf4 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+}
+
 size_t utf8_decode_codepoint(const char *s, size_t len, unsigned long *cp)
 {
     unsigned char c0;
@@ -4992,10 +4997,27 @@ static int ansi_emit_code_prefix(mdf_impl *impl, mdf_sink *sink, const char *pre
     return mdf_emit_buffer_commit(impl, sink);
 }
 
+/* The first segment starts after any list indentation and pending
+ * margin. Later segments may move to a fresh continuation line.
+ * opts.width already excludes the right margin. */
+static int ansi_pre_code_content_limit(const mdf_impl *impl, int at_cursor)
+{
+    int used;
+
+    if (!at_cursor && impl->pre_code_overlong) {
+        used = impl->opts.margin_left + impl->pre_code_wrap_indent;
+    } else {
+        used = impl->ansi_col + ansi_left_margin_due(impl);
+        if (!at_cursor && !impl->ansi_col && impl->list_item_open) used += impl->ansi_wrap_indent;
+    }
+    return used < impl->opts.width ? impl->opts.width - used : 1;
+}
+
 static int ansi_code_effective_segment_limit(mdf_impl *impl, int limit)
 {
     int effective_limit;
 
+    if (impl->in_pre && limit > 0) return ansi_pre_code_content_limit(impl, 1);
     effective_limit = limit;
     if (limit > 0 && (impl->opts.margin_left > 0 || impl->opts.margin_right > 0)) {
         if (impl->ansi_col > 0 && impl->ansi_col < effective_limit) {
@@ -5008,21 +5030,6 @@ static int ansi_code_effective_segment_limit(mdf_impl *impl, int limit)
         }
     }
     return effective_limit;
-}
-
-static int ansi_preformatted_segment_limit(mdf_impl *impl, int limit, int overlong_line)
-{
-    int reserved;
-
-    if (!overlong_line || limit <= 0 ||
-        (impl->opts.margin_left <= 0 && impl->opts.margin_right <= 0)) {
-        return limit;
-    }
-    reserved = impl->opts.margin_left;
-    if (limit > reserved) {
-        return limit - reserved;
-    }
-    return 1;
 }
 
 static int ansi_write_inline_code_segment_with_prefix(mdf_impl *impl, mdf_sink *sink, const char *prefix, const char *segment, size_t len, int limit)
@@ -5045,12 +5052,16 @@ static int ansi_write_inline_code_segment_with_prefix(mdf_impl *impl, mdf_sink *
     while (off < len) {
         unsigned long cp;
         size_t adv;
+        int cols;
 
-        if (effective_limit > 0 && width > (size_t)effective_limit && emitted >= effective_limit - 1) {
-            return ansi_write_code_rune_utf8(impl, sink, 0x2026UL);
-        }
         adv = utf8_decode_codepoint(segment + off, len - off, &cp);
         if (adv == 0) break;
+        cols = (int)utf8_display_width(cp);
+        /* Reserve the ellipsis before accepting a two-column rune. */
+        if (effective_limit > 0 && width > (size_t)effective_limit && emitted + cols >= effective_limit) {
+            if (prefix_pending && ansi_emit_code_prefix(impl, sink, prefix) != 0) return -1;
+            return ansi_write_code_rune_utf8(impl, sink, 0x2026UL);
+        }
         if (prefix_pending) {
             if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
             if (mdf_emit_buffer_reset(impl) != 0 ||
@@ -5065,7 +5076,7 @@ static int ansi_write_inline_code_segment_with_prefix(mdf_impl *impl, mdf_sink *
         } else if (ansi_write_code_rune_utf8(impl, sink, cp) != 0) {
             return -1;
         }
-        emitted += (int)utf8_display_width(cp);
+        emitted += cols;
         off += adv;
     }
     return 0;
@@ -5143,12 +5154,10 @@ static int ansi_write_preformatted_code(mdf_impl *impl, mdf_sink *sink, const ch
     size_t i;
     int limit;
     int prefix_width;
-    int overlong_line;
 
     prefix_width = ansi_pre_prefix_width(impl);
     limit = impl->opts.width > 0 ? impl->opts.width : 0;
-    overlong_line = impl->pre_code_overlong || (limit > 0 && visible_cols(text, len) > (size_t)limit);
-    if (!overlong_line && len > 0 && (limit <= 0 || impl->ansi_col + (int)visible_cols(text, len) <= limit)) {
+    if (!impl->pre_code_overlong && len && ansi_word_fits_here(impl, visible_cols(text, len), 0)) {
         const char *prefix;
         size_t marker;
 
@@ -5187,68 +5196,25 @@ static int ansi_write_preformatted_code(mdf_impl *impl, mdf_sink *sink, const ch
     for (i = 0; i < len; ) {
         unsigned long cp;
         size_t adv;
-        int is_delim;
-        int segment_limit;
-        int overflow;
-        int keep_prefix_segment;
-        int whitespace_prefix_line;
         const char *prefix;
-        size_t end;
+        size_t segment_len;
 
         adv = utf8_decode_codepoint(text + i, len - i, &cp);
         if (adv == 0) break;
-        is_delim = ansi_pre_code_delimiter(cp);
-        if (!is_delim) {
-            i += adv;
-            continue;
-        }
-        end = i + adv;
-        segment_limit = ansi_preformatted_segment_limit(impl, limit, overlong_line);
-        overflow = impl->opts.width > 0 && impl->ansi_col > prefix_width &&
-                   impl->ansi_col + (int)visible_cols(text + seg_start, end - seg_start) > impl->opts.width;
-        keep_prefix_segment = text[seg_start] == ' ' && ansi_pre_code_space_starts_wrap_prefix(impl);
-        whitespace_prefix_line = ansi_pre_code_line_has_only_whitespace_prefix(impl, prefix_width);
-        if (overflow && !keep_prefix_segment && !whitespace_prefix_line) {
+        i += adv;
+        if (i < len && !ansi_pre_code_delimiter(cp)) continue;
+        segment_len = i - seg_start;
+        if (impl->ansi_col > prefix_width &&
+            !ansi_word_fits_here(impl, visible_cols(text + seg_start, segment_len), 0) &&
+            !(text[seg_start] == ' ' && ansi_pre_code_space_starts_wrap_prefix(impl)) &&
+            !ansi_pre_code_line_has_only_whitespace_prefix(impl, prefix_width)) {
             if (ansi_emit_pre_wrap_newline(impl, sink) != 0) return -1;
-        } else if (overflow && keep_prefix_segment && !whitespace_prefix_line) {
-            segment_limit = impl->opts.width - (impl->ansi_col - prefix_width);
-            if (segment_limit < 1) {
-                segment_limit = 1;
-            }
         }
-        if (ansi_pre_code_prepare_segment(impl, sink, text + seg_start, end - seg_start, &prefix) != 0) return -1;
-        if (overlong_line) {
-            if (ansi_write_inline_code_segment_with_prefix(impl, sink, prefix, text + seg_start, end - seg_start, segment_limit) != 0) return -1;
-        } else if (ansi_write_code_segment_with_prefix(impl, sink, prefix, text + seg_start, end - seg_start, segment_limit) != 0) return -1;
-        ansi_pre_code_note_segment(impl, text + seg_start, end - seg_start);
-        seg_start = end;
-        i = end;
-    }
-    if (seg_start < len) {
-        int segment_limit;
-        int overflow;
-        int keep_prefix_segment;
-        int whitespace_prefix_line;
-        const char *prefix;
-
-        segment_limit = ansi_preformatted_segment_limit(impl, limit, overlong_line);
-        overflow = impl->opts.width > 0 && impl->ansi_col > prefix_width &&
-                   impl->ansi_col + (int)visible_cols(text + seg_start, len - seg_start) > impl->opts.width;
-        keep_prefix_segment = text[seg_start] == ' ' && ansi_pre_code_space_starts_wrap_prefix(impl);
-        whitespace_prefix_line = ansi_pre_code_line_has_only_whitespace_prefix(impl, prefix_width);
-        if (overflow && !keep_prefix_segment && !whitespace_prefix_line) {
-            if (ansi_emit_pre_wrap_newline(impl, sink) != 0) return -1;
-        } else if (overflow && keep_prefix_segment && !whitespace_prefix_line) {
-            segment_limit = impl->opts.width - (impl->ansi_col - prefix_width);
-            if (segment_limit < 1) {
-                segment_limit = 1;
-            }
-        }
-        if (ansi_pre_code_prepare_segment(impl, sink, text + seg_start, len - seg_start, &prefix) != 0) return -1;
-        if (overlong_line) {
-            if (ansi_write_inline_code_segment_with_prefix(impl, sink, prefix, text + seg_start, len - seg_start, segment_limit) != 0) return -1;
-        } else if (ansi_write_code_segment_with_prefix(impl, sink, prefix, text + seg_start, len - seg_start, segment_limit) != 0) return -1;
-        ansi_pre_code_note_segment(impl, text + seg_start, len - seg_start);
+        if (ansi_pre_code_prepare_segment(impl, sink, text + seg_start, segment_len, &prefix) != 0) return -1;
+        if (ansi_write_inline_code_segment_with_prefix(impl, sink, prefix, text + seg_start, segment_len, limit) != 0)
+            return -1;
+        ansi_pre_code_note_segment(impl, text + seg_start, segment_len);
+        seg_start = i;
     }
     return 0;
 }
@@ -5290,7 +5256,7 @@ static int ansi_feed_pre_code(mdf_impl *impl, mdf_sink *sink, const char *text, 
     size_t i;
     size_t limit;
 
-    limit = (size_t)impl->opts.width;
+    limit = (size_t)ansi_pre_code_content_limit(impl, 0);
     for (i = 0; i < len; i++) {
         if (impl->pre_code_elided) {
             if (ansi_pre_code_delimiter((unsigned char)text[i])) impl->pre_code_elided = 0;
@@ -5302,13 +5268,11 @@ static int ansi_feed_pre_code(mdf_impl *impl, mdf_sink *sink, const char *text, 
             const char *unit;
             size_t left;
             size_t need;
-            unsigned char lead;
             unsigned long cp;
 
             unit = impl->pre_code_buf + impl->pre_code_scanned;
             left = impl->pre_code_len - impl->pre_code_scanned;
-            lead = (unsigned char)*unit;
-            need = lead < 0xc2 || lead > 0xf4 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+            need = utf8_expected_len((unsigned char)*unit);
             if (left < need && (left == 1 || utf8_continuation_byte(unit[left - 1]))) break;
             impl->pre_code_scanned += utf8_decode_codepoint(unit, left, &cp);
             impl->pre_code_columns += utf8_display_width(cp);
@@ -5321,12 +5285,14 @@ static int ansi_feed_pre_code(mdf_impl *impl, mdf_sink *sink, const char *text, 
                 while (end && !ansi_pre_code_delimiter((unsigned char)impl->pre_code_buf[end - 1])) end--;
                 if (end) {
                     if (ansi_emit_pre_code_prefix(impl, sink, end) != 0) return -1;
+                    limit = (size_t)ansi_pre_code_content_limit(impl, 0);
                     continue;
                 }
             }
             if (ansi_pre_code_delimiter(cp) || impl->pre_code_columns > limit) {
                 impl->pre_code_elided = !ansi_pre_code_delimiter(cp);
                 if (ansi_emit_pre_code_prefix(impl, sink, impl->pre_code_scanned) != 0) return -1;
+                limit = (size_t)ansi_pre_code_content_limit(impl, 0);
             }
         }
     }

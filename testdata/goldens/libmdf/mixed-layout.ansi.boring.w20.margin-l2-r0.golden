@@ -103,11 +103,11 @@
   │   │   │ HTML.  │
   └───┴───┴────────┘
 
-  static int boun…
+  static int bounda…
   const char *s)
   {
-      return s !=…0]
-   == '-' && s[1]
+      return s != N…
+  0] == '-' && s[1]
    == '-' && s[2]
    == '-';
   }

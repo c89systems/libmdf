@@ -115,10 +115,10 @@ even after storage fills. The renderer discards excess word bytes until it
 reaches a real boundary. A run of blank lines can also require no output.
 Neither case requires retaining the incoming stream.
 
-A fenced code line that fits the configured width emits as a unit. Once it
-overflows, delimiters resolve individual segments. When a segment itself
-overflows, the renderer emits its shortened form and skips the hidden tail
-through the next delimiter.
+A fenced code line that fits between the margins after indentation emits as
+a unit. Once it overflows, delimiters resolve individual segments. With five
+content columns, the `f` in `abcdef` immediately commits `abcd…`. The renderer
+skips the hidden tail through the next delimiter, including combining marks.
 
 An unresolved ANSI link label and destination together, an inline code span,
 or pending preformatted text awaiting a wrap decision can each retain up to

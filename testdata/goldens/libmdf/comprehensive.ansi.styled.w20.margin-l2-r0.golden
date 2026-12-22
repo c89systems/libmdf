@@ -236,10 +236,10 @@
 
   [32mint main(void)[0m
   [32m{[0m
-  [32m    const char …--[0m
-  [32m";[0m
-  [32m    return boun…0][0m
-  [32m == '-' ? 0 : 1;[0m
+  [32m    const char *b…[0m
+  [32m--";[0m
+  [32m    return bounda…[0m
+  [32m0] == '-' ? 0 : 1;[0m
   [32m}[0m
 
   The fenced [35m---[0m
@@ -567,9 +567,9 @@
   like a slide
   separator:
 
-  [32mParagraph befor…[0m
+  [32mParagraph before …[0m
   [32m---[0m
-  [32mParagraph after…[0m
+  [32mParagraph after a…[0m
 
   The deck must keep
   this entire fenced

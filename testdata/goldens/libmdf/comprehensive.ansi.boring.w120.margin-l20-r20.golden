@@ -109,7 +109,8 @@
                     # Preformatted Text
 
                     make test
-                    cmdf --deck --slide-numbers -x fade -o deck.html testdata/deck-corpus/comprehen…
+                    cmdf --deck --slide-numbers -x fade -o deck.html testdata/deck-corpus/
+                    comprehensive.md
                     open deck.html
 
                     Indented code should remain readable and should not participate in Markdown

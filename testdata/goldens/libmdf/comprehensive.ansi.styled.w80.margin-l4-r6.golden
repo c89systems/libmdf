@@ -112,7 +112,7 @@
     [1;32m# [0m[1;32mPreformatted Text[0m
 
     [32mmake test[0m
-    [32mcmdf --deck --slide-numbers -x fade -o deck.html testdata/deck-co…[0m
+    [32mcmdf --deck --slide-numbers -x fade -o deck.html testdata/deck-corpus/[0m
     [32mcomprehensive.md[0m
     [32mopen deck.html[0m
 

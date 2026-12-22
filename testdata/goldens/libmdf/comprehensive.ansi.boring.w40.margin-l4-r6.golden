@@ -154,8 +154,9 @@
 
     int main(void)
     {
-        const char *boundary = "-…
-        return boundary[0] ==…
+        const char *boundary = "--
+    -";
+        return boundary[0] == '-
     ' ? 0 : 1;
     }
 
@@ -165,8 +166,8 @@
     # Preformatted Text
 
     make test
-    cmdf --deck --slide-numbe…
-    x fade -o deck.html testd…
+    cmdf --deck --slide-numbers -
+    x fade -o deck.html testdata/
     deck-corpus/comprehensive.md
     open deck.html
 
@@ -316,7 +317,7 @@
 
     Paragraph before a thematic b…
     ---
-    Paragraph after a themati…
+    Paragraph after a thematic br…
 
     The deck must keep this entire
     fenced block on one slide.

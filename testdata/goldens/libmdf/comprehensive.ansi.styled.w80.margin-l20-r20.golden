@@ -140,7 +140,7 @@
 
                     [32mmake test[0m
                     [32mcmdf --deck --slide-numbers -x fade -[0m
-                    [32mo deck.html testdat…deck-corpus/[0m
+                    [32mo deck.html testdata/deck-corpus/[0m
                     [32mcomprehensive.md[0m
                     [32mopen deck.html[0m
 
