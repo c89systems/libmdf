@@ -1671,6 +1671,7 @@ static int test_truncated_word_decisions(void)
         {"www.a*b*c_aa___", " ", "ok next", 8, {"www.a*b*", " ", "ok", " ", "next", "\n"}},
         {"www.a*bc_x*_1", " ", "ok next", 8, {"www.a*bc", " ", "ok", " ", "next", "\n"}},
         {"abcd**_ef", " ", "gh_** next", 4, {"abcd", " ", "gh", " ", "next", "\n"}},
+        {"*Use\357\274\232*", "*", "*both*** go* next", 3, {"Use", " ", "go", " ", "nex", "\n"}},
         {"*abcd", "[", "0][1][2]* ok next", 4, {"abcd", " ", "ok", " ", "next", "\n"}},
         {"*abcd", "<", "xyz>* ok next", 4, {"abcd", " ", "ok", " ", "next", "\n"}},
         {"*abcd", "[", "a b]* next", 4, {"abcd", " ", "b]", " ", "next", "\n"}},
@@ -1958,6 +1959,24 @@ static int test_punctuation_and_attached_wrapping(void)
         {"*Use:**bold** here*", 80, 6,
          {"\033[3m\033[34mUse:", "\033[0m\033[1m\033[3m\033[1;35mbold",
           "\033[0m\033[3m\033[34m ", "here", "\033[0m", "\n"}},
+        {"*Use:***both*** now*", 80, 6,
+         {"\033[3m\033[34mUse:", "\033[0m\033[1m\033[3m\033[1;35mboth",
+          "\033[0m\033[3m\033[34m ", "now", "\033[0m", "\n"}},
+        {"*See Use:***both*** now*", 80, 8,
+         {"\033[3m\033[34mSee", " ", "Use:", "\033[0m\033[1m\033[3m\033[1;35mboth",
+          "\033[0m\033[3m\033[34m ", "now", "\033[0m", "\n"}},
+        {"*Use\357\274\232***both*** now*", 80, 6,
+         {"\033[3m\033[34mUse\357\274\232", "\033[0m\033[1m\033[3m\033[1;35mboth",
+          "\033[0m\033[3m\033[34m ", "now", "\033[0m", "\n"}},
+        {"*See hello!** next", 80, 6,
+         {"\033[3m\033[34mSee", " ", "hello!", "\033[0m ", "next", "\n"}},
+        {"***2 * 3 = 6***", 80, 11,
+         {"\033[1m\033[3m\033[1;35m2", " ", "*", " ", "3", " ", "=", " ", "6", "\033[0m", "\n"}},
+        {"***2 ** 3***", 80, 7,
+         {"\033[1m\033[3m\033[1;35m2", " ", "**", " ", "3", "\033[0m", "\n"}},
+        {"***2 *", 80, 5, {"\033[1m\033[3m\033[1;35m2", " ", "*", "\033[0m", "\n"}},
+        {"***A* b**", 80, 5,
+         {"\033[1m\033[3m\033[1;35mA", "\033[0m\033[1m\033[1;37m ", "b", "\033[0m", "\n"}},
         {"*Use**bold** here*", 80, 6,
          {"\033[3m\033[34mUse", "\033[0m\033[1m\033[3m\033[1;35mbold",
           "\033[0m\033[3m\033[34m ", "here", "\033[0m", "\n"}},
@@ -9398,13 +9417,17 @@ static int test_html_blockquote_nested_emphasis_contract(void)
                              "font-weight:700;font-style:italic;\">production executive",
                              "html quoted mid-line strong keeps bold italic style");
     capture_free(&cap);
-    st = render_capture(MDF_FORMAT_HTML, &opts, "*Use:**bold** here*\n\n**See _https://example.com_.** Done\n", 1, &cap);
+    st = render_capture(MDF_FORMAT_HTML, &opts, "*Use:**bold** here*\n\n**See _https://example.com_.** Done\n\n"
+                        "***2 * 3 = 6***\n\n*Use:***both*** now*\n", 1, &cap);
     fails += expect(st == MDF_OK && !cap.failed, "HTML adjacent nested styles render");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">bold</span>", "HTML inner strong");
     fails += expect_contains(cap.out, "font-style:italic;\"> here</span>", "HTML outer emphasis resumes");
     fails += expect_contains(cap.out, "font-style:italic;\">https://example.com</span>", "HTML inner URL closes");
     fails += expect_contains(cap.out, "font-weight:700;\">.</span>", "HTML punctuation belongs to outer style");
     fails += expect_contains(cap.out, "\"> Done</span>", "HTML outer style closes before Done");
+    fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">2 * 3 = 6</span>", "HTML literal operator");
+    fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">both</span>", "HTML nested triple");
+    fails += expect_contains(cap.out, "font-style:italic;\"> now</span>", "HTML resumes italic after triple");
     capture_free(&cap);
     return fails;
 }
@@ -9592,6 +9615,20 @@ static int test_inline_layout_decisions(void)
          {"abc", "\n", "hello", "\n"}, 1, 3, 4},
         {"*Use:*", "*", "bold** here*", 80, 0, 0, 0,
          {"Use:", "bold", " ", "here", "\n"}, 0, 1, 5},
+        {"*Use:*", "*", "*both*** now*", 80, 0, 0, 0,
+         {"Use:", "both", " ", "now", "\n"}, 0, 1, 5},
+        {"*See Use:**", "*", "both*** now*", 80, 0, 0, 0,
+         {"See", " ", "Use:", "both", " ", "now", "\n"}, 1, 3, 7},
+        {"_Note:__", "_", "both___ now_", 80, 0, 0, 0,
+         {"Note:", "both", " ", "now", "\n"}, 1, 1, 5},
+        {"***2 *", " ", "3 = 6***", 80, 0, 0, 0,
+         {"2", " ", "*", " ", "3", " ", "=", " ", "6", "\n"}, 1, 3, 10},
+        {"***2 **", " ", "3***", 80, 0, 0, 0,
+         {"2", " ", "**", " ", "3", "\n"}, 1, 3, 6},
+        {"***2 ***", " ", "3***", 80, 0, 0, 0,
+         {"2", " ", "***", " ", "3", "\n"}, 1, 3, 6},
+        {"___a _", " ", "b___", 80, 0, 0, 0,
+         {"a", " ", "_", " ", "b", "\n"}, 1, 3, 6},
         {"Note _Use:_", "_", "bold__ here_", 80, 0, 0, 0,
          {"Note", " ", "Use:", "bold", " ", "here", "\n"}, 1, 3, 7},
         {"*foo bar**", "b", "az** test*", 80, 0, 0, 0,

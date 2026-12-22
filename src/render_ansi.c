@@ -124,6 +124,7 @@ static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, cha
 static int ansi_inline_close_streamed_emphasis(mdf_impl *impl, mdf_sink *sink);
 static int ansi_close_nested_emphasis(mdf_impl *impl, mdf_sink *sink, int skip_extra);
 static int ansi_close_triple_part(mdf_impl *impl, mdf_sink *sink, int count);
+static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink);
 static int ansi_inline_emit_streamed_emphasis_literal_char(mdf_impl *impl, mdf_sink *sink, char c);
 static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c);
 static const char *ansi_inline_nested_emphasis_style(mdf_impl *impl, int nested_count, char *buf, size_t buf_cap);
@@ -4051,7 +4052,8 @@ static int ansi_resolve_inline_boundary(mdf_impl *impl, mdf_sink *sink)
     if (impl->inline_mode == 5 && impl->inline_emph_close_count &&
         ansi_punct_prefix(impl->ansi_punct_pending) &&
         ansi_resolve_sentence_punctuation(impl, sink, '\0') < 0) return -1;
-    return ansi_resolve_url_delimiter(impl, sink, ANSI_URL_END);
+    if (ansi_resolve_url_delimiter(impl, sink, ANSI_URL_END) != 0) return -1;
+    return impl->inline_emph_close_count > 0 ? ansi_resolve_triple_run(impl, sink) : 0;
 }
 
 int ansi_resolve_before_block(mdf_impl *impl, mdf_sink *sink)
@@ -4066,9 +4068,14 @@ int ansi_resolve_before_block(mdf_impl *impl, mdf_sink *sink)
 
 /* Storage stops growing at the word limit. Lexical decisions still
  * use the immediately preceding input, including a discarded suffix. */
+static const unsigned char *ansi_word_lexical_tail(const mdf_word_storage *word)
+{
+    return word->truncated ? word->discarded_tail : word->tail;
+}
+
 static char ansi_word_previous(const mdf_word_storage *word)
 {
-    return word->truncated ? word->discarded_tail : (char)word->tail[3];
+    return (char)ansi_word_lexical_tail(word)[3];
 }
 
 static int ansi_word_ends_sentence(const mdf_word_storage *word)
@@ -8800,6 +8807,20 @@ static int ansi_literal_underscore(mdf_impl *impl)
     return 0;
 }
 
+/* Classify the left side of a delimiter before emitting its word. The
+ * existing four-byte tail covers a complete UTF-8 code point. */
+static unsigned long ansi_emphasis_previous_codepoint(mdf_impl *impl)
+{
+    const mdf_word_storage *word;
+    unsigned char prev;
+
+    prev = (unsigned char)ansi_inline_previous(impl);
+    if (!prev) return ' ';
+    if (prev < 0x80) return prev;
+    word = ansi_emphasis_payload(impl);
+    return inline_emphasis_previous_codepoint((const char *)ansi_word_lexical_tail(word), sizeof(word->tail));
+}
+
 static int ansi_resume_outer_style(mdf_impl *impl, const char *closed_style)
 {
     const char *outer_style;
@@ -8855,6 +8876,23 @@ static int ansi_close_triple_part(mdf_impl *impl, mdf_sink *sink, int count)
     return ansi_resume_outer_style(impl, mdf_theme_emphasis_strong(impl));
 }
 
+/* A space or trailing punctuation can confirm a partial closer only
+ * after nonspace content. In ***2 * 3*** the second space settles the
+ * literal operator, even while the parser still owns that separator. */
+static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink)
+{
+    if (impl->inline_mode != 5 || impl->inline_emph_count != 3 || impl->inline_emph_nested_delim) return 0;
+    if (mdf_unicode_is_whitespace(ansi_emphasis_previous_codepoint(impl))) {
+        while (impl->inline_emph_close_count > 0) {
+            if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, impl->inline_emph_delim) != 0) return -1;
+            impl->inline_emph_close_count--;
+        }
+        return 0;
+    }
+    if (impl->inline_emph_close_count >= 3) return 0;
+    return ansi_close_triple_part(impl, sink, impl->inline_emph_close_count);
+}
+
 /* A nested opener changes the style within this word. A preceding
  * breakable space has already settled the previous word's charge. */
 static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
@@ -8892,13 +8930,25 @@ static int ansi_resolve_single_marker(mdf_impl *impl, mdf_sink *sink, char next)
     impl->ansi_emph_marker_pending = 0;
     if (!impl->inline_emph_close_count && !impl->inline_emph_nested_delim) {
         if (next != marker) return ansi_inline_close_streamed_emphasis(impl, sink);
+        /* The first word can reach the sink here. Keep only the left
+         * context needed if the run grows to three markers. */
+        impl->ansi_emph_pair_after_punct = mdf_unicode_is_punctuation(ansi_emphasis_previous_codepoint(impl));
         if (impl->inline_emph_streaming >= 2) impl->inline_emph_close_count = 1;
         else if (ansi_begin_nested_style(impl, sink, marker) != 0) return -1;
         impl->ansi_emph_marker_pending = marker;
         return 0;
     }
-    /* Content confirms the nested opener. A third marker in
-     * *one***two** instead starts an adjacent strong span. */
+    /* A third marker extends the nested opener in *Use:***both*** now*
+     * but starts an adjacent strong span in *one***two**. In later
+     * words the pair was held as a possible surplus closer until now. */
+    if (next == marker && impl->ansi_emph_pair_after_punct) {
+        if (impl->inline_emph_close_count) {
+            impl->inline_emph_close_count = 0;
+            if (ansi_begin_nested_style(impl, sink, marker) != 0) return -1;
+            impl->inline_emph_nested_close_count = 2;
+        }
+        return 0;
+    }
     if (next != marker && !isspace((unsigned char)next)) return 0;
     if (impl->inline_emph_close_count) return ansi_inline_close_streamed_emphasis(impl, sink);
     if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
@@ -10111,12 +10161,9 @@ ansi_case5_reprocess:
                 goto ansi_case5_reprocess;
             }
 ansi_case5_content:
-            if (impl->inline_emph_count == 3 && !impl->inline_emph_nested_delim &&
-                impl->inline_emph_close_count > 0 && impl->inline_emph_close_count < 3 &&
-                (isspace((unsigned char)c) || ansi_attached_punct_char(c) || ansi_is_closing_punct_char(c))) {
-                if (ansi_close_triple_part(impl, sink, impl->inline_emph_close_count) != 0) return -1;
-                goto ansi_case5_reprocess;
-            }
+            if (impl->inline_emph_close_count > 0 &&
+                (isspace((unsigned char)c) || ansi_attached_punct_char(c) || ansi_is_closing_punct_char(c)) &&
+                ansi_resolve_triple_run(impl, sink) != 0) return -1;
             if (impl->inline_emph_close_count > 0 && c != impl->inline_emph_delim &&
                 (impl->inline_emph_close_count >= impl->inline_emph_count ||
                  (!impl->inline_emph_nested_delim && c != ' ' && c != '\t' && c != '\n'))) {

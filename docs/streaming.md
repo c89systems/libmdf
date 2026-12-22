@@ -179,10 +179,16 @@ the word. Other openers such as `hello*` stay undecided while the parser
 holds trailing whitespace across `mdf_flush()`. A marker with content, such
 as `What?_now_`, still styles that content.
 In `*Use:**bold** here*`, the second star after the colon commits `Use:`.
-The following text starts nested strong emphasis. In `*one***two**`, the
-third star instead establishes an adjacent strong span. After an earlier
+The following text starts nested strong emphasis. In `*Use:***both*** now*`,
+the third star extends the nested opener after punctuation. The word
+`both` is bold and italic, and `now` resumes italics. In `*one***two**`,
+the third star instead establishes an adjacent strong span. After an earlier
 word has streamed, the space or end of input in `*hello world**` confirms
 the longer closing run.
+Inside triple emphasis, markers between spaces are literal. In
+`***2 * 3 = 6***`, the space after the operator commits the literal star
+and the entire expression stays bold and italic. A marker immediately
+after text can close one style, as in `***A* b**`.
 Plain text ends the run. In `*hello world*-test* next`, the first space
 after `-test*` commits `world-test*` and leaves the separator for `next`.
 The existing escape recovery for a malformed mixed run still treats a

@@ -27,7 +27,7 @@ typedef struct mdf_word_storage {
     unsigned char past_head; /* More lexical bytes followed the full prefix. */
     unsigned char tail[4];
     /* Lexical state beyond the cut must not change retained layout metadata. */
-    char discarded_tail;
+    unsigned char discarded_tail[4]; /* Last lexical UTF-8 character, including a split at the cut. */
     unsigned char has_question;
     unsigned char previous_url; /* First URL prefix length before nonbreaking whitespace. */
     unsigned char emitted_url; /* A style boundary already emitted this word's URL. */

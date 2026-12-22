@@ -139,9 +139,13 @@ static void word_discard(mdf_word_storage *word, const char *src, size_t len)
 {
     size_t i;
 
-    for (i = 0; i < len; i++) word_note_syntax(word, (unsigned char)src[i], word->len);
+    if (!word->truncated) memcpy(word->discarded_tail, word->tail, sizeof(word->tail));
+    for (i = 0; i < len; i++) {
+        word_note_syntax(word, (unsigned char)src[i], word->len);
+        memmove(word->discarded_tail, word->discarded_tail + 1, sizeof(word->discarded_tail) - 1);
+        word->discarded_tail[3] = (unsigned char)src[i];
+    }
     word->truncated = 1;
-    if (len) word->discarded_tail = src[len - 1];
 }
 
 int mdf_word_append_after(mdf_impl *impl, mdf_word_storage *word, size_t prefix_len,
@@ -313,7 +317,8 @@ int mdf_word_insert_markers(mdf_impl *impl, mdf_word_storage *word, size_t prefi
     if (suffix > maximum - inserted) suffix = maximum - inserted;
     total = offset + inserted + suffix;
     if (!word->truncated && (inserted < len || offset + suffix < word->len)) {
-        word->discarded_tail = word->len == offset ? marker : (char)word->tail[3];
+        memcpy(word->discarded_tail, word->tail, sizeof(word->tail));
+        if (word->len == offset) word->discarded_tail[3] = (unsigned char)marker;
         word->truncated = 1;
     }
     if (word->file == NULL && prefix_len + total > impl->word_memory_limit && word_make_file(impl, word) != 0)
