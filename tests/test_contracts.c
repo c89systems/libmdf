@@ -1215,6 +1215,79 @@ static int feed_bytewise(mdf *inst, mdf_sink *sink, capture *cap, const char *te
     return fails;
 }
 
+static int test_ansi_decision_goldens(int bytewise)
+{
+    static const struct {
+        const char *input;
+        int width;
+        int styled;
+        size_t limit;
+        size_t resize_at;
+        size_t at[20];
+        const char *writes[20];
+    } cases[] = {
+#include "../testdata/goldens/streaming/ansi-decisions.golden"
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        size_t j;
+        size_t count;
+        int failed;
+
+        memset(&cap, 0, sizeof(cap));
+        mdf_options_init(&opts);
+        opts.width = cases[i].width;
+        opts.ansi_mode = cases[i].styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        opts.osc8 = 0;
+        opts.write_trace.userdata = &cap;
+        opts.write_trace.emit = capture_trace;
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+        failed = cases[i].limit && mdf_set_word_buffer(inst, cases[i].limit, 1) != MDF_OK;
+        count = 0;
+        j = 0;
+        while (!failed && cases[i].input[j]) {
+            if (bytewise) {
+                failed += feed_checked_byte(inst, &sink, &cap, cases[i].input + j);
+                j++;
+            } else {
+                size_t end;
+
+                end = j < cases[i].resize_at ? cases[i].resize_at : strlen(cases[i].input);
+                failed += expect(mdf_feed(inst, cases[i].input + j, end - j, &sink) == MDF_OK, "golden feed");
+                j = end;
+            }
+            while (cases[i].at[count] && cases[i].at[count] <= j) count++;
+            failed += expect_write_sequence(&cap, cases[i].writes, count, "golden at deciding byte");
+            failed += expect_trace_matches_writes(&cap, "golden trace at deciding byte");
+            if (!failed && j == cases[i].resize_at) {
+                failed += expect(mdf_set_width(inst, 6) == MDF_OK, "resize after word boundary");
+                failed += expect(cap.write_count == count && cap.trace_count == count, "resize emits nothing");
+            }
+        }
+        if (!failed) {
+            failed += expect(mdf_finish_document(inst, &sink) == MDF_OK, "golden finishes");
+            while (cases[i].writes[count]) count++;
+            failed += expect_write_sequence(&cap, cases[i].writes, count, "golden at EOF");
+            failed += expect_trace_matches_writes(&cap, "golden trace at EOF");
+        }
+        if (failed) fprintf(stderr, "ANSI decision golden %lu (%s) after byte %lu: %s\n",
+                            (unsigned long)i, bytewise ? "bytewise" : "bulk", (unsigned long)j, cases[i].input);
+        fails += failed;
+        inst->destroy(inst);
+        capture_free(&cap);
+    }
+    return fails;
+}
+
 static int test_mixed_markdown_stream_decisions(void)
 {
     /* Each fragment's final byte resolves the listed writes. NULL supplies EOF. */
@@ -1227,9 +1300,9 @@ static int test_mixed_markdown_stream_decisions(void)
         {"Today\n", {" ", "Today", "\033[0m", "\n"}},
         {"\n1. B", {"\n", "\033[36m1.", "\033[0m"}},
         {"uild ", {" ", "Build"}},
-        {"**bold** *", {" ", "\033[1m\033[1;37mbold"}},
-        {"small* [", {"\033[0m ", "\033[3m\033[34msmall"}},
-        {"docs](https://x)", {"\033[0m"}},
+        {"**bold** ", {" ", "\033[1m\033[1;37mbold"}},
+        {"*small* ", {"\033[0m ", "\033[3m\033[34msmall"}},
+        {"[docs](https://x)", {"\033[0m"}},
         /* Look past the link for punctuation attached to the final label word. */
         {" n", {" ", "\033]8;;https://x\033\\", "\033[4m\033[1;34mdocs\033]8;;\033\\\033[0m"}},
         {"ow.\n2. ", {" ", "now.", "\n"}},
@@ -1493,7 +1566,7 @@ static int test_long_mixed_stream(void)
     /* Zero-based deciding byte and cumulative writes in the first block.
      * Each subsequent heading also resolves two pending line breaks. */
     static const size_t decisions[][2] = {
-        {1, 3}, {6, 4}, {10, 8}, {14, 11}, {17, 13}, {27, 15}, {34, 17}, {50, 18},
+        {1, 3}, {6, 4}, {10, 8}, {14, 11}, {17, 13}, {26, 15}, {33, 17}, {50, 18},
         {52, 21}, {58, 24}, {59, 26}, {61, 28}, {69, 32}, {74, 33}, {79, 35}, {86, 37}
     };
     static const char block[] = "# Plan now\n\n- Try **bold** *soft* [docs](https://x) here\n- Go again\n\nPlain text ends.\n\n";
@@ -1546,7 +1619,8 @@ static int test_long_mixed_stream(void)
         total += cap.write_count;
         capture_free(&cap);
     }
-    fails += expect(peak == 16 && total == 79870, "bounded mixed stream progress before EOF");
+    fails += expect(peak == sizeof("[docs](https://x)") - 1 && total == 79870,
+                    "longest gap covers exactly the link, starting after the italic word's space");
     fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "long mixed stream finishes");
     fails += expect_trace_matches_writes(&cap, "long mixed stream EOF preserves sink writes");
     inst->destroy(inst);
@@ -2409,7 +2483,7 @@ static int test_punctuation_before_styled_url(void)
 static int test_interrupted_inline_decisions(void)
 {
     static const char *const prefixes[] = {
-        "_word__\342\200", "*word**\360\220\204",
+        "_word__\342\200", "*word**\360\220\204", "***A**\342\200", "***A*\360\220\204",
         "*https://x/a*\302", "*https://x/a*\342\200", "**https://x/a**[key",
         "*https://x/*.", "hello!\342", "hello!\342\200", "hello?\302", "https:", "https:/", "https:*", "https:**/**",
         "https://x?q=[a\\", "https://x?q=*foo*&b[a]", "**https://x?q=a[key]",
@@ -11966,7 +12040,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: test_contracts [--memory]\n");
         return 2;
     }
-    fails = 0;
+    fails = test_ansi_decision_goldens(1);
+    fails += test_ansi_decision_goldens(0);
     if (contract_memory_checks) {
         fails += test_stream_trace_contract();
         fails += test_mixed_markdown_stream_decisions();

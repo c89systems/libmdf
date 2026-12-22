@@ -120,7 +120,7 @@ golden-update:
 	@scripts/update_libmdf_goldens.sh
 
 golden-test: build-debug
-	@ctest --test-dir build/debug -R '^libmdf_goldens$$' --output-on-failure --stop-on-failure --no-tests=error -j1
+	@ctest --test-dir build/debug -R '^(libmdf_goldens|test_contracts)$$' --output-on-failure --stop-on-failure --no-tests=error -j1
 
 cmdf-golden-update:
 	@scripts/update_cmdf_goldens.sh

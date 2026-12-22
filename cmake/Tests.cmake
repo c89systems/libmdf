@@ -107,7 +107,7 @@ if(LIBMDF_BUILD_TESTS)
   libmdf_configure_c89_target(test_contracts)
   libmdf_configure_development_runtime(test_contracts)
   add_test(NAME test_contracts COMMAND test_contracts)
-  set_tests_properties(test_contracts PROPERTIES LABELS "unit;streaming;api" TIMEOUT 10)
+  set_tests_properties(test_contracts PROPERTIES LABELS "unit;streaming;api;golden" TIMEOUT 10)
 
   libmdf_add_word_storage_test()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64"

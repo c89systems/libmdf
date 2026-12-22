@@ -107,8 +107,10 @@ For ANSI output, measure progress at the sink during feeding. The mixed-stream
 contract test feeds 2,048 repetitions of a heading, a list with bold, italic
 and a link, and a paragraph, one byte at a time. It checks every input offset
 and every write against the trace. In this 178,176-byte example, 79,870 writes
-occur before EOF. The longest interval between writes is 16 input bytes,
-through the closing parenthesis of the link.
+occur before EOF. The italic word emits on the space before the link. The
+longest interval between writes covers the 17 input bytes of `[docs](https://x)`.
+The decision goldens also resize the renderer immediately after a space to
+check that storage limits cannot defer a closed span to the next width.
 
 That interval depends on the input. A single word can continue indefinitely
 even after storage fills. The renderer discards excess word bytes until it
