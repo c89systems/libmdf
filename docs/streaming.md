@@ -186,7 +186,10 @@ the third star extends the nested opener after punctuation. The word
 the strong span until the third star confirms the nested opener. The word
 `text` resumes bold. In `*one***two**`, the third star instead establishes
 an adjacent strong span. In `_word__.`, the period confirms the first
-underscore closed the style. The second underscore stays literal. A pair
+underscore closed the style. The second underscore stays literal. A closing
+quote in `_word__”` makes the same decision. For an ambiguous pair the
+renderer retains at most three incomplete UTF-8 bytes between feeds and
+classifies the next character as soon as its final byte arrives. A pair
 after punctuation can still open nested text as in `*Use:**(bold)** now*`.
 After an earlier word has streamed, the space or end of input in
 `*hello world**` confirms the longer closing run.

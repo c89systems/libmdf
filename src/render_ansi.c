@@ -115,6 +115,7 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
 static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len, int literal_brackets);
 static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink *sink);
 static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, char next);
+static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink);
 static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim);
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink);
 static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink);
@@ -4049,6 +4050,7 @@ static int ansi_resolve_adjacent_emphasis(mdf_impl *impl, mdf_sink *sink)
 
 static int ansi_resolve_inline_boundary(mdf_impl *impl, mdf_sink *sink)
 {
+    if (impl->ansi_emph_utf8_len && ansi_finish_emph_utf8(impl, sink) != 0) return -1;
     if (impl->ansi_emph_marker_pending && ansi_resolve_emph_marker(impl, sink, ' ') != 0) return -1;
     if (impl->inline_mode == 5 && ansi_resolve_adjacent_emphasis(impl, sink) != 0) return -1;
     /* Commit the first word of an attached nested span at its boundary.
@@ -8889,10 +8891,10 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
 /* A pair inside single emphasis can open strong text. For the first
  * word the second marker already commits its prefix. In later words
  * the pair may still be a surplus closer (*hello world**), so leave
- * that run for the next byte or boundary. */
-static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, char next)
+ * that run for the next code point or boundary. */
+static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned long next)
 {
-    char marker;
+    unsigned char marker;
 
     marker = impl->inline_emph_delim;
     impl->ansi_emph_marker_pending = 0;
@@ -8917,16 +8919,30 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, char nex
         }
         return 0;
     }
-    /* A pair between a letter and ASCII punctuation can't open strong
-     * text (_word__.). After punctuation it can (*Use:**(bold)** now*). */
-    if (impl->inline_emph_count == 1 && next != marker && !isspace((unsigned char)next) &&
-        (impl->ansi_emph_pair_after_punct || (unsigned char)next >= 0x80 ||
-         !mdf_unicode_is_punctuation((unsigned char)next))) return 0;
+    /* A pair between a letter and punctuation can't open strong text
+     * (_word__”). After punctuation it can (*Use:**(bold)** now*). */
+    if (impl->inline_emph_count == 1 && next != marker && !mdf_unicode_is_whitespace(next) &&
+        (impl->ansi_emph_pair_after_punct || !mdf_unicode_is_punctuation(next))) return 0;
     if (impl->inline_emph_close_count) return ansi_inline_close_streamed_emphasis(impl, sink);
     if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
     if (next != marker) return ansi_write_visible_char(impl, sink, marker);
     ansi_begin_inline_emphasis(impl, marker);
     return 0;
+}
+
+/* Only a pair inside single emphasis needs the following code point.
+ * Settle the markers first, then deliver the original bytes in the
+ * resolved style. No marker can occur inside this UTF-8 sequence. */
+static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink)
+{
+    size_t len;
+    unsigned long cp;
+
+    len = impl->ansi_emph_utf8_len;
+    impl->ansi_emph_utf8_len = 0;
+    if (utf8_decode_codepoint(impl->ansi_emph_utf8, len, &cp) != len) cp = 0xfffd;
+    if (ansi_resolve_matching_marker(impl, sink, cp) != 0) return -1;
+    return ansi_process_text(impl, sink, impl->ansi_emph_utf8, len, 0);
 }
 
 /* Neither an identifier suffix nor an attached inner closer can be
@@ -8936,7 +8952,7 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, char next)
     char marker;
 
     marker = impl->ansi_emph_marker_pending;
-    if (marker == impl->inline_emph_delim) return ansi_resolve_matching_marker(impl, sink, next);
+    if (marker == impl->inline_emph_delim) return ansi_resolve_matching_marker(impl, sink, (unsigned char)next);
     if (impl->inline_emph_nested_delim && next == impl->inline_emph_delim) return 0;
     impl->ansi_emph_marker_pending = 0;
     if (next == impl->inline_emph_delim) return ansi_begin_nested_style(impl, sink, marker);
@@ -9982,6 +9998,22 @@ reprocess_inline_char:
             /* Closing emphasis can expose deferred link output. Let the
              * deciding byte settle it before starting a suffix word. */
             if (impl->ansi_emph_marker_pending) {
+                if (impl->ansi_emph_utf8_len) {
+                    if (!utf8_continuation_byte(c)) {
+                        if (ansi_finish_emph_utf8(impl, sink) != 0) return -1;
+                        goto process_inline_input;
+                    }
+                    impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
+                    if (impl->ansi_emph_utf8_len == utf8_expected_len((unsigned char)impl->ansi_emph_utf8[0]) &&
+                        ansi_finish_emph_utf8(impl, sink) != 0) return -1;
+                    break;
+                }
+                if (impl->ansi_emph_marker_pending == impl->inline_emph_delim && impl->inline_emph_count == 1 &&
+                    (impl->inline_emph_close_count || impl->inline_emph_nested_delim) &&
+                    utf8_expected_len((unsigned char)c) > 1) {
+                    impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
+                    break;
+                }
                 if (ansi_resolve_emph_marker(impl, sink, c) != 0) return -1;
                 if (impl->inline_mode != 5) goto process_inline_input;
             }

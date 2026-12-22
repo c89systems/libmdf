@@ -199,6 +199,8 @@ typedef struct mdf_impl {
     int ansi_construct_overflow;
     char ansi_emph_marker_pending;
     unsigned char ansi_emph_pair_after_punct;
+    unsigned char ansi_emph_utf8_len;
+    char ansi_emph_utf8[4];
     int ansi_literal_underscore_run;
     mdf_word_storage word;
     int ansi_flushing_word;
