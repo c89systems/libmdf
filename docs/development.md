@@ -151,7 +151,8 @@ the fastest of three medians must meet or beat the recorded libmdf time.
 Each attempt uses 10 warmups and 50 samples of 32 renders. The default
 allowance is zero. Timing varies by machine and load. Investigate misses
 with the same input, host and toolchain before changing code or baselines.
-Use `BENCH_CHECK_ARGS` for local diagnostics only.
+Only standalone `make bench-check` accepts `BENCH_CHECK_ARGS` for local diagnostics.
+Hardening, prerelease and release always use the checked-in benchmark settings.
 
 ## ABI and releases
 

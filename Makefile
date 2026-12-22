@@ -80,7 +80,8 @@ check-clean:
 
 test-all: check-native test-musl valgrind fuzz-smoke
 
-test-hardening: test-all test-corpus bench-check
+test-hardening: test-all test-corpus
+	@scripts/check_benchmark.sh
 
 test-corpus:
 	@scripts/build.sh debug --target check-corpus
