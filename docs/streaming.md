@@ -185,9 +185,11 @@ the third star extends the nested opener after punctuation. The word
 `**Note:***important*** text**`, the pair after the colon can still close
 the strong span until the third star confirms the nested opener. The word
 `text` resumes bold. In `*one***two**`, the third star instead establishes
-an adjacent strong span. After an earlier
-word has streamed, the space or end of input in `*hello world**` confirms
-the longer closing run.
+an adjacent strong span. In `_word__.`, the period confirms the first
+underscore closed the style. The second underscore stays literal. A pair
+after punctuation can still open nested text as in `*Use:**(bold)** now*`.
+After an earlier word has streamed, the space or end of input in
+`*hello world**` confirms the longer closing run.
 Inside triple emphasis, markers between spaces are literal. In
 `***2 * 3 = 6***`, the space after the operator commits the literal star
 and the entire expression stays bold and italic. A marker immediately
@@ -249,8 +251,14 @@ inserted left margin.
 
 Markdown link labels can mix plain and emphasized text, as in
 `[This **is** a link](https://example.com/a*b*c)`. The target stays intact.
+With OSC8 off, the `s` in `**[call](https://example.com)**s.` commits the
+pending destination before the suffix, giving `call (https://example.com)s.`.
 
 ### Bare address boundaries
+
+Hard wrapping never starts a new address. For example, a continuation
+starting with `//` inside `/var/log//application/logs` still wraps as plain
+text, while a word starting with `//application/logs` is a bare address.
 
 The colon in `https:"foo"` is ordinary punctuation. A literal ASCII quote
 after a colon, comma or semicolon stays in the same word. In `a:&amp;`,

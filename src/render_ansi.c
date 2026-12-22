@@ -457,10 +457,14 @@ static size_t ansi_source_url_prefix(mdf_impl *impl, mdf_text_view text)
     size_t n;
 
     piece = &text.parts[0];
-    if (piece->word && piece->offset == 0) {
-        /* A styled slice can end before a nonbreaking suffix. Its prefix
-         * must not depend on how many bytes fit in a file-backed read. */
-        return mdf_word_layout_url_prefix(piece->word, piece->len);
+    if (piece->word) {
+        size_t prefix;
+
+        /* A layout split cannot turn /var/log//application into a URL.
+         * Only check a continuation for URL break points if the original
+         * word already had a recognized prefix within the visible range. */
+        prefix = mdf_word_layout_url_prefix(piece->word, piece->offset + piece->len);
+        if (!prefix || !piece->offset) return prefix;
     }
     n = piece->len;
     if (n < 2) return 0;
@@ -8947,7 +8951,11 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, char nex
         }
         return 0;
     }
-    if (impl->inline_emph_count == 1 && next != marker && !isspace((unsigned char)next)) return 0;
+    /* A pair between a letter and ASCII punctuation can't open strong
+     * text (_word__.). After punctuation it can (*Use:**(bold)** now*). */
+    if (impl->inline_emph_count == 1 && next != marker && !isspace((unsigned char)next) &&
+        (impl->ansi_emph_pair_after_punct || (unsigned char)next >= 0x80 ||
+         !mdf_unicode_is_punctuation((unsigned char)next))) return 0;
     if (impl->inline_emph_close_count) return ansi_inline_close_streamed_emphasis(impl, sink);
     if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
     if (next != marker) return ansi_write_visible_char(impl, sink, marker);
@@ -10005,13 +10013,15 @@ reprocess_inline_char:
             }
             break;
         case 5:
+            /* Closing emphasis can expose deferred link output. Let the
+             * deciding byte settle it before starting a suffix word. */
             if (impl->ansi_emph_marker_pending) {
                 if (ansi_resolve_emph_marker(impl, sink, c) != 0) return -1;
-                if (impl->inline_mode != 5) goto reprocess_inline_char;
+                if (impl->inline_mode != 5) goto process_inline_input;
             }
             if (impl->inline_emph_nested_close_count == 1 && c != impl->inline_emph_nested_delim) {
                 if (ansi_resolve_adjacent_emphasis(impl, sink) != 0) return -1;
-                if (impl->inline_mode != 5) goto reprocess_inline_char;
+                if (impl->inline_mode != 5) goto process_inline_input;
             }
             if ((c == ' ' || c == '\t' || c == '\n') && ansi_empty_attached_emphasis(impl)) {
                 if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
@@ -10180,7 +10190,7 @@ ansi_case5_content:
                 if (run == impl->inline_emph_count &&
                     !(impl->inline_emph_streaming >= 2 && impl->ansi_pending_space && !impl->word.len)) {
                     if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
-                    goto reprocess_inline_char;
+                    goto process_inline_input;
                 }
                 /* A shorter run inside a strong span starts a nested style.
                  * It shares the same word limit as a different marker. */

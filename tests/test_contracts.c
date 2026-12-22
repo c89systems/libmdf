@@ -1757,40 +1757,54 @@ static int test_truncated_word_decisions(void)
 
 static int test_spooled_url_wrapping(void)
 {
+    static const struct {
+        const char *input;
+        int width, right;
+        const char *prefix, *at_space, *finished;
+    } cases[] = {
+        /* Seven-byte reads put the scheme's two slashes in separate cache windows. */
+        {"- https://x/aabc", 9, 1, "-", "- https:\n  //x/\n  aabc", "- https:\n  //x/\n  aabc\n  end\n"},
+        /* A hard break cannot turn a path component into a new address. */
+        {"# /var/log//application/logs", 10, 0, "# ", "# /var/log\n  //applic\n  ation/lo\n  gs",
+         "# /var/log\n  //applic\n  ation/lo\n  gs end\n"},
+        {"# /var/logwww.example.org", 10, 0, "# ", "# /var/log\n  www.exam\n  ple.org",
+         "# /var/log\n  www.exam\n  ple.org\n  end\n"},
+        {"# //application/logs", 10, 0, "# ", "# //application/logs", "# //application/logs\n  end\n"}
+    };
     mdf_options opts;
     mdf_sink sink;
     capture cap;
     mdf *inst;
-    size_t limit;
+    size_t i, limit;
     int fails;
 
     fails = 0;
     mdf_options_init(&opts);
-    opts.width = 9;
-    opts.margin_right = 1;
     opts.ansi_mode = MDF_ANSI_OFF;
     opts.osc8 = 0;
     opts.write_trace.userdata = &cap;
     opts.write_trace.emit = capture_trace;
     sink.userdata = &cap;
     sink.write = capture_write;
-    /* The continuation starts at byte six. Seven-byte reads put its
-     * two slashes in separate cache windows. Zero uses the default. */
-    for (limit = 0; limit <= 9; limit++) {
-        memset(&cap, 0, sizeof(cap));
-        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
-        fails += expect(mdf_set_word_buffer(inst, limit, 0) == MDF_OK, "configure URL cache");
-        fails += feed_bytewise(inst, &sink, &cap, "- https://x/aabc");
-        fails += expect_output_equals(&cap, "-", "URL remains pending before its boundary");
-        fails += feed_checked_byte(inst, &sink, &cap, " ");
-        fails += expect_output_equals(&cap, "- https:\n  //x/\n  aabc", "URL wraps identically at the space");
-        fails += expect_trace_matches_writes(&cap, "URL chunks match traces at the decision");
-        fails += feed_bytewise(inst, &sink, &cap, "end");
-        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish spooled URL");
-        fails += expect_output_equals(&cap, "- https:\n  //x/\n  aabc\n  end\n", "URL cache preserves layout");
-        fails += expect_trace_matches_writes(&cap, "spooled URL preserves sink and trace");
-        inst->destroy(inst);
-        capture_free(&cap);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        opts.width = cases[i].width;
+        opts.margin_right = cases[i].right;
+        for (limit = 0; limit <= 9; limit++) {
+            memset(&cap, 0, sizeof(cap));
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+            fails += expect(mdf_set_word_buffer(inst, limit, 0) == MDF_OK, "configure URL cache");
+            fails += feed_bytewise(inst, &sink, &cap, cases[i].input);
+            fails += expect_output_equals(&cap, cases[i].prefix, cases[i].input);
+            fails += feed_checked_byte(inst, &sink, &cap, " ");
+            fails += expect_output_equals(&cap, cases[i].at_space, cases[i].input);
+            fails += expect_trace_matches_writes(&cap, "URL chunks match traces at the decision");
+            fails += feed_bytewise(inst, &sink, &cap, "end");
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish spooled URL");
+            fails += expect_output_equals(&cap, cases[i].finished, cases[i].input);
+            fails += expect_trace_matches_writes(&cap, "spooled URL preserves sink and trace");
+            inst->destroy(inst);
+            capture_free(&cap);
+        }
     }
     return fails;
 }
@@ -1969,6 +1983,17 @@ static int test_punctuation_and_attached_wrapping(void)
         {"**Note:** more", 80, 4, {"\033[1m\033[1;37mNote:", "\033[0m ", "more", "\n"}},
         {"**Note:**", 80, 3, {"\033[1m\033[1;37mNote:", "\033[0m", "\n"}},
         {"**Note:**!", 80, 2, {"\033[1m\033[1;37mNote:\033[0m!", "\n"}},
+        {"See _word__. Plain after.", 80, 9,
+         {"See", " ", "\033[3m\033[34mword", "\033[0m_.", " ", "Plain", " ", "after.", "\n"}},
+        {"See *word**! Plain", 80, 7,
+         {"See", " ", "\033[3m\033[34mword", "\033[0m*!", " ", "Plain", "\n"}},
+        {"See _word__\" Plain", 80, 7,
+         {"See", " ", "\033[3m\033[34mword", "\033[0m_\"", " ", "Plain", "\n"}},
+        {"See *Use:**(bold)** now*", 80, 8,
+         {"See", " ", "\033[3m\033[34mUse:", "\033[0m\033[1m\033[3m\033[1;35m(bold)",
+          "\033[0m\033[3m\033[34m ", "now", "\033[0m", "\n"}},
+        {"**[call](url)**s.", 80, 5,
+         {"\033[0m\033[1m\033[1;37m\033[4m\033[1;34mcall", "\033[0m ", "(\033[90murl\033[0m)", "\033[0ms.", "\n"}},
         {"**one***two*", 80, 4, {"\033[1m\033[1;37mone", "\033[0m\033[3m\033[34mtwo", "\033[0m", "\n"}},
         {"*See Use:***both*** now*", 80, 8,
          {"\033[3m\033[34mSee", " ", "Use:", "\033[0m\033[1m\033[3m\033[1;35mboth",
@@ -9629,6 +9654,12 @@ static int test_inline_layout_decisions(void)
          {"Use:", "both", " ", "now", "\n"}, 0, 1, 5},
         {"**Note:**", "*", "important*** text**", 80, 0, 0, 0,
          {"Note:", "important", " ", "text", "\n"}, 0, 1, 5},
+        {"**[call](url)**", "s", ".", 80, 0, 0, 0,
+         {"call", " ", "(url)", "s.", "\n"}, 2, 3, 5},
+        {"**[call](url)**", ".", " Next", 80, 0, 0, 0,
+         {"call", " ", "(url)", ".", " ", "Next", "\n"}, 2, 4, 7},
+        {"See _word__", ".", " Plain after.", 80, 0, 0, 0,
+         {"See", " ", "word", "_.", " ", "Plain", " ", "after.", "\n"}, 3, 3, 9},
         {"__See Note:__", "_", "important___ text__", 80, 0, 0, 0,
          {"See", " ", "Note:", "important", " ", "text", "\n"}, 1, 3, 7},
         {"Visit www.example.com/abcdef[details](y", ")", " next", 24, 0, 2, 0,
