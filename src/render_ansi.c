@@ -5995,11 +5995,6 @@ static size_t inline_link_label_first_word_cols(mdf_impl *impl, const char *text
     return visible_first_word_cols(text, text_len);
 }
 
-static size_t inline_link_label_wrap_cols(mdf_impl *impl, const char *text, size_t text_len)
-{
-    return inline_link_label_first_word_cols(impl, text, text_len);
-}
-
 static const char *ansi_join_styles(const char *prefix, const char *suffix, char *buf, size_t buf_cap)
 {
     size_t prefix_len;
@@ -7222,7 +7217,6 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
 {
     size_t first_word_cols;
     size_t label_wrap_cols;
-    size_t open_prefix_cols;
     size_t wrapped_fallback_cols;
     int outer_paren_context;
     int defer_tail;
@@ -7230,16 +7224,15 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
 
     after_link_style = resume_style != NULL ? resume_style : prefix_style;
     first_word_cols = inline_link_label_first_word_cols(impl, text, text_len);
-    label_wrap_cols = inline_link_label_wrap_cols(impl, text, text_len);
     outer_paren_context = impl->inline_outer_paren_pending;
-    open_prefix_cols = outer_paren_context ? 1 : 0;
+    label_wrap_cols = first_word_cols + (outer_paren_context ? 1 : 0);
     wrapped_fallback_cols = visible_cols(url, url_len) + 2;
     if (impl->opts.osc8) {
         defer_tail = impl->format == MDF_FORMAT_ANSI && !impl->table_cell_mode && text_len > 0;
         if (ansi_flush_word(impl, sink) != 0) return -1;
         if (ansi_emit_pending_style_reset(impl, sink) != 0) return -1;
         if (!defer_tail || ansi_link_label_plain_url(text, text_len)) {
-            if (ansi_flush_pending_space_for(impl, sink, label_wrap_cols + open_prefix_cols) != 0) return -1;
+            if (ansi_flush_pending_space_for(impl, sink, label_wrap_cols) != 0) return -1;
         }
         if (!defer_tail) {
             if (impl->inline_outer_paren_pending) {
@@ -7287,7 +7280,12 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
 
         wrapped_fallback = 0;
         label_reset_pending = 0;
-        if (ansi_flush_pending_space_for(impl, sink, label_wrap_cols + open_prefix_cols) != 0) return -1;
+        if (ansi_flush_pending_space_for(impl, sink, label_wrap_cols) != 0) return -1;
+        /* An adjacent label has no separator to trigger a fit check.
+         * Its preceding word may just have filled a fresh line. */
+        if (impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
+            !ansi_word_fits_here(impl, label_wrap_cols, 0) &&
+            ansi_emit_newline(impl, sink) != 0) return -1;
         label_pending_inline_style = impl->ansi_pending_inline_style;
         label_active_inline_style = impl->ansi_active_inline_style;
         if (((prefix_style != NULL && prefix_style[0] != '\0') ||
@@ -8922,7 +8920,7 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
  * word the second marker already commits its prefix. In later words
  * the pair may still be a surplus closer (*hello world**), so leave
  * that run for the next byte or boundary. */
-static int ansi_resolve_single_marker(mdf_impl *impl, mdf_sink *sink, char next)
+static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, char next)
 {
     char marker;
 
@@ -8949,7 +8947,7 @@ static int ansi_resolve_single_marker(mdf_impl *impl, mdf_sink *sink, char next)
         }
         return 0;
     }
-    if (next != marker && !isspace((unsigned char)next)) return 0;
+    if (impl->inline_emph_count == 1 && next != marker && !isspace((unsigned char)next)) return 0;
     if (impl->inline_emph_close_count) return ansi_inline_close_streamed_emphasis(impl, sink);
     if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
     if (next != marker) return ansi_write_visible_char(impl, sink, marker);
@@ -8964,7 +8962,7 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, char next)
     char marker;
 
     marker = impl->ansi_emph_marker_pending;
-    if (marker == impl->inline_emph_delim) return ansi_resolve_single_marker(impl, sink, next);
+    if (marker == impl->inline_emph_delim) return ansi_resolve_matching_marker(impl, sink, next);
     if (impl->inline_emph_nested_delim && next == impl->inline_emph_delim) return 0;
     impl->ansi_emph_marker_pending = 0;
     if (next == impl->inline_emph_delim) return ansi_begin_nested_style(impl, sink, marker);
@@ -9253,6 +9251,15 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
               impl->ansi_pending_space &&
               impl->word.len == 0) &&
             !ansi_word_is_opening_punct_only(impl, ansi_emphasis_payload(impl))) {
+            /* In **Note:***important*** text** one more marker extends
+             * the pair into a nested opener. Any other byte or boundary
+             * confirms the strong closer. No payload needs to be copied. */
+            if (impl->inline_emph_count == 2 && !impl->inline_emph_nested_delim &&
+                mdf_unicode_is_punctuation(ansi_emphasis_previous_codepoint(impl))) {
+                impl->ansi_emph_pair_after_punct = 1;
+                impl->ansi_emph_marker_pending = impl->inline_emph_delim;
+                return 0;
+            }
             if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
         }
     }

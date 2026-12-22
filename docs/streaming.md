@@ -181,8 +181,11 @@ as `What?_now_`, still styles that content.
 In `*Use:**bold** here*`, the second star after the colon commits `Use:`.
 The following text starts nested strong emphasis. In `*Use:***both*** now*`,
 the third star extends the nested opener after punctuation. The word
-`both` is bold and italic, and `now` resumes italics. In `*one***two**`,
-the third star instead establishes an adjacent strong span. After an earlier
+`both` is bold and italic, and `now` resumes italics. In
+`**Note:***important*** text**`, the pair after the colon can still close
+the strong span until the third star confirms the nested opener. The word
+`text` resumes bold. In `*one***two**`, the third star instead establishes
+an adjacent strong span. After an earlier
 word has streamed, the space or end of input in `*hello world**` confirms
 the longer closing run.
 Inside triple emphasis, markers between spaces are literal. In
@@ -306,6 +309,8 @@ part of the address.
 A complete Markdown link immediately after a URL path or query still renders
 as a link, including after a literal wildcard or underscore. The byte after
 the closing bracket determines whether a link destination can follow.
+When the link closes, its first label word must fit in the columns left
+after placing the address, even with no separating space.
 Literal brackets share the URL's word limit. Brackets immediately after
 the two slashes in a recognized prefix can enclose an IPv6 host. The parser
 tracks this position even if the word limit discards part of the prefix.

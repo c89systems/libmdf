@@ -1672,6 +1672,7 @@ static int test_truncated_word_decisions(void)
         {"www.a*bc_x*_1", " ", "ok next", 8, {"www.a*bc", " ", "ok", " ", "next", "\n"}},
         {"abcd**_ef", " ", "gh_** next", 4, {"abcd", " ", "gh", " ", "next", "\n"}},
         {"*Use\357\274\232*", "*", "*both*** go* next", 3, {"Use", " ", "go", " ", "nex", "\n"}},
+        {"**Note:**", "*", "important*** go** next", 4, {"Note", " ", "go", " ", "next", "\n"}},
         {"*abcd", "[", "0][1][2]* ok next", 4, {"abcd", " ", "ok", " ", "next", "\n"}},
         {"*abcd", "<", "xyz>* ok next", 4, {"abcd", " ", "ok", " ", "next", "\n"}},
         {"*abcd", "[", "a b]* next", 4, {"abcd", " ", "b]", " ", "next", "\n"}},
@@ -1962,6 +1963,13 @@ static int test_punctuation_and_attached_wrapping(void)
         {"*Use:***both*** now*", 80, 6,
          {"\033[3m\033[34mUse:", "\033[0m\033[1m\033[3m\033[1;35mboth",
           "\033[0m\033[3m\033[34m ", "now", "\033[0m", "\n"}},
+        {"**Note:***important*** text**", 80, 6,
+         {"\033[1m\033[1;37mNote:", "\033[0m\033[1m\033[3m\033[1;35mimportant",
+          "\033[0m\033[1m\033[1;37m ", "text", "\033[0m", "\n"}},
+        {"**Note:** more", 80, 4, {"\033[1m\033[1;37mNote:", "\033[0m ", "more", "\n"}},
+        {"**Note:**", 80, 3, {"\033[1m\033[1;37mNote:", "\033[0m", "\n"}},
+        {"**Note:**!", 80, 2, {"\033[1m\033[1;37mNote:\033[0m!", "\n"}},
+        {"**one***two*", 80, 4, {"\033[1m\033[1;37mone", "\033[0m\033[3m\033[34mtwo", "\033[0m", "\n"}},
         {"*See Use:***both*** now*", 80, 8,
          {"\033[3m\033[34mSee", " ", "Use:", "\033[0m\033[1m\033[3m\033[1;35mboth",
           "\033[0m\033[3m\033[34m ", "now", "\033[0m", "\n"}},
@@ -9418,7 +9426,7 @@ static int test_html_blockquote_nested_emphasis_contract(void)
                              "html quoted mid-line strong keeps bold italic style");
     capture_free(&cap);
     st = render_capture(MDF_FORMAT_HTML, &opts, "*Use:**bold** here*\n\n**See _https://example.com_.** Done\n\n"
-                        "***2 * 3 = 6***\n\n*Use:***both*** now*\n", 1, &cap);
+                        "***2 * 3 = 6***\n\n*Use:***both*** now*\n\n**Note:***important*** text**\n", 1, &cap);
     fails += expect(st == MDF_OK && !cap.failed, "HTML adjacent nested styles render");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">bold</span>", "HTML inner strong");
     fails += expect_contains(cap.out, "font-style:italic;\"> here</span>", "HTML outer emphasis resumes");
@@ -9428,6 +9436,8 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">2 * 3 = 6</span>", "HTML literal operator");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">both</span>", "HTML nested triple");
     fails += expect_contains(cap.out, "font-style:italic;\"> now</span>", "HTML resumes italic after triple");
+    fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">important</span>", "HTML triple inside strong");
+    fails += expect_contains(cap.out, "font-weight:700;\"> text</span>", "HTML resumes strong after triple");
     capture_free(&cap);
     return fails;
 }
@@ -9617,6 +9627,19 @@ static int test_inline_layout_decisions(void)
          {"Use:", "bold", " ", "here", "\n"}, 0, 1, 5},
         {"*Use:*", "*", "*both*** now*", 80, 0, 0, 0,
          {"Use:", "both", " ", "now", "\n"}, 0, 1, 5},
+        {"**Note:**", "*", "important*** text**", 80, 0, 0, 0,
+         {"Note:", "important", " ", "text", "\n"}, 0, 1, 5},
+        {"__See Note:__", "_", "important___ text__", 80, 0, 0, 0,
+         {"See", " ", "Note:", "important", " ", "text", "\n"}, 1, 3, 7},
+        {"Visit www.example.com/abcdef[details](y", ")", " next", 24, 0, 2, 0,
+         {"Visit", "\n", "www.example.com/abcdef", "\n", "details", " ", "(y)", " ", "next", "\n"}, 1, 6, 10},
+        {"Visit www.example.com/abcdef[**details**](y", ")", " next", 24, 0, 2, 1,
+         {"Visit", "\n", "www.example.com/abcdef", "\n", "\033[4m\033[1;34m\033[1m\033[1;37mdetails",
+          "\033[0m ", "(\033[90my\033[0m)", " ", "next", "\n"}, 1, 6, 10},
+        {"www.example.com/abc[界](y", ")", " next", 22, 0, 2, 0,
+         {"www.example.com/abc", "\n", "界", " ", "(y)", " ", "next", "\n"}, 0, 4, 8},
+        {"www.example.com/abc[界](y", ")", " next", 23, 0, 2, 0,
+         {"www.example.com/abc", "界", "\n", "(y)", " ", "next", "\n"}, 0, 3, 7},
         {"*See Use:**", "*", "both*** now*", 80, 0, 0, 0,
          {"See", " ", "Use:", "both", " ", "now", "\n"}, 1, 3, 7},
         {"_Note:__", "_", "both___ now_", 80, 0, 0, 0,
