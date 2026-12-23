@@ -27,6 +27,13 @@ for mode in OFF ON; do
     rm -rf -- "$work/relocated"
     mv "$build/install" "$work/relocated"
     executable="$work/relocated/bin/cmdf"
+    # Staged installs can select a target tool without a home directory.
+    (
+      unset HOME XDG_CACHE_HOME CPKT_TOOLCHAIN_CACHE LIBMDF_READELF CPKT_READELF CMAKE_READELF
+      LIBMDF_READELF="$LIBMDF_BOOTLIN_READELF" "$root/scripts/check_cmdf_static.sh" "$executable"
+      selected=$("$root/scripts/discover_target_tools.sh" --target x86_64-linux-gnu --cache "$build/CMakeCache.txt" readelf)
+      [[ "$selected" -ef "$LIBMDF_BOOTLIN_READELF" ]]
+    )
     "$LIBMDF_BOOTLIN_READELF" -l -d "$executable" >"$work/installed.elf"
     if grep -E 'INTERP|RPATH|RUNPATH|NEEDED' "$work/installed.elf"; then
       printf 'Installed Linux cmdf must be static\n' >&2

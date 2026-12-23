@@ -152,7 +152,10 @@ and RPATH refer to the local Bootlin collection. To install the CLI, use
 `/usr/local` for root. `BINDIR` defaults to `$(PREFIX)/bin`. Set either variable
 in the environment or on the Make command line to override the destination.
 Use `DESTDIR` for staging. The installer copies `build/x86_64-linux-musl-release/cmdf`
-to `$(DESTDIR)$(BINDIR)/cmdf` without rebuilding it.
+to `$(DESTDIR)$(BINDIR)/cmdf` without rebuilding it. For a staged install
+without `HOME`, set `PREFIX` or `BINDIR`. The static-link check can use
+`LIBMDF_READELF` or the target tool from the configured build. Only the
+pinned toolchain resolver needs a toolchain cache location.
 
 ```sh
 make install PREFIX="$HOME/opt"

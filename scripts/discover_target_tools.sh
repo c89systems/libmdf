@@ -4,7 +4,6 @@
 set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 build_root=$root
-"$root/scripts/require_build_path.sh" --toolchain-cache
 target=${LIBMDF_TARGET_ID:-}
 preset= cache=
 while [[ $# -gt 1 ]]; do
@@ -45,6 +44,9 @@ if [[ -n $compiler ]]; then
   emit "$(dirname "$compiler")/$prefix-$tool" && exit 0
 fi
 [[ -n $target ]] || { printf 'Select a target or configured preset before resolving %s\n' "$tool" >&2; exit 1; }
+# Only the pinned resolver needs a toolchain cache. A staged install
+# can already have an explicit or configured target tool without HOME.
+"$root/scripts/require_build_path.sh" --toolchain-cache
 description=$("$root/scripts/cpkt-toolchains.sh" discover "$target")
 grep -Fxq status=ready <<< "$description" || { printf 'Missing pinned target tools; prepare: %s/scripts/cpkt-toolchains.sh ensure %s\n' "$root" "$target" >&2; exit 1; }
 emit "$(sed -n "s/^$tool=//p" <<< "$description")" && exit 0
