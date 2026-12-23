@@ -310,6 +310,12 @@ A triple opener applies both bold and italic. At a boundary, one or two
 matching markers close the corresponding style and leave the other active.
 For example, in `***https://x/a**, abc*` the comma and abc stay italic.
 
+Each enclosing span contributes its own closing markers. In
+`*a **b _https://example.com_** e* f`, the space after `_**` confirms
+the end of the address and closes the two nested spans. The outer
+italics continue through `e`. A run of `_***` closes all three spans.
+If a path continues after those markers, they remain literal URL bytes.
+
 A matching run closes the enclosing style at a boundary, optionally before
 one trailing punctuation character (`.`, `,`, `;`, `:`, `!`, `?`, `)`, `]` or `}`).
 That character stays outside the closed style. For example, the period in

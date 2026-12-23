@@ -3923,17 +3923,30 @@ static char ansi_url_delimiter_at(const mdf_impl *impl, int index)
     return index < ansi_url_inner_count(impl) ? impl->inline_emph_nested_delim : impl->inline_emph_delim;
 }
 
+/* The saved parent uses the outer delimiter. A URL may end just the
+ * inner span, both nested spans, or all three, without another probe. */
+static int ansi_url_delimiter_count(const mdf_impl *impl)
+{
+    return ansi_url_inner_count(impl) + impl->inline_emph_parent_count + impl->inline_emph_count;
+}
+
+static int ansi_url_closes_enclosing_style(const mdf_impl *impl, int run)
+{
+    return run == ansi_url_delimiter_count(impl) ||
+           (impl->inline_emph_parent_count && run == ansi_url_inner_count(impl) + impl->inline_emph_parent_count);
+}
+
 static int ansi_url_closer_count(const mdf_impl *impl)
 {
-    int run;
     int inner;
+    int run;
 
     run = impl->inline_emph_close_count;
     inner = ansi_url_inner_count(impl);
     /* A triple opener combines strong and italic. A shorter run can
      * end just one at a boundary, never inside the address. */
     if (!inner && impl->inline_emph_count == 3 && run < 3) return run;
-    if (run == inner + impl->inline_emph_count) return run;
+    if (ansi_url_closes_enclosing_style(impl, run)) return run;
     if (inner && run >= inner && (run == inner || impl->inline_emph_nested_delim == impl->inline_emph_delim))
         return inner;
     return 0;
@@ -3957,13 +3970,27 @@ static void ansi_carry_word_charge(mdf_impl *impl, size_t charged)
     impl->word.emitted = charged > pending ? charged - pending : 0;
 }
 
+static int ansi_close_url_styles(mdf_impl *impl, mdf_sink *sink, int count)
+{
+    int inner;
+
+    /* Each close restores the enclosing delimiter. Only the first
+     * close has address bytes to emit. */
+    while (count > 0 && (inner = ansi_url_inner_count(impl)) != 0) {
+        count -= inner;
+        if (ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
+    }
+    if (!count) return 0;
+    if (count < impl->inline_emph_count) return ansi_close_triple_part(impl, sink, count);
+    return ansi_inline_close_streamed_emphasis(impl, sink);
+}
+
 static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_url_boundary boundary)
 {
     size_t charged;
     char punct;
     int run;
     int count;
-    int inner;
     int outer;
     int i;
 
@@ -3975,7 +4002,7 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
     count = boundary == ANSI_URL_CONTINUES ? 0 : ansi_url_closer_count(impl);
     outer = impl->inline_url_outer_count;
     impl->inline_url_outer_count = 0;
-    if (outer && run + outer != ansi_url_inner_count(impl) + impl->inline_emph_count) count = 0;
+    if (outer && !ansi_url_closes_enclosing_style(impl, run + outer)) count = 0;
     for (i = 0; i < run - count; i++) {
         if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, ansi_url_delimiter_at(impl, i)) != 0)
             return -1;
@@ -3997,14 +4024,7 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
     }
     charged = ansi_word_charge(impl);
     if (charged >= ansi_word_limit(impl)) impl->inline_url_punct = 0;
-    inner = ansi_url_inner_count(impl);
-    if (inner) {
-        count -= inner;
-        if (ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
-    }
-    if (count && count < impl->inline_emph_count) {
-        if (ansi_close_triple_part(impl, sink, count) != 0) return -1;
-    } else if (count && ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
+    if (ansi_close_url_styles(impl, sink, count) != 0) return -1;
     punct = impl->inline_url_punct;
     impl->inline_url_punct = 0;
     if (punct || boundary == ANSI_URL_ATTACHED_SUFFIX) {
@@ -4023,7 +4043,7 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
         if (ansi_emit_visible_source(impl, sink, mdf_text_memory(&punct, 1), 1) != 0) return -1;
         impl->word.emitted++;
     } else if (punct && ansi_write_visible_char(impl, sink, punct) != 0) return -1;
-    return outer ? ansi_inline_close_streamed_emphasis(impl, sink) : 0;
+    return outer ? ansi_close_url_styles(impl, sink, outer) : 0;
 }
 
 /* A rejected entity is a query continuation. Only the matching prefix
@@ -10131,7 +10151,7 @@ ansi_case5_reprocess:
                     }
                 }
                 if (!impl->inline_url_punct && (c == '*' || c == '_')) {
-                    if (run < impl->inline_emph_count + ansi_url_inner_count(impl) &&
+                    if (run < ansi_url_delimiter_count(impl) &&
                         c == ansi_url_delimiter_at(impl, run)) {
                         impl->inline_emph_close_count++;
                         break;
@@ -10146,7 +10166,7 @@ ansi_case5_reprocess:
                  * outer style. Bound the count by the remaining layers
                  * and wait for a boundary so a*.*b stays URL data. */
                 if (impl->inline_url_punct && c == impl->inline_emph_delim &&
-                    run + impl->inline_url_outer_count < ansi_url_inner_count(impl) + impl->inline_emph_count) {
+                    run + impl->inline_url_outer_count < ansi_url_delimiter_count(impl)) {
                     impl->inline_url_outer_count++;
                     break;
                 }
