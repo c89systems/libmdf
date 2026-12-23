@@ -2545,7 +2545,8 @@ static int test_interrupted_inline_decisions(void)
         "*https://x/*.", "hello!\342", "hello!\342\200", "hello?\302", "https:", "https:/", "https:*", "https:**/**",
         "https://x?q=[a\\", "https://x?q=*foo*&b[a]", "**https://x?q=a[key]",
         "//localhost/path?file=test", "p/th?", "//localhost/path?file=test&am",
-        "a*b*cdefgh*ij*&am", "a*b*cdefgh**", "https://x*y*/z(", "*a **b _c", "*a **b _c_"
+        "a*b*cdefgh*ij*&am", "a*b*cdefgh**", "https://x*y*/z(", "*a **b _c", "*a **b _c_",
+        "*a __b ***", "*p foo__bar__"
     };
     static const char *const writes[] = {"next", "\n"};
     mdf_options opts;
@@ -9642,7 +9643,7 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     st = render_capture(MDF_FORMAT_HTML, &opts, "*Use:**bold** here*\n\n**See _https://example.com_.** Done\n\n"
                         "***2 * 3 = 6***\n\n*Use:***both*** now*\n\n**Note:***important*** text**\n\n"
                         "_Note:_important_, please_\n\n*foo.*`code` end\n\n*foo.*<https://bar> end\n\n"
-                        "*a **b _c_ d**, e* f\n", 1, &cap);
+                        "*a **b _c_ d**, e* f\n\n*a **b ***c*** d** e* f\n", 1, &cap);
     fails += expect(st == MDF_OK && !cap.failed, "HTML adjacent nested styles render");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">bold</span>", "HTML inner strong");
     fails += expect_contains(cap.out, "font-style:italic;\"> here</span>", "HTML outer emphasis resumes");
@@ -9663,6 +9664,9 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     fails += expect_contains(cap.out, "font-weight:700;\">c</span>", "HTML inner emphasis keeps enclosing strong");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\"> d</span>", "HTML resumes enclosing strong");
     fails += expect_contains(cap.out, "font-style:italic;\">, e</span>", "HTML resumes outer emphasis after strong");
+    fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">b c d</span>",
+                             "HTML triple opener after whitespace preserves strong emphasis");
+    fails += expect_contains(cap.out, "font-style:italic;\"> e</span>", "HTML resumes italics after nested triple");
     fails += expect_contains(cap.out, "color:rgb(220,220,220);\"> f</span>", "HTML closes all three styles");
     capture_free(&cap);
     return fails;

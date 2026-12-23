@@ -212,8 +212,10 @@ preceding emphasis and starts the next inline construct.
 In `*a **b _c_ d**, e* f`, the inner underscore suspends italics for
 `c` while keeping it bold. The space after the closing underscore
 commits `c`. Both styles resume on `d`, only italics apply to `, e`,
-and `f` is plain. The renderer saves the enclosing marker count and
-whether that span crossed a space. It retains no extra text for nesting.
+and `f` is plain. In `*a **b ***c*** d** e* f`, the space before the
+triple run rules out a closer. The renderer counts the opening markers
+and starts the third span at `c`. It saves the enclosing marker, its count
+and whether that span crossed a space. It retains no extra text for nesting.
 Inside emphasis, an entity-shaped suffix such as `&amp;` stays literal.
 Its terminating semicolon does not start a nested style.
 After an earlier word has streamed, the space or end of input in
@@ -231,7 +233,10 @@ Nested emphasis emits decided words at word boundaries. The storage limit
 applies to each word across all of its styles. With a four-byte
 limit and spooling disabled, `*ab**cd**ef**gh** end* now` renders as
 `abcd end now`. The renderer still reads the delimiters around discarded
-text, so `end` stays italic and `now` is plain. Once nested words have been
+text, so `end` stays italic and `now` is plain. Literal stars and underscores
+also count after the cut. With a three-byte limit and spooling disabled,
+`*p foo__bar__**bold** xy* z` renders as `p foo xy z`, with `xy` still
+italic. Once nested words have been
 emitted, a missing closing marker ends the style at the outer boundary or EOF;
 the unmatched opener is not reinserted. For example, `*foo _bar baz*` renders as
 `foo bar baz`. Use `*foo \_bar baz*` to request the literal `foo _bar baz`.

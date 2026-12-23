@@ -90,6 +90,11 @@ static void word_note_syntax(mdf_word_storage *word, unsigned char byte, size_t 
 {
     int space;
 
+    /* A literal marker still governs the rest of the word if the
+     * storage limit discards it. Keep this out of layout metadata. */
+    if (byte == '_') word->has_underscore = 1;
+    if (byte == '*') word->has_star = 1;
+
     /* A semicolon ending an entity is part of the text in emphasis.
      * Recognize its shape without retaining or decoding the name. */
     if (byte == '&') word->entity_state = MDF_WORD_ENTITY_AMP;
@@ -281,6 +286,8 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
     word->head_len = 0;
     word->past_head = 0;
     word->entity_state = MDF_WORD_ENTITY_NONE;
+    word->has_underscore = 0;
+    word->has_star = 0;
     memset(word->tail, 0, sizeof(word->tail));
     word->space_prefix = 0;
     word->head_offset = 0;

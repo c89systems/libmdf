@@ -295,6 +295,7 @@ typedef struct mdf_impl {
     int inline_emph_streaming;
     int inline_emph_skip_spaces;
     char inline_emph_nested_delim;
+    char inline_emph_parent_delim;
     unsigned char inline_emph_parent_count;
     unsigned char inline_emph_parent_saw_space;
     int inline_emph_nested_count;

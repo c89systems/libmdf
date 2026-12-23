@@ -3943,11 +3943,15 @@ static int ansi_url_inner_count(const mdf_impl *impl)
  * of the matching run, including when nested styles use different markers. */
 static char ansi_url_delimiter_at(const mdf_impl *impl, int index)
 {
-    return index < ansi_url_inner_count(impl) ? impl->inline_emph_nested_delim : impl->inline_emph_delim;
+    int inner;
+
+    inner = ansi_url_inner_count(impl);
+    if (index < inner) return impl->inline_emph_nested_delim;
+    if (index < inner + impl->inline_emph_parent_count) return impl->inline_emph_parent_delim;
+    return impl->inline_emph_delim;
 }
 
-/* The saved parent uses the outer delimiter. A URL may end just the
- * inner span, both nested spans, or all three, without another probe. */
+/* A URL may end just the inner span, both nested spans, or all three. */
 static int ansi_url_delimiter_count(const mdf_impl *impl)
 {
     return ansi_url_inner_count(impl) + impl->inline_emph_parent_count + impl->inline_emph_count;
@@ -3970,8 +3974,11 @@ static int ansi_url_closer_count(const mdf_impl *impl)
      * end just one at a boundary, never inside the address. */
     if (!inner && impl->inline_emph_count == 3 && run < 3) return run;
     if (ansi_url_closes_enclosing_style(impl, run)) return run;
-    if (inner && run >= inner && (run == inner || impl->inline_emph_nested_delim == impl->inline_emph_delim))
-        return inner;
+    if (inner && run == inner) return inner;
+    /* Surplus copies may precede a closer, but a partial mixed run
+     * cannot be stripped without changing the address. */
+    if (inner && run > inner && !impl->inline_emph_parent_count &&
+        impl->inline_emph_nested_delim == impl->inline_emph_delim) return inner;
     return 0;
 }
 
@@ -4040,7 +4047,7 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
     }
     if (!count) {
         for (i = 0; i < outer; i++) {
-            if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, impl->inline_emph_delim) != 0)
+            if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, ansi_url_delimiter_at(impl, run + i)) != 0)
                 return -1;
         }
         return 0;
@@ -5360,6 +5367,7 @@ static void ansi_clear_nested_emphasis(mdf_impl *impl)
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = 0;
     impl->inline_emph_nested_saw_space = 0;
+    impl->inline_emph_parent_delim = 0;
     impl->inline_emph_parent_count = 0;
     impl->inline_emph_parent_saw_space = 0;
 }
@@ -8720,10 +8728,11 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
 static void ansi_leave_nested_style(mdf_impl *impl, int skip_extra)
 {
     if (impl->inline_emph_parent_count) {
-        impl->inline_emph_nested_delim = impl->inline_emph_delim;
+        impl->inline_emph_nested_delim = impl->inline_emph_parent_delim;
         impl->inline_emph_nested_count = impl->inline_emph_parent_count;
         impl->inline_emph_nested_saw_space = impl->inline_emph_parent_saw_space;
         impl->inline_emph_nested_close_count = 0;
+        impl->inline_emph_parent_delim = 0;
         impl->inline_emph_parent_count = 0;
         impl->inline_emph_parent_saw_space = 0;
         return;
@@ -8851,6 +8860,11 @@ static int ansi_literal_underscore(mdf_impl *impl)
     return 0;
 }
 
+static int ansi_word_has_marker(const mdf_word_storage *word, char marker)
+{
+    return marker == '_' ? word->has_underscore : word->has_star;
+}
+
 /* Classify the left side of a delimiter before emitting its word. The
  * existing four-byte tail covers a complete UTF-8 code point. */
 static unsigned long ansi_emphasis_previous_codepoint(mdf_impl *impl)
@@ -8942,6 +8956,10 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
 {
     size_t charged;
 
+    /* Keep nesting bounded. A fourth opener cannot replace the
+     * enclosing span or change text already committed to the sink. */
+    if (impl->inline_emph_parent_count)
+        return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
     charged = ansi_word_charge(impl);
     if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
     /* In abcd****x the outer span has no payload yet. Commit abcd
@@ -8951,10 +8969,9 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     /* The opener decides the style, but only the nested word decides
      * whether its preceding separator fits. Keep it outside the style. */
     if (impl->ansi_pending_space) impl->ansi_pending_space_plain = 1;
-    /* A third opener must differ from both active delimiters. With
-     * only '*' and '_', the parent therefore uses the outer delimiter
-     * and no further opener can nest until this one closes. */
+    /* A new run after whitespace can reuse either active delimiter. */
     if (impl->inline_emph_nested_count) {
+        impl->inline_emph_parent_delim = impl->inline_emph_nested_delim;
         impl->inline_emph_parent_count = (unsigned char)impl->inline_emph_nested_count;
         impl->inline_emph_parent_saw_space = (unsigned char)impl->inline_emph_nested_saw_space;
     }
@@ -10172,15 +10189,15 @@ ansi_case5_reprocess:
                 /* In **See _https://x_.** the period belongs to the
                  * outer style. Bound the count by the remaining layers
                  * and wait for a boundary so a*.*b stays URL data. */
-                if (impl->inline_url_punct && c == impl->inline_emph_delim &&
-                    run + impl->inline_url_outer_count < ansi_url_delimiter_count(impl)) {
+                if (impl->inline_url_punct && run + impl->inline_url_outer_count < ansi_url_delimiter_count(impl) &&
+                    c == ansi_url_delimiter_at(impl, run + impl->inline_url_outer_count)) {
                     impl->inline_url_outer_count++;
                     break;
                 }
                 /* In ***https://x/a(*foo*)*** the last star rules out
                  * split closers. Only the earlier *) is literal. Keep
                  * the contiguous run after it as a possible full closer. */
-                if (impl->inline_url_outer_count && c == impl->inline_emph_delim &&
+                if (!impl->inline_emph_parent_count && impl->inline_url_outer_count && c == impl->inline_emph_delim &&
                     c == ansi_url_delimiter_at(impl, 0)) {
                     int trailing;
 
@@ -10296,13 +10313,25 @@ ansi_case5_content:
                 goto ansi_case5_reprocess;
             }
             if (impl->inline_emph_nested_delim != 0 && impl->inline_emph_nested_count > 0) {
+                /* In *a **b ***c*** d** e* a run following the space
+                 * cannot close b. Use the existing opener decision so
+                 * the next non-marker or boundary settles the whole run. */
+                if ((c == '*' || c == '_') && impl->ansi_pending_space &&
+                    !impl->word.len && !impl->word.truncated && !impl->word.emitted &&
+                    !impl->inline_emph_nested_close_count) {
+                    if (ansi_begin_nested_style(impl, sink, c) != 0) return -1;
+                    break;
+                }
                 if (mdf_markdown_escapable_char(c) && ansi_inline_pop_pending_word_backslash(impl)) {
                     if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
                     if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
                     break;
                 } else if (impl->inline_emph_nested_close_count == impl->inline_emph_nested_count &&
-                    c != impl->inline_emph_nested_delim &&
-                    !isalnum((unsigned char)c)) {
+                    !isalnum((unsigned char)c) &&
+                    (c != impl->inline_emph_nested_delim ||
+                     c == (impl->inline_emph_parent_count ? impl->inline_emph_parent_delim : impl->inline_emph_delim))) {
+                    /* A pending underscore can be followed directly by
+                     * its parent's closer. Let the parent consume it. */
                     if (ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
                     goto ansi_case5_reprocess;
                 } else if (c == impl->inline_emph_nested_delim) {
@@ -10335,27 +10364,12 @@ ansi_case5_content:
                        !(impl->inline_emph_count == 2 &&
                          impl->inline_emph_nested_delim == c &&
                          impl->inline_emph_nested_count == 0)) {
-                size_t word_i;
-
                 if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
-                if (impl->inline_emph_streaming < 2) {
-                    for (word_i = 0; word_i < impl->emph_word.len; word_i++) {
-                        if (((char)mdf_word_byte(impl, &impl->emph_word, word_i)) == c) {
-                            if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
-                            break;
-                        }
-                    }
-                    if (word_i < impl->emph_word.len) {
-                        break;
-                    }
-                }
-                for (word_i = 0; word_i < impl->word.len; word_i++) {
-                    if (((char)mdf_word_byte(impl, &impl->word, word_i)) == c) {
-                        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
-                        break;
-                    }
-                }
-                if (word_i < impl->word.len) {
+                /* In foo__bar__ the second underscore follows a literal
+                 * one even when the retained prefix ends at foo. */
+                if (ansi_word_has_marker(&impl->word, c) ||
+                    (impl->inline_emph_streaming < 2 && ansi_word_has_marker(&impl->emph_word, c))) {
+                    if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
                     break;
                 }
                 if (impl->inline_emph_after_word && !impl->inline_emph_streaming &&
