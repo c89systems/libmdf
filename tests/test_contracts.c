@@ -1297,6 +1297,7 @@ static int test_ansi_decision_goldens(int bytewise)
     };
     static const ansi_decision_golden inset[] = {
 #include "../testdata/goldens/streaming/fenced-code-margins.golden"
+#include "../testdata/goldens/streaming/word-margins.golden"
     };
     int fails;
 
@@ -9840,6 +9841,8 @@ static int test_inline_layout_decisions(void)
     } cases[] = {
         {"- [x]", " ", "a", 10, 2, 1, 0,
          {"  ", "-", " ", "[x]", " ", "a", "\n"}, 0, 4, 7},
+        {"- [X] *text*", " ", "end", 6, 0, 1, 0,
+         {"-", " ", "[X]", "\n", "text", "\n", "end", "\n"}, 3, 5, 8},
         {"- [x]", " ", "a", 10, 2, 1, 1,
          {"  ", "\033[36m-", "\033[0m", " ", "[x]", " ", "a", "\n"}, 0, 5, 8},
         {"- [ ]", " ", "a", 10, 2, 1, 0,

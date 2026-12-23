@@ -162,7 +162,11 @@ their own stay intact even when a heading, quote or list prefix causes
 terminal autowrap. This preserves the heading and task-list behavior pinned
 in the native API tests. For longer words, each hard-wrapped piece leaves
 room for its prefix. A positive margin reserves that space even when deciding
-whether to split the word.
+whether to split the word. If hanging indentation would leave no room for
+text, the continuation omits that indentation and keeps the left margin
+and any quote markers. At width 8 with margins 2 and 1, `- [x] text`
+fills the five available columns with `- [x]` and puts `text` on the next
+line. A later resize can restore the full indentation.
 
 A later word cannot turn an earlier decision into a URL. For example, with
 a four-byte limit and spooling disabled, `a.b?one:two` emits `a.b?` on the

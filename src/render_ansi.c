@@ -2191,8 +2191,40 @@ int ansi_emit_quote_marker(mdf_impl *impl, mdf_sink *sink, int trailing_space)
     return 0;
 }
 
+typedef struct {
+    int quote_depth;
+    int quote_indent;
+    int list_indent;
+    int heading_indent;
+} ansi_wrap_prefix;
+
+/* Measure and emit the same continuation. A task's hanging indent can
+ * fill the entire content area. Omit such padding on this line only,
+ * keeping the original indent available after a resize. */
+static int ansi_plan_wrap_prefix(const mdf_impl *impl, ansi_wrap_prefix *prefix)
+{
+    int available;
+    int width;
+
+    available = impl->opts.width - impl->opts.margin_left;
+    prefix->quote_depth = impl->quote_depth > 0 ? impl->quote_depth : (impl->quote_wrap_active ? 1 : 0);
+    width = prefix->quote_depth * 2;
+    prefix->quote_indent = width ? ansi_line_start_quote_prefix_indent(impl) : 0;
+    /* Quote markers carry meaning even if the terminal is narrower
+     * than the quote itself. Only their leading padding is optional. */
+    if (impl->opts.width > 0 && width + prefix->quote_indent >= available) prefix->quote_indent = 0;
+    width += prefix->quote_indent;
+    prefix->list_indent = !impl->quote_wrap_active || impl->ansi_wrap_indent_in_quote ? impl->ansi_wrap_indent : 0;
+    if (impl->opts.width > 0 && width + prefix->list_indent >= available) prefix->list_indent = 0;
+    width += prefix->list_indent;
+    prefix->heading_indent = impl->heading_open && !impl->quote_wrap_active ? impl->heading_level + 1 : 0;
+    if (impl->opts.width > 0 && width + prefix->heading_indent >= available) prefix->heading_indent = 0;
+    return width + prefix->heading_indent;
+}
+
 static int ansi_emit_newline(mdf_impl *impl, mdf_sink *sink)
 {
+    ansi_wrap_prefix prefix;
     int i;
     int quote_depth;
     int quote_prefix_indent;
@@ -2212,14 +2244,12 @@ static int ansi_emit_newline(mdf_impl *impl, mdf_sink *sink)
     if (ansi_emit_raw_newline(impl, sink) != 0) {
         return -1;
     }
-    quote_depth = impl->quote_depth > 0 ? impl->quote_depth : (impl->quote_wrap_active ? 1 : 0);
-    quote_prefix_indent = ansi_line_start_quote_prefix_indent(impl);
-    quote_wrap_extra = 0;
-    if (!impl->in_pre && impl->ansi_wrap_indent > 0 &&
-        quote_depth > 0 && impl->ansi_wrap_indent_in_quote) {
-        quote_wrap_extra = (size_t)impl->ansi_wrap_indent;
-    }
-    if (quote_depth > 0 && !impl->in_pre) {
+    if (impl->in_pre) return 0;
+    ansi_plan_wrap_prefix(impl, &prefix);
+    quote_depth = prefix.quote_depth;
+    quote_prefix_indent = prefix.quote_indent;
+    quote_wrap_extra = quote_depth && impl->ansi_wrap_indent_in_quote ? (size_t)prefix.list_indent : 0;
+    if (quote_depth > 0) {
         if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
         if (quote_depth == 1) {
             if (ansi_emit_quote_prefix(impl, sink, (size_t)quote_prefix_indent, quote_wrap_extra) != 0) return -1;
@@ -2261,22 +2291,15 @@ static int ansi_emit_newline(mdf_impl *impl, mdf_sink *sink)
                 for (i = 0; i < quote_depth; i++) {
                     if (ansi_emit_quote_prefix(impl, sink, 0, 0) != 0) return -1;
                 }
+                if (quote_wrap_extra > 0 && ansi_write_spaces(impl, sink, quote_wrap_extra) != 0) return -1;
             }
         }
     }
-    if (!impl->in_pre && impl->ansi_wrap_indent > 0 &&
-        (!impl->quote_wrap_active || impl->ansi_wrap_indent_in_quote)) {
-        if (quote_wrap_extra == 0) {
-            if (ansi_write_spaces(impl, sink, (size_t)impl->ansi_wrap_indent) != 0) return -1;
-        }
-    }
-    if (impl->heading_open && !impl->in_pre) {
-        int heading_indent;
-
-        heading_indent = impl->quote_wrap_active ? 0 : impl->heading_level + 1;
-        if (heading_indent > 0) {
-            if (ansi_write_spaces(impl, sink, (size_t)heading_indent) != 0) return -1;
-        }
+    if (prefix.list_indent > 0 && !quote_wrap_extra &&
+        ansi_write_spaces(impl, sink, (size_t)prefix.list_indent) != 0) return -1;
+    if (impl->heading_open) {
+        if (prefix.heading_indent > 0 &&
+            ansi_write_spaces(impl, sink, (size_t)prefix.heading_indent) != 0) return -1;
         impl->heading_style_pending_prefix = !MDF_ANSI_STYLED(impl) ? 0 : 1;
         impl->heading_style_suspended = 0;
     }
@@ -4272,7 +4295,7 @@ static int ansi_flush_pending_space_only_for(mdf_impl *impl, mdf_sink *sink, siz
         return mdf_emit_cstr(impl, sink, " ");
     }
     if (impl->ansi_col > 0 && !ansi_word_fits_here(impl, next_len, 1)) {
-        if (list_prefix_only_line) {
+        if (list_prefix_only_line && ansi_word_fits_here(impl, 0, 1)) {
             impl->ansi_col++;
             impl->ansi_prev_char = ' ';
             if (mdf_emit_cstr(impl, sink, " ") != 0) return -1;
@@ -4578,26 +4601,10 @@ static int ansi_current_prefix_width(mdf_impl *impl)
 
 static int ansi_continuation_prefix_width(mdf_impl *impl)
 {
-    int width;
-    int quote_depth;
+    ansi_wrap_prefix prefix;
 
-    quote_depth = impl->quote_depth > 0 ? impl->quote_depth : (impl->quote_wrap_active ? 1 : 0);
-    if (quote_depth > 0 && !impl->in_pre) {
-        /* Match the bytes ansi_emit_newline already committed.  A quoted
-         * list adds its continuation indent after the quote markers, so
-         * those columns are structural prefix, not text to wrap away. */
-        width = ansi_line_start_quote_prefix_indent(impl) + quote_depth * 2;
-        if (impl->ansi_wrap_indent > 0 &&
-            (impl->ansi_wrap_indent_in_quote || !impl->quote_wrap_active)) {
-            width += impl->ansi_wrap_indent;
-        }
-        if (impl->heading_open && !impl->quote_wrap_active) {
-            width += impl->heading_level + 1;
-        }
-    } else {
-        width = ansi_current_prefix_width(impl);
-    }
-    return width;
+    if (impl->in_pre) return ansi_current_prefix_width(impl);
+    return ansi_plan_wrap_prefix(impl, &prefix);
 }
 
 static int ansi_current_rendered_prefix_width(mdf_impl *impl)
