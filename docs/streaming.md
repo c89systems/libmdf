@@ -202,6 +202,14 @@ In `_Note:_important_, please_`, the first letter after the colon and
 underscore confirms a nested opener. The renderer emits `Note:` then,
 leaves `important` plain and resumes italics on the comma. A space or
 closing quote after that underscore instead closes the outer style.
+ASCII symbols count as Markdown punctuation here. In `` *foo.*`code` ``
+and `*foo.*<https://bar>`, the backtick or opening angle closes the
+preceding emphasis and starts the next inline construct.
+In `*a **b _c_ d**, e* f`, the inner underscore suspends italics for
+`c` while keeping it bold. The space after the closing underscore
+commits `c`. Both styles resume on `d`, only italics apply to `, e`,
+and `f` is plain. The renderer saves the enclosing marker count and
+whether that span crossed a space. It retains no extra text for nesting.
 Inside emphasis, an entity-shaped suffix such as `&amp;` stays literal.
 Its terminating semicolon does not start a nested style.
 After an earlier word has streamed, the space or end of input in

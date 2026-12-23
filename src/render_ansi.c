@@ -4073,6 +4073,11 @@ static int ansi_resolve_inline_boundary(mdf_impl *impl, mdf_sink *sink)
         ansi_punct_prefix(impl->ansi_punct_pending) &&
         ansi_resolve_sentence_punctuation(impl, sink, '\0') < 0) return -1;
     if (ansi_resolve_url_delimiter(impl, sink, ANSI_URL_END) != 0) return -1;
+    /* A separator rules out an intraword underscore immediately, even
+     * while the block parser still owns the separator itself. */
+    if (impl->inline_mode == 5 && impl->inline_emph_nested_count > 0 &&
+        impl->inline_emph_nested_close_count == impl->inline_emph_nested_count &&
+        ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
     return impl->inline_emph_close_count > 0 ? ansi_resolve_triple_run(impl, sink) : 0;
 }
 
@@ -5006,11 +5011,14 @@ static int ansi_emit_buffer_append_code_prefix(mdf_impl *impl, const char *prefi
     if (prefix == NULL) {
         return 0;
     }
-    if (impl->quote_text_open) {
+    /* An adjacent code span has no separator to consume the reset
+     * from the preceding emphasis. Include it in the first code write. */
+    if (impl->quote_text_open || impl->ansi_pending_style_reset) {
         if (mdf_emit_buffer_append(impl, "\033[0m", 4) != 0) {
             return -1;
         }
         impl->quote_text_open = 0;
+        impl->ansi_pending_style_reset = 0;
     }
     if (prefix == ansi_pre_code_reopen_prefix_marker) {
         return mdf_emit_buffer_append(impl, "\033[0m", 4) == 0 &&
@@ -5319,6 +5327,16 @@ static int ansi_feed_pre_code(mdf_impl *impl, mdf_sink *sink, const char *text, 
     return 0;
 }
 
+static void ansi_clear_nested_emphasis(mdf_impl *impl)
+{
+    impl->inline_emph_nested_delim = 0;
+    impl->inline_emph_nested_count = 0;
+    impl->inline_emph_nested_close_count = 0;
+    impl->inline_emph_nested_saw_space = 0;
+    impl->inline_emph_parent_count = 0;
+    impl->inline_emph_parent_saw_space = 0;
+}
+
 static int ansi_finish_streamed_emphasis(mdf_impl *impl, mdf_sink *sink)
 {
     if (impl->inline_emph_streaming) {
@@ -5457,10 +5475,7 @@ static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
         impl->inline_emph_close_count = 0;
         impl->inline_emph_pending = 0;
         impl->inline_emph_streaming = 0;
-        impl->inline_emph_nested_delim = 0;
-        impl->inline_emph_nested_count = 0;
-        impl->inline_emph_nested_close_count = 0;
-        impl->inline_emph_nested_saw_space = 0;
+        ansi_clear_nested_emphasis(impl);
         return 0;
     }
     if (impl->inline_mode >= 10 && impl->inline_mode <= 13) {
@@ -5499,10 +5514,7 @@ static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
     impl->inline_emph_after_word = 0;
     impl->inline_emph_parenthesized = 0;
     impl->inline_emph_streaming = 0;
-    impl->inline_emph_nested_delim = 0;
-    impl->inline_emph_nested_count = 0;
-    impl->inline_emph_nested_close_count = 0;
-    impl->inline_emph_nested_saw_space = 0;
+    ansi_clear_nested_emphasis(impl);
     impl->inline_entity_len = 0;
     return 0;
 }
@@ -6729,6 +6741,13 @@ static unsigned long inline_emphasis_next_codepoint(const char *text, size_t tex
     return codepoint;
 }
 
+/* Markdown counts ASCII symbols too. In *foo.* followed by a backtick
+ * or '<', the marker closes before the next inline construct starts. */
+static int inline_emphasis_punctuation(unsigned long cp)
+{
+    return cp < 128 ? mdf_markdown_escapable_char((char)cp) : mdf_unicode_is_punctuation(cp);
+}
+
 static int inline_emphasis_can_open(const char *text, size_t text_len, size_t offset, size_t delim_len)
 {
     unsigned long previous;
@@ -6744,8 +6763,8 @@ static int inline_emphasis_can_open(const char *text, size_t text_len, size_t of
     next = inline_emphasis_next_codepoint(text, text_len, offset + delim_len);
     previous_space = mdf_unicode_is_whitespace(previous);
     next_space = mdf_unicode_is_whitespace(next);
-    previous_punctuation = mdf_unicode_is_punctuation(previous);
-    next_punctuation = mdf_unicode_is_punctuation(next);
+    previous_punctuation = inline_emphasis_punctuation(previous);
+    next_punctuation = inline_emphasis_punctuation(next);
     left_flanking = !next_space && (!next_punctuation || previous_space || previous_punctuation);
     right_flanking = !previous_space && (!previous_punctuation || next_space || next_punctuation);
     if (text[offset] == '_') return left_flanking && (!right_flanking || previous_punctuation);
@@ -6767,8 +6786,8 @@ static int inline_emphasis_can_close(const char *text, size_t text_len, size_t o
     next = inline_emphasis_next_codepoint(text, text_len, offset + delim_len);
     previous_space = mdf_unicode_is_whitespace(previous);
     next_space = mdf_unicode_is_whitespace(next);
-    previous_punctuation = mdf_unicode_is_punctuation(previous);
-    next_punctuation = mdf_unicode_is_punctuation(next);
+    previous_punctuation = inline_emphasis_punctuation(previous);
+    next_punctuation = inline_emphasis_punctuation(next);
     left_flanking = !next_space && (!next_punctuation || previous_space || previous_punctuation);
     right_flanking = !previous_space && (!previous_punctuation || next_space || next_punctuation);
     if (text[offset] == '_') return right_flanking && (!left_flanking || next_punctuation);
@@ -8590,10 +8609,7 @@ void ansi_inline_clear_emphasis_state(mdf_impl *impl)
     impl->inline_emph_after_word = 0;
     impl->inline_emph_streaming = 0;
     impl->inline_emph_skip_spaces = 0;
-    impl->inline_emph_nested_delim = 0;
-    impl->inline_emph_nested_count = 0;
-    impl->inline_emph_nested_close_count = 0;
-    impl->inline_emph_nested_saw_space = 0;
+    ansi_clear_nested_emphasis(impl);
     ansi_clear_final_emphasis(impl);
 }
 
@@ -8674,6 +8690,23 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
     return 0;
 }
 
+static void ansi_leave_nested_style(mdf_impl *impl, int skip_extra)
+{
+    if (impl->inline_emph_parent_count) {
+        impl->inline_emph_nested_delim = impl->inline_emph_delim;
+        impl->inline_emph_nested_count = impl->inline_emph_parent_count;
+        impl->inline_emph_nested_saw_space = impl->inline_emph_parent_saw_space;
+        impl->inline_emph_nested_close_count = 0;
+        impl->inline_emph_parent_count = 0;
+        impl->inline_emph_parent_saw_space = 0;
+        return;
+    }
+    if (!skip_extra) impl->inline_emph_nested_delim = 0;
+    impl->inline_emph_nested_count = 0;
+    impl->inline_emph_nested_close_count = skip_extra ? -1 : 0;
+    impl->inline_emph_nested_saw_space = 0;
+}
+
 /* Adjacent nested markers require a matching outer delimiter. A pair
  * starting later in the payload resolves independently of the outer one. */
 static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink *sink)
@@ -8713,8 +8746,7 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
             if (ansi_write_visible_char(impl, sink, impl->inline_emph_nested_delim) != 0) return -1;
             impl->inline_emph_nested_close_count--;
         }
-        impl->inline_emph_nested_delim = 0;
-        impl->inline_emph_nested_saw_space = 0;
+        ansi_leave_nested_style(impl, 0);
         return 0;
     }
     if (impl->inline_emph_nested_delim == 0 || impl->inline_emph_nested_count <= 0) {
@@ -8728,11 +8760,11 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
                 if (mdf_word_append(impl, &impl->word, &impl->inline_emph_nested_delim, 1) != 0) return -1;
             }
         }
-        impl->inline_emph_nested_close_count = 0;
+        /* An unmatched mixed run recovers its literal word in the
+         * outer span. Only a matched closer (or a rejected empty
+         * opener above) resumes the intervening style. */
         mdf_word_clear(&impl->emph_word);
-        impl->inline_emph_nested_delim = 0;
-        impl->inline_emph_nested_count = 0;
-        impl->inline_emph_nested_saw_space = 0;
+        ansi_clear_nested_emphasis(impl);
         impl->inline_emph_streaming = 2;
         return 0;
     }
@@ -8749,10 +8781,7 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
         if (ansi_write_visible_char(impl, sink, impl->inline_emph_nested_delim) != 0) return -1;
     }
     mdf_word_clear(&impl->emph_word);
-    impl->inline_emph_nested_delim = 0;
-    impl->inline_emph_nested_count = 0;
-    impl->inline_emph_nested_close_count = 0;
-    impl->inline_emph_nested_saw_space = 0;
+    ansi_clear_nested_emphasis(impl);
     impl->inline_emph_streaming = 2;
     return 0;
 }
@@ -8815,7 +8844,9 @@ static int ansi_resume_outer_style(mdf_impl *impl, const char *closed_style)
     char outer_style_buf[160];
 
     if (MDF_ANSI_STYLED(impl)) {
-        outer_style = ansi_inline_outer_emphasis_prefix(impl, 0, outer_style_buf, sizeof(outer_style_buf));
+        outer_style = impl->inline_emph_nested_count ?
+            ansi_inline_emphasis_prefix(impl, 0, outer_style_buf, sizeof(outer_style_buf)) :
+            ansi_inline_outer_emphasis_prefix(impl, 0, outer_style_buf, sizeof(outer_style_buf));
         if (impl->heading_open) {
             outer_style = ansi_store_owned_inline_style(impl, outer_style);
             if (outer_style == NULL) return -1;
@@ -8846,10 +8877,7 @@ static int ansi_close_nested_emphasis(mdf_impl *impl, mdf_sink *sink, int skip_e
 
     if (ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
     closed_style = MDF_ANSI_STYLED(impl) ? ansi_inline_emphasis_prefix(impl, 1, NULL, 0) : NULL;
-    if (!skip_extra) impl->inline_emph_nested_delim = 0;
-    impl->inline_emph_nested_count = 0;
-    impl->inline_emph_nested_close_count = skip_extra ? -1 : 0;
-    impl->inline_emph_nested_saw_space = 0;
+    ansi_leave_nested_style(impl, skip_extra);
     return ansi_resume_outer_style(impl, closed_style);
 }
 
@@ -8896,6 +8924,13 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     /* The opener decides the style, but only the nested word decides
      * whether its preceding separator fits. Keep it outside the style. */
     if (impl->ansi_pending_space) impl->ansi_pending_space_plain = 1;
+    /* A third opener must differ from both active delimiters. With
+     * only '*' and '_', the parent therefore uses the outer delimiter
+     * and no further opener can nest until this one closes. */
+    if (impl->inline_emph_nested_count) {
+        impl->inline_emph_parent_count = (unsigned char)impl->inline_emph_nested_count;
+        impl->inline_emph_parent_saw_space = (unsigned char)impl->inline_emph_nested_saw_space;
+    }
     impl->inline_emph_nested_delim = marker;
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = 1;
@@ -8922,7 +8957,7 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
              * emphasis, as in _Note:_important_, please_. A space or
              * punctuation on the right still permits the outer closer. */
             if (impl->ansi_emph_after_punct && !mdf_unicode_is_whitespace(next) &&
-                !mdf_unicode_is_punctuation(next)) return ansi_begin_nested_style(impl, sink, marker);
+                !inline_emphasis_punctuation(next)) return ansi_begin_nested_style(impl, sink, marker);
             return ansi_inline_close_streamed_emphasis(impl, sink);
         }
         if (impl->inline_emph_streaming >= 2) impl->inline_emph_close_count = 1;
@@ -8944,7 +8979,7 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
     /* A pair between a letter and punctuation can't open strong text
      * (_word__”). After punctuation it can (*Use:**(bold)** now*). */
     if (impl->inline_emph_count == 1 && next != marker && !mdf_unicode_is_whitespace(next) &&
-        (impl->ansi_emph_after_punct || !mdf_unicode_is_punctuation(next))) return 0;
+        (impl->ansi_emph_after_punct || !inline_emphasis_punctuation(next))) return 0;
     if (impl->inline_emph_close_count) return ansi_inline_close_streamed_emphasis(impl, sink);
     if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
     if (next != marker) return ansi_write_visible_char(impl, sink, marker);
@@ -9012,7 +9047,7 @@ static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink)
     if (utf8_decode_codepoint(impl->ansi_emph_utf8, len, &cp) != len) cp = 0xfffd;
     if (impl->ansi_emph_marker_pending) {
         if (ansi_resolve_matching_marker(impl, sink, cp) != 0) return -1;
-    } else if (mdf_unicode_is_whitespace(cp) || mdf_unicode_is_punctuation(cp)) {
+    } else if (mdf_unicode_is_whitespace(cp) || inline_emphasis_punctuation(cp)) {
         if (ansi_resolve_triple_run(impl, sink) != 0) return -1;
     } else if (ansi_start_nested_run(impl, sink, 0) != 0) return -1;
     return ansi_process_text(impl, sink, impl->ansi_emph_utf8, len, 0);
@@ -9221,10 +9256,7 @@ static int ansi_inline_close_streamed_emphasis(mdf_impl *impl, mdf_sink *sink)
         impl->inline_emph_pending = 0;
         impl->inline_emph_after_word = 0;
         impl->inline_emph_streaming = 0;
-        impl->inline_emph_nested_delim = 0;
-        impl->inline_emph_nested_count = 0;
-        impl->inline_emph_nested_close_count = 0;
-        impl->inline_emph_nested_saw_space = 0;
+        ansi_clear_nested_emphasis(impl);
         impl->ansi_pending_attached_style = NULL;
         impl->ansi_pending_style_reset_after_word = 0;
         impl->ansi_pending_final_emph_style = prefix;
@@ -9268,7 +9300,7 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
         /* Save the left context before a second marker can emit the
          * prefix. Attached spans (a*b**c*) keep their adjacent-span rule. */
         impl->ansi_emph_after_punct = ansi_emphasis_payload(impl)->entity_state != MDF_WORD_ENTITY_END &&
-                                      mdf_unicode_is_punctuation(ansi_emphasis_previous_codepoint(impl));
+                                      inline_emphasis_punctuation(ansi_emphasis_previous_codepoint(impl));
         impl->ansi_emph_marker_pending = impl->inline_emph_delim;
     } else {
         impl->inline_emph_close_count++;
@@ -9284,7 +9316,7 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
              * the pair into a nested opener. Any other byte or boundary
              * confirms the strong closer. No payload needs to be copied. */
             if (impl->inline_emph_count == 2 && !impl->inline_emph_nested_delim &&
-                mdf_unicode_is_punctuation(ansi_emphasis_previous_codepoint(impl))) {
+                inline_emphasis_punctuation(ansi_emphasis_previous_codepoint(impl))) {
                 impl->ansi_emph_after_punct = 1;
                 impl->ansi_emph_marker_pending = impl->inline_emph_delim;
                 return 0;
@@ -9297,20 +9329,19 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
 
 static const char *ansi_inline_nested_emphasis_style(mdf_impl *impl, int nested_count, char *buf, size_t buf_cap)
 {
-    int has_emphasis;
-    int has_strong;
+    int styles;
     const char *style;
 
-    if ((impl->inline_emph_count == 1 && nested_count == 1) ||
-        (impl->inline_emph_count == 2 && nested_count == 2)) {
-        return impl->heading_open ? ansi_heading_style(impl, impl->heading_level) : "";
-    }
-    has_emphasis = impl->inline_emph_count == 1 || impl->inline_emph_count >= 3 ||
-                   nested_count == 1 || nested_count >= 3;
-    has_strong = impl->inline_emph_count >= 2 || nested_count >= 2;
-    if (has_emphasis && has_strong) {
+    /* A repeated single or double style is suspended. Preserve the
+     * other style, as in the bold c of *a **b _c_ d** e*. A triple
+     * run explicitly selects both styles. */
+    styles = impl->inline_emph_count ^ impl->inline_emph_parent_count ^ nested_count;
+    if (impl->inline_emph_count >= 3 || impl->inline_emph_parent_count >= 3 || nested_count >= 3)
+        styles = 3;
+    if (!styles) return impl->heading_open ? ansi_heading_style(impl, impl->heading_level) : "";
+    if (styles == 3) {
         style = mdf_theme_emphasis_strong(impl);
-    } else if (has_strong) {
+    } else if (styles == 2) {
         style = mdf_theme_strong(impl);
     } else {
         style = mdf_theme_emphasis(impl);
@@ -9525,10 +9556,7 @@ static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim)
     impl->inline_emph_after_word = impl->word.len > 0 || impl->word.emitted > 0;
     impl->inline_emph_parenthesized = 0;
     impl->inline_emph_streaming = 0;
-    impl->inline_emph_nested_delim = 0;
-    impl->inline_emph_nested_count = 0;
-    impl->inline_emph_nested_close_count = 0;
-    impl->inline_emph_nested_saw_space = 0;
+    ansi_clear_nested_emphasis(impl);
 }
 
 static void ansi_begin_inline_entity(mdf_impl *impl)
