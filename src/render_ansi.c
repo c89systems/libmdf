@@ -4092,23 +4092,45 @@ static int ansi_restore_url_entity(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
-/* In *one**two* the final single closer settles two adjacent italic
- * spans. Only the current word is still pending. Never restyle a nested
- * span whose first word has already been emitted. */
-static int ansi_resolve_adjacent_emphasis(mdf_impl *impl, mdf_sink *sink, int boundary)
+static int ansi_flush_nested_markers(mdf_impl *impl, mdf_sink *sink)
 {
-    if (impl->inline_emph_nested_close_count != 1 || impl->inline_emph_nested_count != 2 ||
-        impl->inline_emph_count != 1 || impl->inline_emph_nested_delim != impl->inline_emph_delim ||
-        impl->inline_emph_parent_count) return 0;
+    while (impl->inline_emph_nested_close_count > 0) {
+        if (ansi_write_visible_char(impl, sink, impl->inline_emph_nested_delim) != 0) return -1;
+        impl->inline_emph_nested_close_count--;
+    }
+    return 0;
+}
+
+/* A shorter closer can split the opening run between two adjacent
+ * styles, as in *one**two* and **Note:***important*. The first style
+ * may end in a link, so its storage charge cannot tell us whether the
+ * runs touch. Only the current, still pending word can change style. */
+static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, int boundary)
+{
+    int run;
+
+    run = impl->inline_emph_nested_close_count;
+    if (run <= 0 || run >= impl->inline_emph_nested_count) return 0;
+    if (impl->inline_emph_nested_delim != impl->inline_emph_delim || impl->inline_emph_parent_count ||
+        impl->inline_emph_nested_count != impl->inline_emph_count + run) {
+        /* An unmatched run belongs before the separator, never to the
+         * next word. Keep it under the current word's storage limit. */
+        return ansi_flush_nested_markers(impl, sink);
+    }
     if (impl->inline_emph_nested_saw_space) {
         /* In *one**two words* the space after two committed the nested
          * style. Finish words in that style and consume the single
          * closer before the separator can reach the next word. */
-        if (!boundary) return 0;
+        if (!boundary) return ansi_flush_nested_markers(impl, sink);
         impl->inline_emph_nested_close_count = 0;
         return ansi_inline_close_streamed_emphasis(impl, sink);
     }
-    if (!impl->word.emitted) return 0;
+    /* A separator before the first nested word rules out adjacency.
+     * Only the paired stars in *one**two*s allow an intraword suffix. */
+    if (impl->ansi_pending_space ||
+        (!boundary && (impl->inline_emph_nested_delim == '_' || impl->inline_emph_nested_count != 2)))
+        return ansi_flush_nested_markers(impl, sink);
+    impl->inline_emph_count = run;
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = 0;
     impl->inline_emph_nested_delim = 0;
@@ -4120,7 +4142,7 @@ static int ansi_resolve_inline_boundary(mdf_impl *impl, mdf_sink *sink)
 {
     if (impl->ansi_emph_utf8_len && ansi_finish_emph_utf8(impl, sink) != 0) return -1;
     if (impl->ansi_emph_marker_pending && ansi_resolve_emph_marker(impl, sink, ' ') != 0) return -1;
-    if (impl->inline_mode == 5 && ansi_resolve_adjacent_emphasis(impl, sink, 1) != 0) return -1;
+    if (impl->inline_mode == 5 && ansi_resolve_nested_run(impl, sink, 1) != 0) return -1;
     /* Commit the first word of an attached nested span at its boundary.
      * Its opener cannot be put back after the word reaches the sink. */
     if (impl->inline_mode == 5 && impl->inline_emph_after_word &&
@@ -9104,6 +9126,9 @@ static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink)
     if (utf8_decode_codepoint(impl->ansi_emph_utf8, len, &cp) != len) cp = 0xfffd;
     if (impl->ansi_emph_marker_pending) {
         if (ansi_resolve_matching_marker(impl, sink, cp) != 0) return -1;
+    } else if (impl->inline_emph_nested_close_count > 0) {
+        if (ansi_resolve_nested_run(impl, sink, mdf_unicode_is_whitespace(cp) || inline_emphasis_punctuation(cp)) != 0)
+            return -1;
     } else if (mdf_unicode_is_whitespace(cp) || inline_emphasis_punctuation(cp)) {
         if (ansi_resolve_triple_run(impl, sink) != 0) return -1;
     } else if (ansi_start_nested_run(impl, sink, 0) != 0) return -1;
@@ -9166,10 +9191,7 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
                 return ansi_close_nested_emphasis(impl, sink, 1);
             return 0;
         }
-        while (impl->inline_emph_nested_close_count > 0) {
-            if (ansi_write_visible_char(impl, sink, impl->inline_emph_nested_delim) != 0) return -1;
-            impl->inline_emph_nested_close_count--;
-        }
+        if (ansi_flush_nested_markers(impl, sink) != 0) return -1;
     }
     if (impl->inline_emph_skip_spaces) {
         if (c == ' ') {
@@ -9256,12 +9278,7 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
 static int ansi_inline_emit_streamed_emphasis_literal_char(mdf_impl *impl, mdf_sink *sink, char c)
 {
     if (impl->inline_emph_nested_delim != 0 && impl->inline_emph_nested_count > 0) {
-        while (impl->inline_emph_nested_close_count > 0) {
-            if (ansi_write_visible_char(impl, sink, impl->inline_emph_nested_delim) != 0) {
-                return -1;
-            }
-            impl->inline_emph_nested_close_count--;
-        }
+        if (ansi_flush_nested_markers(impl, sink) != 0) return -1;
         return ansi_write_visible_char(impl, sink, c);
     }
     if (impl->inline_emph_skip_spaces) {
@@ -10147,9 +10164,15 @@ reprocess_inline_char:
                 if (ansi_resolve_emph_marker(impl, sink, c) != 0) return -1;
                 if (impl->inline_mode != 5) goto process_inline_input;
             }
-            if (impl->inline_emph_nested_close_count == 1 && c != impl->inline_emph_nested_delim) {
-                if (ansi_resolve_adjacent_emphasis(impl, sink, isspace((unsigned char)c) ||
-                                                   ansi_attached_punct_char(c) || ansi_is_closing_punct_char(c)) != 0)
+            if (impl->inline_emph_nested_close_count > 0 &&
+                impl->inline_emph_nested_close_count < impl->inline_emph_nested_count &&
+                c != impl->inline_emph_nested_delim) {
+                if (utf8_expected_len((unsigned char)c) > 1) {
+                    impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
+                    break;
+                }
+                if (ansi_resolve_nested_run(impl, sink, isspace((unsigned char)c) ||
+                                            inline_emphasis_punctuation((unsigned char)c)) != 0)
                     return -1;
                 if (impl->inline_mode != 5) goto process_inline_input;
             }
@@ -10308,6 +10331,17 @@ ansi_case5_reprocess:
                 goto ansi_case5_reprocess;
             }
 ansi_case5_content:
+            /* In __snake_case__ a single underscore is too short to
+             * close the span and cannot open one between identifier
+             * characters. In __hello _world___ it follows a space.
+             * A complete closer (_c_suffix) keeps its suffix rule. */
+            if (impl->inline_emph_close_count == 1 && impl->inline_emph_count > 1 &&
+                impl->inline_emph_delim == '_' && !impl->inline_emph_nested_delim &&
+                ascii_is_alnum_char(c) && ansi_emphasis_has_content(impl) &&
+                ascii_is_alnum_char(ansi_inline_previous(impl))) {
+                impl->inline_emph_close_count = 0;
+                if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '_') != 0) return -1;
+            }
             if (impl->inline_emph_close_count > 0 && impl->inline_emph_close_count < 3 &&
                 impl->inline_emph_count == 3 && !impl->inline_emph_nested_delim &&
                 utf8_expected_len((unsigned char)c) > 1) {

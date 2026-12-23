@@ -2547,7 +2547,7 @@ static int test_interrupted_inline_decisions(void)
         "//localhost/path?file=test", "p/th?", "//localhost/path?file=test&am",
         "a*b*cdefgh*ij*&am", "a*b*cdefgh**", "https://x*y*/z(", "*a **b _c", "*a **b _c_",
         "*a __b ***", "*p foo__bar__", "*one**two words*", "*[link](url)", "*[link](url)*",
-        "_see https://x/a*b*c\302"
+        "_see https://x/a*b*c\302", "*[x](url)**text*", "**Note:***important*\342\200", "__snake_"
     };
     static const char *const writes[] = {"next", "\n"};
     mdf_options opts;
@@ -3789,6 +3789,10 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "*abc*(xyz)*ok*", "abc(xyz)ok");
     fails += test_styled_word_limits(opts, "**a*b*c**defg", "abcdefg");
     fails += test_styled_word_limits(opts, "**a*b*c**!", "abc!");
+    fails += test_styled_word_limits(opts, "__snake_case__", "snake_case");
+    fails += test_styled_word_limits(opts, "_c_suffix", "csuffix");
+    fails += test_styled_word_limits(opts, "___abc_123_def___", "abc_123_def");
+    fails += test_styled_word_limits(opts, "**Note:***important*", "Note:important");
     fails += test_styled_word_limits(opts, "a**_ab_**", "aab");
     fails += test_styled_word_limits(opts, "a**_ab_**cdefg", "aabcdefg");
     fails += test_styled_word_limits(opts, "a**_ab**", "a_ab");
@@ -6970,6 +6974,11 @@ static int test_punctuation_token_boundaries(void)
         {"*ab**cd**ef**gh** end* now", 4, {"ab", "cd", " ", "end", " ", "now", "\n"}, 7, 5, 1},
         {"*ab**cd**ef**gh** end* now", 2, {"ab", " ", "en", " ", "no", "\n"}, 6, 5, 1},
         {"*one**two words* next", 80, {"one", "two", " ", "words", " ", "next", "\n"}, 7, 6, 1},
+        {"*[x](url)**text* after", 80, {"x", " ", "(url)", "text", " ", "after", "\n"}, 7, 9, 2},
+        {"**Note:***important* text", 80, {"Note:", "important", " ", "text", "\n"}, 5, 10, 1},
+        {"**Note:***important*” text", 80, {"Note:", "important”", " ", "text", "\n"}, 5, 10, 1},
+        {"__snake_case__ now plain", 80, {"snake_case", " ", "now", " ", "plain", "\n"}, 6, 15, 1},
+        {"__hello _world___ next", 80, {"hello", " ", "world", " ", "next", "\n"}, 6, 8, 1},
         {"*[link](url)**bold** and more* next", 80,
          {"link", " ", "(url)", "bold", " ", "and", " ", "more", " ", "next", "\n"}, 11, 12, 2},
         {"_see https://x/a*b*c\302\240**bold** rest_ next", 19,
@@ -9686,6 +9695,17 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     fails += expect_contains(cap.out, "font-style:italic;\"> and more</span>", "HTML resumes italics after linked text");
     fails += expect_contains(cap.out, "see https://x/a*b*c\302\240</span>", "HTML leaves URL stars literal");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">strong</span>", "HTML resumes syntax after NBSP");
+    capture_free(&cap);
+    st = render_capture(MDF_FORMAT_HTML, &opts, "*[x](url)**text* after\n\n"
+                        "**Note:***important* text\n\n__snake_case__ now plain\n\n__hello _world___ next\n", 1, &cap);
+    fails += expect(st == MDF_OK && !cap.failed, "HTML adjacent emphasis renders");
+    fails += expect_contains(cap.out, "</a><span style=\"color:rgb(59,156,255);font-style:italic;\">text</span>",
+                             "HTML adjacent emphasis after link is italic");
+    fails += expect_contains(cap.out, "font-weight:700;\">Note:</span>"
+                             "<span style=\"color:rgb(59,156,255);font-style:italic;\">important</span>"
+                             "<span style=\"color:rgb(220,220,220);\"> text</span>", "HTML triple run splits adjacent styles");
+    fails += expect_contains(cap.out, "font-weight:700;\">snake_case</span>", "HTML keeps the identifier intact");
+    fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">world</span>", "HTML nested underscore after space");
     capture_free(&cap);
     return fails;
 }

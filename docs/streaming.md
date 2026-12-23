@@ -214,6 +214,18 @@ preceding text once it has been emitted. The first star after the link
 settles the visible destination when OSC8 is off. The pair opens
 nested strong emphasis, and `and more` resumes italics.
 
+When a shorter closing run reaches a boundary, it can establish two
+adjacent spans. In `*[x](https://example.com)**text* after`, the single closer makes
+`text` italic and leaves `after` plain. In `**Note:***important* text`,
+the third star commits the bold `Note:`. The space after the single
+closer commits `important` in italics and ends the style. A literal
+unmatched marker stays with its own word before the separator.
+
+One underscore between ASCII letters or digits stays literal inside
+double or triple underscore emphasis. In `__snake_case__`, the full identifier is bold. In
+`__hello _world___`, the space before the underscore lets `world`
+open a nested italic span.
+
 In `*one**two words* next`, the space after `two` commits that word in
 bold italics because the double marker can open a nested span. The single
 closer followed by a space ends both styles. The renderer keeps `words`
