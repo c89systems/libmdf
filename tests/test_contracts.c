@@ -2546,7 +2546,8 @@ static int test_interrupted_inline_decisions(void)
         "https://x?q=[a\\", "https://x?q=*foo*&b[a]", "**https://x?q=a[key]",
         "//localhost/path?file=test", "p/th?", "//localhost/path?file=test&am",
         "a*b*cdefgh*ij*&am", "a*b*cdefgh**", "https://x*y*/z(", "*a **b _c", "*a **b _c_",
-        "*a __b ***", "*p foo__bar__"
+        "*a __b ***", "*p foo__bar__", "*one**two words*", "*[link](url)", "*[link](url)*",
+        "_see https://x/a*b*c\302"
     };
     static const char *const writes[] = {"next", "\n"};
     mdf_options opts;
@@ -6952,7 +6953,7 @@ static int test_punctuation_token_boundaries(void)
     static const struct {
         const char *text;
         size_t limit;
-        const char *writes[7];
+        const char *writes[11];
         size_t count;
         size_t decision;
         size_t decided_writes;
@@ -6968,6 +6969,11 @@ static int test_punctuation_token_boundaries(void)
         {"_a&#160;_foo after", 4, {"a&#1", " ", "afte", "\n"}, 4, 13, 1},
         {"*ab**cd**ef**gh** end* now", 4, {"ab", "cd", " ", "end", " ", "now", "\n"}, 7, 5, 1},
         {"*ab**cd**ef**gh** end* now", 2, {"ab", " ", "en", " ", "no", "\n"}, 6, 5, 1},
+        {"*one**two words* next", 80, {"one", "two", " ", "words", " ", "next", "\n"}, 7, 6, 1},
+        {"*[link](url)**bold** and more* next", 80,
+         {"link", " ", "(url)", "bold", " ", "and", " ", "more", " ", "next", "\n"}, 11, 12, 2},
+        {"_see https://x/a*b*c\302\240**bold** rest_ next", 19,
+         {"see", " ", "https://x/a*b*c\302\240", "bo", " ", "rest", " ", "next", "\n"}, 9, 5, 1},
         {"https:\"foo\"", 4, {"http", "\n"}, 2, 0, 0},
         {"http:'foo'", 16, {"http:'foo'", "\n"}, 2, 0, 0},
         {"https://x", 4, {"http", "\n"}, 2, 0, 0},
@@ -9668,6 +9674,18 @@ static int test_html_blockquote_nested_emphasis_contract(void)
                              "HTML triple opener after whitespace preserves strong emphasis");
     fails += expect_contains(cap.out, "font-style:italic;\"> e</span>", "HTML resumes italics after nested triple");
     fails += expect_contains(cap.out, "color:rgb(220,220,220);\"> f</span>", "HTML closes all three styles");
+    capture_free(&cap);
+    st = render_capture(MDF_FORMAT_HTML, &opts, "*one**two words* next\n\n"
+                        "*[link](url)**bold** and more* next\n\n"
+                        "_see https://x/a*b*c\302\240**strong** rest_ next\n", 1, &cap);
+    fails += expect(st == MDF_OK && !cap.failed, "HTML streamed emphasis boundaries render");
+    fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">two words</span>"
+                             "<span style=\"color:rgb(220,220,220);\"> next</span>", "HTML single closer ends streamed styles");
+    fails += expect_contains(cap.out, "</a><span style=\"color:rgb(205,0,205);font-weight:700;font-style:italic;\">bold</span>",
+                             "HTML nested bold follows the closed link");
+    fails += expect_contains(cap.out, "font-style:italic;\"> and more</span>", "HTML resumes italics after linked text");
+    fails += expect_contains(cap.out, "see https://x/a*b*c\302\240</span>", "HTML leaves URL stars literal");
+    fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">strong</span>", "HTML resumes syntax after NBSP");
     capture_free(&cap);
     return fails;
 }

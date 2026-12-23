@@ -108,8 +108,8 @@ static void word_note_syntax(mdf_word_storage *word, unsigned char byte, size_t 
         else word->entity_state = MDF_WORD_ENTITY_NONE;
     }
 
-    /* Unicode spaces restart address recognition within the same layout
-     * word, even across feed boundaries and discarded bytes. */
+    /* A visible space restarts both address and marker recognition.
+     * The layout word and its byte charge survive a nonbreaking space. */
     space = 0;
     if (word->space_prefix || (byte >= 0xc2 && byte <= 0xe3)) {
         space = mdf_unicode_space_step(word->space_prefix, byte);
@@ -121,6 +121,8 @@ static void word_note_syntax(mdf_word_storage *word, unsigned char byte, size_t 
         word->head_offset = offset + 1;
         word->head_len = 0;
         word->past_head = 0;
+        word->has_underscore = 0;
+        word->has_star = 0;
         return;
     }
     if (word->head_len < sizeof(word->head)) word->head[word->head_len++] = byte;

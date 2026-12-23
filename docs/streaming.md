@@ -209,6 +209,17 @@ closing quote after that underscore instead closes the outer style.
 ASCII symbols count as Markdown punctuation here. In `` *foo.*`code` ``
 and `*foo.*<https://bar>`, the backtick or opening angle closes the
 preceding emphasis and starts the next inline construct.
+In `*[link](https://example.com)**bold** and more* next`, the link still counts as
+preceding text once it has been emitted. The first star after the link
+settles the visible destination when OSC8 is off. The pair opens
+nested strong emphasis, and `and more` resumes italics.
+
+In `*one**two words* next`, the space after `two` commits that word in
+bold italics because the double marker can open a nested span. The single
+closer followed by a space ends both styles. The renderer keeps `words`
+in the same style as `two` and emits `next` as plain text. It never waits
+for the end of the span to emit `two`.
+
 In `*a **b _c_ d**, e* f`, the inner underscore suspends italics for
 `c` while keeping it bold. The space after the closing underscore
 commits `c`. Both styles resume on `d`, only italics apply to `, e`,
@@ -306,6 +317,10 @@ ANSI supports emphasis around a whole address. **Partial styling inside a
 bare address is intentionally unsupported.** Stars and underscores there
 are literal. The same rule applies in a hostname, path and query. Use a
 Markdown link with a styled label when only part of the text needs emphasis.
+After Unicode whitespace, stars and underscores can start Markdown styles
+again even if the address contained literal copies of those markers.
+A nonbreaking space still keeps both sides in the same layout word with
+one shared byte limit.
 
 | Markdown | Visible text |
 | --- | --- |
