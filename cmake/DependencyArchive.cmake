@@ -1,5 +1,7 @@
-function(libmdf_find_cached_archive preferred digest output)
-  if(EXISTS "${preferred}" AND NOT IS_SYMLINK "${preferred}")
+function(libmdf_find_cached_archive preferred digest cache global_cache output)
+  # Ownership was checked before lookup. A shared alias is a read-only
+  # hit only after verifying the bytes at its target.
+  if(EXISTS "${preferred}")
     file(SHA256 "${preferred}" actual)
     if(NOT actual STREQUAL digest)
       message(FATAL_ERROR "Corrupt cached dependency archive: ${preferred}; expected ${digest}")
@@ -10,7 +12,8 @@ function(libmdf_find_cached_archive preferred digest output)
 
   get_filename_component(directory "${preferred}" DIRECTORY)
   execute_process(COMMAND bash "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts/find_dependency_archive.sh"
-    "${directory}" "${digest}" OUTPUT_VARIABLE candidate COMMAND_ERROR_IS_FATAL ANY)
+    "${directory}" "${digest}" "${cache}" "${global_cache}"
+    OUTPUT_VARIABLE candidate COMMAND_ERROR_IS_FATAL ANY)
   set(${output} "${candidate}" PARENT_SCOPE)
 endfunction()
 
@@ -52,11 +55,11 @@ function(libmdf_dependency_archive name url digest output)
   execute_process(COMMAND "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts/require_build_path.sh"
     --dependency-cache "${cache}" "${global_cache}" "${archive}" "${archive}.tmp" "${lock}"
     COMMAND_ERROR_IS_FATAL ANY)
-  libmdf_find_cached_archive("${archive}" "${digest}" cached)
+  libmdf_find_cached_archive("${archive}" "${digest}" "${cache}" "${global_cache}" cached)
   if(cached STREQUAL "")
     file(MAKE_DIRECTORY "${archive_dir}" "${cache}/locks")
     file(LOCK "${lock}" GUARD FUNCTION TIMEOUT 600)
-    libmdf_find_cached_archive("${archive}" "${digest}" cached)
+    libmdf_find_cached_archive("${archive}" "${digest}" "${cache}" "${global_cache}" cached)
   endif()
   if(NOT cached STREQUAL "")
     set(${output} "${cached}" PARENT_SCOPE)

@@ -42,7 +42,9 @@ default; dependency archives use `~/.cache/cpkt/deps/`. Clang/LLVM and the
 developer-prepared osxcross/Apple SDK remain workstation prerequisites.
 Lua 5.5.1 uses its pinned SHA-256 archive directly from the dependency cache.
 A verified hit needs read access only and makes no acquisition request, even
-when the archive was cached under a different filename. Local dependency cache
+when the archive was cached under a different filename. Shared archive
+symlinks are eligible when they resolve outside the checkout and the
+target matches the pinned SHA-256 digest. Local dependency cache
 paths must be free of symlinks. Local toolchain collections, archives and
 locks must also be direct entries in the checkout's cache. The pinned
 resolver handles links inside the toolchain itself.
