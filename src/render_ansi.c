@@ -5915,29 +5915,6 @@ static int ansi_write_styled_source_span_reserved(mdf_impl *impl, mdf_sink *sink
 }
 
 
-static int inline_full_emphasis(mdf_impl *impl, const char *text, size_t text_len, const char **inner, size_t *inner_len, const char **style)
-{
-    char delim;
-
-    if (text_len < 3) {
-        return 0;
-    }
-    delim = text[0];
-    if ((delim != '*' && delim != '_') || text[text_len - 1] != delim) {
-        return 0;
-    }
-    if (text_len >= 4 && text[1] == delim && text[text_len - 2] == delim) {
-        *inner = text + 2;
-        *inner_len = text_len - 4;
-        *style = mdf_theme_strong(impl);
-        return *inner_len > 0;
-    }
-    *inner = text + 1;
-    *inner_len = text_len - 2;
-    *style = mdf_theme_emphasis(impl);
-    return *inner_len > 0;
-}
-
 static size_t inline_backtick_run_len(const char *text, size_t text_len)
 {
     size_t len;
@@ -5990,28 +5967,6 @@ static int inline_code_span_prefix(const char *text, size_t text_len, const char
         i += run_len;
     }
     return 0;
-}
-
-static size_t inline_link_label_first_word_cols(mdf_impl *impl, const char *text, size_t text_len)
-{
-    const char *inner;
-    const char *code_rest;
-    const char *style;
-    size_t inner_len;
-    size_t code_rest_len;
-    size_t code_cols;
-
-    if (inline_code_span_prefix(text, text_len, &inner, &inner_len, &code_rest, &code_rest_len)) {
-        code_cols = visible_first_word_cols(inner, inner_len);
-        if (code_cols < visible_cols(inner, inner_len) || code_rest_len == 0) return code_cols;
-        return code_cols + visible_first_word_cols(code_rest, code_rest_len);
-    }
-
-    if (inline_full_emphasis(impl, text, text_len, &inner, &inner_len, &style)) {
-        (void)style;
-        return visible_first_word_cols(inner, inner_len);
-    }
-    return visible_first_word_cols(text, text_len);
 }
 
 static const char *ansi_join_styles(const char *prefix, const char *suffix, char *buf, size_t buf_cap)
@@ -6719,7 +6674,7 @@ static int ansi_emit_link_label_input_kind(mdf_impl *impl, mdf_sink *sink,
         impl->quote_text_open = 0;
         impl->inline_outer_paren_pending = 0;
         if (impl->opts.width <= 0 ||
-            inline_link_label_first_word_cols(impl, text, text_len) + 1 <= (size_t)impl->opts.width) {
+            visible_first_word_cols(text, text_len) + 1 <= (size_t)impl->opts.width) {
             inputs[0].text = "(";
             inputs[0].len = 1;
             inputs[0].style = ansi_sim_empty_style;
@@ -6915,45 +6870,31 @@ static int inline_emphasis_span_at(mdf_impl *impl, const char *text, size_t text
     return 0;
 }
 
-static int ansi_emit_link_label_input_styled_kind(mdf_impl *impl, mdf_sink *sink,
-                                                   const char *text, size_t text_len,
-                                                   const ansi_link_label_style *style,
-                                                   int reset_styles, ansi_sim_kind kind,
-                                                   ansi_link_label_word *word)
+typedef struct ansi_link_label_scan {
+    mdf_sink *sink;
+    ansi_link_label_word *word;
+    size_t *first_word_cols;
+    int emitted_segment;
+} ansi_link_label_scan;
+
+static int ansi_link_label_segment(mdf_impl *impl, ansi_link_label_scan *scan,
+                                   const char *text, size_t text_len,
+                                   const ansi_link_label_style *style, ansi_sim_kind kind)
 {
     ansi_sim_style sim_style;
 
+    if (!text_len) return 0;
+    if (scan->first_word_cols) {
+        *scan->first_word_cols += visible_cols(text, text_len);
+        return 0;
+    }
     sim_style = ansi_sim_empty_style;
     if (MDF_ANSI_STYLED(impl) && style != NULL) {
         sim_style.link_label = style;
-        sim_style.reset_styles = reset_styles;
+        sim_style.reset_styles = scan->emitted_segment;
     }
-    return ansi_emit_link_label_input_kind(impl, sink, text, text_len, &sim_style, kind, word);
-}
-
-static int ansi_emit_link_label_input_styled(mdf_impl *impl, mdf_sink *sink,
-                                              const char *text, size_t text_len,
-                                              const ansi_link_label_style *style,
-                                              int reset_styles, ansi_link_label_word *word)
-{
-    return ansi_emit_link_label_input_styled_kind(impl, sink, text, text_len,
-                                                   style, reset_styles, ANSI_SIM_TEXT, word);
-}
-
-static int ansi_emit_link_label_literal(mdf_impl *impl, mdf_sink *sink,
-                                        const char *text, size_t text_len,
-                                        const ansi_link_label_style *style,
-                                        int *emitted_segment, ansi_link_label_word *word)
-{
-    if (text_len == 0) {
-        return 0;
-    }
-    if (ansi_emit_link_label_input_styled(impl, sink, text, text_len,
-                                           style, *emitted_segment, word) != 0) {
-        return -1;
-    }
-    *emitted_segment = 1;
-    return 0;
+    scan->emitted_segment = 1;
+    return ansi_emit_link_label_input_kind(impl, scan->sink, text, text_len, &sim_style, kind, scan->word);
 }
 
 static int ansi_link_label_plain_url(const char *text, size_t text_len)
@@ -7086,11 +7027,12 @@ static int ansi_emit_plain_url_link_label(mdf_impl *impl, mdf_sink *sink,
     return 0;
 }
 
-static int ansi_emit_link_label_remainder(mdf_impl *impl, mdf_sink *sink,
-                                          const char *text, size_t text_len,
-                                          const ansi_link_label_style *link_style,
-                                          int *emitted_segment, size_t nesting,
-                                          ansi_link_label_word *word)
+/* Measure and emit from the same spans. During measurement a positive
+ * return stops all enclosing spans at the first separator. Inline code
+ * owns its interior spaces, just as it does during emission. */
+static int ansi_walk_link_label(mdf_impl *impl, ansi_link_label_scan *scan,
+                                const char *text, size_t text_len,
+                                const ansi_link_label_style *link_style, size_t nesting)
 {
     size_t offset;
     size_t plain_start;
@@ -7103,10 +7045,6 @@ static int ansi_emit_link_label_remainder(mdf_impl *impl, mdf_sink *sink,
     no_more_star_closers = 0;
     no_more_underscore_closers = 0;
     failed_code_spans = 0;
-    if (nesting >= ANSI_LINK_LABEL_MAX_NESTING) {
-        return ansi_emit_link_label_literal(impl, sink, text, text_len,
-                                            link_style, emitted_segment, word);
-    }
     while (offset < text_len) {
         const char *inner;
         const char *rest;
@@ -7118,7 +7056,18 @@ static int ansi_emit_link_label_remainder(mdf_impl *impl, mdf_sink *sink,
         int code_span;
         int found;
         int no_closer;
+        int rc;
 
+        if (scan->first_word_cols && (text[offset] == ' ' || text[offset] == '\t' ||
+                                     text[offset] == '\n' || text[offset] == '\r')) {
+            *scan->first_word_cols += visible_cols(text + plain_start, offset - plain_start);
+            return 1;
+        }
+        if (nesting >= ANSI_LINK_LABEL_MAX_NESTING ||
+            (text[offset] != '*' && text[offset] != '_' && text[offset] != '`' && text[offset] != '\\')) {
+            offset++;
+            continue;
+        }
         if (text[offset] == '\\' && offset + 1 < text_len && mdf_markdown_escapable_char(text[offset + 1])) {
             offset += 2;
             continue;
@@ -7156,47 +7105,40 @@ static int ansi_emit_link_label_remainder(mdf_impl *impl, mdf_sink *sink,
             offset++;
             continue;
         }
-        if (offset > plain_start &&
-            ansi_emit_link_label_input_styled(impl, sink, text + plain_start, offset - plain_start,
-                                               link_style, *emitted_segment, word) != 0) {
-            return -1;
-        }
-        if (offset > plain_start) {
-            *emitted_segment = 1;
-        }
-        if (!code_span && literal_prefix_len > 0) {
-            if (ansi_emit_link_label_input_styled(impl, sink, text + offset, literal_prefix_len,
-                                                   link_style, *emitted_segment, word) != 0) {
-                return -1;
-            }
-            *emitted_segment = 1;
-        }
+        if (ansi_link_label_segment(impl, scan, text + plain_start, offset - plain_start,
+                                    link_style, ANSI_SIM_TEXT) != 0) return -1;
+        if (!code_span && literal_prefix_len > 0 &&
+            ansi_link_label_segment(impl, scan, text + offset, literal_prefix_len,
+                                    link_style, ANSI_SIM_TEXT) != 0) return -1;
         span_style.parent = link_style;
         span_style.style = inline_style;
         if (code_span) {
             /* Inline code owns its foreground, while the surrounding link
              * remains active through OSC8. Keep the link style as a parent. */
-            if (ansi_emit_link_label_input_styled_kind(impl, sink, inner, inner_len,
-                                                        &span_style, *emitted_segment,
-                                                        ANSI_SIM_CODE, word) != 0) return -1;
-            *emitted_segment = 1;
+            rc = ansi_link_label_segment(impl, scan, inner, inner_len, &span_style, ANSI_SIM_CODE);
         } else {
-            if (ansi_emit_link_label_remainder(impl, sink, inner, inner_len, &span_style,
-                                               emitted_segment, nesting + 1, word) != 0) return -1;
+            rc = ansi_walk_link_label(impl, scan, inner, inner_len, &span_style, nesting + 1);
         }
+        if (rc != 0) return rc;
         offset = (size_t)(rest - text);
         plain_start = offset;
         (void)rest_len;
     }
-    if (plain_start < text_len &&
-        ansi_emit_link_label_input_styled(impl, sink, text + plain_start, text_len - plain_start,
-                                           link_style, *emitted_segment, word) != 0) {
-        return -1;
-    }
-    if (plain_start < text_len) {
-        *emitted_segment = 1;
-    }
-    return 0;
+    if (plain_start == text_len) return 0;
+    return ansi_link_label_segment(impl, scan, text + plain_start, text_len - plain_start,
+                                   link_style, ANSI_SIM_TEXT);
+}
+
+static size_t inline_link_label_first_word_cols(mdf_impl *impl, const char *text, size_t text_len)
+{
+    ansi_link_label_scan scan;
+    size_t cols;
+
+    cols = 0;
+    memset(&scan, 0, sizeof(scan));
+    scan.first_word_cols = &cols;
+    (void)ansi_walk_link_label(impl, &scan, text, text_len, NULL, 0);
+    return cols;
 }
 
 static int ansi_emit_link_label(mdf_impl *impl, mdf_sink *sink, const char *text, size_t text_len,
@@ -7205,7 +7147,7 @@ static int ansi_emit_link_label(mdf_impl *impl, mdf_sink *sink, const char *text
     ansi_link_label_style prefix;
     ansi_link_label_style link;
     ansi_link_label_word word;
-    int emitted_segment;
+    ansi_link_label_scan scan;
     int rc;
 
     prefix.parent = NULL;
@@ -7216,7 +7158,10 @@ static int ansi_emit_link_label(mdf_impl *impl, mdf_sink *sink, const char *text
         return ansi_emit_plain_url_link_label(impl, sink, text, text_len,
                                               !MDF_ANSI_STYLED(impl) ? NULL : &link);
     }
-    emitted_segment = 0;
+    scan.sink = sink;
+    scan.word = defer_tail ? &word : NULL;
+    scan.first_word_cols = NULL;
+    scan.emitted_segment = 0;
     word.punctuation_pending = 0;
     word.leading = 1;
     word.uri_scheme_pending = 0;
@@ -7226,9 +7171,7 @@ static int ansi_emit_link_label(mdf_impl *impl, mdf_sink *sink, const char *text
         impl->ansi_link_tail_literal_prefix_len = 0;
         impl->ansi_link_tail_redundant_style_len = 0;
     }
-    rc = ansi_emit_link_label_remainder(impl, sink, text, text_len,
-                                        MDF_ANSI_STYLED(impl) ? &link : NULL,
-                                        &emitted_segment, 0, defer_tail ? &word : NULL);
+    rc = ansi_walk_link_label(impl, &scan, text, text_len, MDF_ANSI_STYLED(impl) ? &link : NULL, 0);
     if (rc != 0) return rc;
     if (defer_tail && word.uri_scheme_pending == ANSI_PUNCT_SCHEME_SLASH &&
         ansi_link_label_flush_unconfirmed_uri(impl, sink, &word) != 0) return -1;
@@ -7246,20 +7189,21 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
     size_t wrapped_fallback_cols;
     int outer_paren_context;
     int defer_tail;
+    int measure_label;
     const char *after_link_style;
 
     after_link_style = resume_style != NULL ? resume_style : prefix_style;
-    first_word_cols = inline_link_label_first_word_cols(impl, text, text_len);
+    defer_tail = impl->opts.osc8 && impl->format == MDF_FORMAT_ANSI && !impl->table_cell_mode && text_len > 0;
+    /* Deferred OSC8 labels already measure each word as it is built. */
+    measure_label = !defer_tail || ansi_link_label_plain_url(text, text_len);
+    first_word_cols = measure_label ? inline_link_label_first_word_cols(impl, text, text_len) : 0;
     outer_paren_context = impl->inline_outer_paren_pending;
     label_wrap_cols = first_word_cols + (outer_paren_context ? 1 : 0);
     wrapped_fallback_cols = visible_cols(url, url_len) + 2;
     if (impl->opts.osc8) {
-        defer_tail = impl->format == MDF_FORMAT_ANSI && !impl->table_cell_mode && text_len > 0;
         if (ansi_flush_word(impl, sink) != 0) return -1;
         if (ansi_emit_pending_style_reset(impl, sink) != 0) return -1;
-        if (!defer_tail || ansi_link_label_plain_url(text, text_len)) {
-            if (ansi_flush_pending_space_for(impl, sink, label_wrap_cols) != 0) return -1;
-        }
+        if (measure_label && ansi_flush_pending_space_for(impl, sink, label_wrap_cols) != 0) return -1;
         if (!defer_tail) {
             if (impl->inline_outer_paren_pending) {
                 if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;

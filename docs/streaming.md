@@ -327,6 +327,9 @@ inserted left margin.
 
 Markdown link labels can mix plain and emphasized text, as in
 `[This **is** a link](https://example.com/a*b*c)`. The target stays intact.
+The first word of the label fits by its visible columns, even when a style
+changes within the word. For example, `See [qu**ick** start](development.md)`
+needs nine columns for `See quick`. Unmatched markers count as visible text.
 With OSC8 off, the `s` in `**[call](https://example.com)**s.` commits the
 pending destination before the suffix, giving `call (https://example.com)s.`.
 
