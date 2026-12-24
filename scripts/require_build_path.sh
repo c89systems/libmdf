@@ -32,7 +32,17 @@ fi
 if [[ -n $cache && $cache == "$shared" && $cache != "$root" && $cache != "$root/"* ]]; then
   # XDG_CACHE_HOME and HOME select a default, not an ownership exemption.
   # Resolve aliases even before provisioning has created the final paths.
-  physical=$(realpath -m -- "$cache" "$@")
+  paths=("$cache" "$@")
+  if [[ $kind == toolchain-cache ]]; then
+    # A shared directory can contain a collection, archive or lock that
+    # points back into this checkout. Only direct aliases need resolution.
+    for directory; do
+      for entry in "$directory"/*; do
+        if [[ -L $entry ]]; then paths+=("$entry"); fi
+      done
+    done
+  fi
+  physical=$(realpath -m -- "${paths[@]}")
   while IFS= read -r entry; do
     if [[ $entry == "$root" || $entry == "$root/"* ]]; then
       printf 'Shared cache resolves inside the checkout: %s\n' "$entry" >&2
