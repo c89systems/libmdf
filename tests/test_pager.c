@@ -2667,28 +2667,51 @@ static int check_large_pager(const char *cmdf, int memory_fixture)
         clear_capture(&out);
     }
     stage = "seekable text preserves fragmented UTF-8, CRLF and control bytes";
-    for (mode = 1; mode <= 7; mode++) {
-        static const char fragmented[] = "first \346\227\245\360\237\230\200\r\nliteral\rreturn \200 end\nlast \351\233\250";
+    for (mode = 1; mode <= 14; mode++) {
+        static const char fragmented[] = "first \346\227\245\360\237\230\200\r\nliteral\rreturn \200 end\n"
+                                         "abcdefghijklmnopqrs 日ab\r\nabcdefghijklmnopq 日ab\r\nlast \351\233\250";
 
         pid = forkpty(&master, NULL, NULL, &size);
         if (pid < 0) goto done;
         if (pid == 0) {
             pager_source input;
             mdf_seekable_source source;
+            mdf_options opts;
 
+            mdf_options_init(&opts);
+            opts.width = 25;
+            opts.margin_left = 2;
+            opts.margin_right = 1;
             memset(&input, 0, sizeof(input));
             input.data = fragmented;
             input.len = sizeof(fragmented) - 1;
-            input.chunk = (size_t)mode;
+            input.chunk = (size_t)((mode - 1) % 7 + 1);
             source.userdata = &input;
             source.read = pager_source_read;
             source.seek = pager_source_seek;
-            _exit(mdf_pager_seekable_source("fragmented.txt", &source, NULL, MDF_PAGER_FORMAT_TEXT,
+            if (mode <= 7)
+                _exit(mdf_pager_seekable_source("fragmented.txt", &source, NULL, MDF_PAGER_FORMAT_TEXT,
+                                                 NULL, NULL) == MDF_OK ? 0 : 1);
+            if (mode & 1) {
+                mdf *receiver;
+                mdf_status status;
+
+                if (mdf_create(MDF_FORMAT_ANSI, mode == 9 ? NULL : &opts, &receiver) != MDF_OK) _exit(2);
+                if (mode == 9 && mdf_set_geometry(receiver, 25, 2, 1) != MDF_OK) _exit(2);
+                status = receiver->pager_seekable_source(receiver, "fragmented.TXT", &source,
+                                                         MDF_PAGER_FORMAT_AUTO, NULL, NULL);
+                receiver->destroy(receiver);
+                _exit(status == MDF_OK ? 0 : 1);
+            }
+            _exit(mdf_pager_seekable_source("fragmented.TXT", &source, &opts, MDF_PAGER_FORMAT_AUTO,
                                              NULL, NULL) == MDF_OK ? 0 : 1);
         }
         if (wait_for_redraw(master, &out, "last \351\233\250") != 0 ||
             require_contains(&out, "first \346\227\245\360\237\230\200") != 0 ||
-            require_contains(&out, "literal^Mreturn M-^@ end") != 0 ||
+            require_contains(&out, mode <= 7 ? "literal^Mreturn M-^@ end" :
+                             "  literal^Mreturn M-^@\033[0m\033[K\r\n  end") != 0 ||
+            (mode > 7 && require_contains(&out, "  abcdefghijklmnopqrs\033[0m\033[K\r\n  日ab") != 0) ||
+            (mode > 7 && require_contains(&out, "  abcdefghijklmnopq 日ab\033[0m") != 0) ||
             strstr(out.data, "\360\237\230\200^M") != NULL ||
             write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
         pid = -1;
@@ -4261,13 +4284,13 @@ done:
     return rc;
 }
 
-static int check_long_query_seams(int compact)
+static int check_long_query_seams(int compact, mdf_pager_format format)
 {
     struct winsize size;
     capture out;
     char path[sizeof(LIBMDF_TEST_SCRATCH_DIR) + 64];
     char query[1201];
-    char record[1250];
+    char record[1256];
     char marker[32];
     int fd;
     int master;
@@ -4277,6 +4300,7 @@ static int check_long_query_seams(int compact)
     const char *stage;
     size_t query_length;
     size_t record_length;
+    size_t prefix;
     unsigned long seed;
     int step;
 
@@ -4285,7 +4309,11 @@ static int check_long_query_seams(int compact)
     size.ws_col = 40;
     size.ws_row = compact ? 2 : 8;
     query_length = compact ? 80 : 1200;
-    record_length = query_length + 50;
+    /* Keep the original hard-wrap fixture in RAW. In TEXT the space
+     * before a long word moves it to the next row. Attach the ID to
+     * that word so every jump still proves which record was selected. */
+    prefix = format == MDF_PAGER_FORMAT_RAW ? 5 : 11;
+    record_length = prefix + query_length + 45;
     memset(query, 'a', query_length);
     query[0] = '~'; query[query_length - 1] = '!'; query[query_length] = '\0';
     path[0] = '\0';
@@ -4296,9 +4324,9 @@ static int check_long_query_seams(int compact)
     if (snprintf(path, sizeof(path), LIBMDF_TEST_SCRATCH_DIR "/pager-long-query-XXXXXX") >= (int)sizeof(path) ||
         (fd = mkstemp(path)) < 0) goto done;
     for (hit = 0; hit < 18; hit++) {
-        snprintf(record, sizeof(record), "ID%02d ", hit);
-        memcpy(record + 5, query, query_length);
-        memset(record + 5 + query_length, 'x', 43);
+        snprintf(record, sizeof(record), format == MDF_PAGER_FORMAT_RAW ? "ID%02d " : "entry ID%02d:", hit);
+        memcpy(record + prefix, query, query_length);
+        memset(record + prefix + query_length, 'x', 43);
         record[record_length - 2] = record[record_length - 1] = '\n';
         if (write_all(fd, record, record_length) != 0) goto done;
     }
@@ -4314,7 +4342,7 @@ static int check_long_query_seams(int compact)
         opts.ansi_mode = MDF_ANSI_OFF;
         cache.cache_budget = compact ? 1024 : 2048;
         mdf_pager_test_allow_small_cache(1);
-        _exit(mdf_pager_file_with_options(path, &opts, MDF_PAGER_FORMAT_TEXT, NULL, &cache) == MDF_OK ? 0 : 1);
+        _exit(mdf_pager_file_with_options(path, &opts, format, NULL, &cache) == MDF_OK ? 0 : 1);
     }
     stage = "a query longer than the viewport keeps its global count visible";
     if (wait_for_redraw(master, &out, "ID00") != 0) goto done;
@@ -4359,7 +4387,7 @@ static int check_long_query_seams(int compact)
     rc = 0;
 done:
     if (rc != 0) {
-        fprintf(stderr, "long-query search failed: %s\n", stage);
+        fprintf(stderr, "long-query search failed (format %d): %s\n", (int)format, stage);
         if (out.data != NULL) fwrite(out.data, 1, out.len, stderr);
     }
     if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
@@ -4465,6 +4493,84 @@ done:
     return rc;
 }
 
+/* Exercise both CLI adapters through their own controlling terminal. The
+ * screen is wider than -w, so raw, text and Markdown are distinguishable. */
+static int check_pager_formats(const char *cmdf)
+{
+    static const char text[] = "\033[H  # raw heading\033[0m\033[K\r\n  left\033[0m\033[K\r\n  **literal**";
+    static const char raw[] = "\033[H# raw heading left **l\033[0m\r\niteral** right";
+    static const char markdown[] = "\033[H  \033[1;32m#";
+    static const struct {
+        const char *suffix;
+        const char *format;
+        const char *wrap;
+        const char *expected;
+    } cases[] = {
+        {"TxT", "auto", NULL, text}, {"log", "auto", NULL, raw},
+        {"txt", "raw", NULL, raw}, {"md", "text", NULL, text},
+        {"log", "auto", "on", text}, {"txt", "auto", "off", raw},
+        {"txt", "raw", "true", text}, {"log", "text", "false", raw},
+        {"md", "raw", "yes", text}, {"txt", "text", "no", raw},
+        {"Md", "auto", "off", markdown}, {"log", "markdown", "on", markdown}
+    };
+    struct winsize size;
+    char path[sizeof(LIBMDF_TEST_SCRATCH_DIR) + 128];
+    capture out;
+    size_t i;
+    int master;
+    pid_t pid;
+
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_col = 22;
+    size.ws_row = 9;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if (write_fixture(path, sizeof(path), cases[i].suffix, 0) != 0) return -1;
+        master = -1;
+        pid = forkpty(&master, NULL, NULL, &size);
+        if (pid == 0) {
+            execl(cmdf, cmdf, "-p", "--ansi", "on", "-w", "18", "--margin-left", "2",
+                  "--margin-right", "1", "--pager-format", cases[i].format,
+                  cases[i].wrap ? "--pager-wrap" : path, cases[i].wrap, path, (char *)NULL);
+            _exit(127);
+        }
+        if (pid < 0 || wait_for_redraw(master, &out, cases[i].expected) != 0) goto fail;
+        if (i == 0) {
+            clear_capture(&out);
+            if (write_all(master, "/heading left\r", 14) != 0 ||
+                wait_for_redraw(master, &out, "\033[7mleft\033[27m") != 0 ||
+                require_contains(&out, "\033[7mheading\033[27m") != 0 ||
+                write_all(master, "q", 1) != 0) goto fail;
+        }
+        if (i == 4) {
+            clear_capture(&out);
+            size.ws_col = 14;
+            if (ioctl(master, TIOCSWINSZ, &size) != 0 ||
+                wait_for_redraw(master, &out, "\033[H  # raw\033[0m\033[K\r\n  heading\033[0m\033[K\r\n  left") != 0)
+                goto fail;
+            clear_capture(&out);
+            size.ws_col = 22;
+            if (ioctl(master, TIOCSWINSZ, &size) != 0 || wait_for_redraw(master, &out, text) != 0) goto fail;
+        }
+        if (write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto fail;
+        pid = -1;
+        if (!terminal_is_cooked(master)) goto fail;
+        close(master);
+        clear_capture(&out);
+        unlink(path);
+    }
+    free(out.data);
+    return 0;
+fail:
+    fprintf(stderr, "pager format case %lu failed\n", (unsigned long)i);
+    if (out.data) fwrite(out.data, 1, out.len, stderr);
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    if (master >= 0) close(master);
+    unlink(path);
+    free(out.data);
+    return -1;
+}
+
 int main(int argc, char **argv)
 {
     char text_path[sizeof(LIBMDF_TEST_SCRATCH_DIR) + 128];
@@ -4530,7 +4636,8 @@ int main(int argc, char **argv)
         if (check_generated_search_wrap(strcmp(argv[2], "--search-wrap-memory") == 0) != 0) return 1;
         if (check_search_numbering_states(strcmp(argv[2], "--search-wrap-memory") == 0) != 0) return 1;
         if (check_search_boundary_documents() != 0) return 1;
-        if (check_long_query_seams(strcmp(argv[2], "--search-wrap-memory") == 0) != 0) return 1;
+        if (check_long_query_seams(strcmp(argv[2], "--search-wrap-memory") == 0, MDF_PAGER_FORMAT_RAW) != 0 ||
+            check_long_query_seams(strcmp(argv[2], "--search-wrap-memory") == 0, MDF_PAGER_FORMAT_TEXT) != 0) return 1;
         return check_essay_search_wrap(argv[1], argv[3]) == 0 ? 0 : 1;
     }
     if (argc == 3 && (strcmp(argv[2], "--large-files") == 0 || strcmp(argv[2], "--large-files-memory") == 0))
@@ -4591,6 +4698,8 @@ int main(int argc, char **argv)
 
     stage = "overwrite redraw protocol";
     if (check_overwrite_redraws(argv[1]) != 0) goto done;
+    stage = "literal word wrapping, raw screen wrapping and Markdown overrides";
+    if (check_pager_formats(argv[1]) != 0) goto done;
     for (mode = 0; mode < (argc == 4 ? 2 : 4); mode++) {
         stage = "explicit CLI pager text/markdown format, ordinary and incremental";
         pid = start_selected_pager(argv[1], mode & 1 ? text_path : markdown_path,

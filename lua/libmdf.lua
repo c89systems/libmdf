@@ -189,8 +189,8 @@ end
 ---Interactively page a named regular file on the controlling terminal.
 ---Auto enables ANSI styling here; off affects Markdown rendering only, since
 ---pager navigation still requires terminal controls. write_trace is rejected.
----Text format hard-wraps literal text/log files and supports the same search.
----Omit format for automatic .md detection; Markdown media types accept UTF-8.
+---Text word-wraps literal lines within margins. Raw wraps at the screen edge.
+---Omit format for .md Markdown, .txt text and raw otherwise (case-insensitive).
 ---Input is read on demand into a contiguous rendered-content cache (default
 ---1 MiB). cache_budget excludes separately bounded search/index workspace.
 ---The minimum is 64 KiB. Oversized terminal geometry or rendered viewports raise
@@ -207,7 +207,7 @@ end
 ---Ctrl+C forwards SIGINT after cleanup. If the application's restored handler
 ---returns or ignores SIGINT, the result is also `false, "cancelled"`.
 ---@param path string
----@param opts? libmdf.Options|{format?: "markdown"|"text"|"text/markdown", cache_budget?: integer, should_cancel?: fun(): boolean}
+---@param opts? libmdf.Options|{format?: "markdown"|"text"|"raw"|"text/markdown", cache_budget?: integer, should_cancel?: fun(): boolean}
 ---@return boolean completed
 ---@return string? reason
 function mdf.pager(path, opts)

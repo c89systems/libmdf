@@ -2804,6 +2804,7 @@ mdf_status mdf_create(mdf_format format, const mdf_options *opts, mdf **out)
     impl->format = format;
     impl->word_memory_limit = MDF_WORD_MEMORY_DEFAULT;
     impl->theme_name_explicit = theme_name_explicit;
+    impl->width_explicit = opts != NULL && opts->width > 0;
     impl->user_allocator = defaults.allocator;
     mdf_memory_init(&impl->memory, &impl->user_allocator, &defaults.memory);
     impl->allocator = mdf_memory_allocator(&impl->memory);
@@ -3162,6 +3163,7 @@ mdf_status mdf_set_geometry(mdf *renderer, int width, int margin_left, int margi
     }
     if (impl->opts.width == effective_width && impl->opts.margin_left == margin_left &&
         impl->opts.margin_right == margin_right) {
+        impl->width_explicit = 1;
         return MDF_OK;
     }
     old_width = impl->opts.width;
@@ -3220,6 +3222,7 @@ mdf_status mdf_set_geometry(mdf *renderer, int width, int margin_left, int margi
         impl->incremental_state = MDF_INCREMENTAL_FAILED;
         return MDF_ERROR_NOMEM;
     }
+    impl->width_explicit = 1;
     mdf_parser_set_width(impl->render_parser, effective_width);
     mdf_parser_set_width(impl->incremental_parser, effective_width);
     return MDF_OK;
@@ -3489,6 +3492,9 @@ static mdf_status mdf_method_page(mdf *self, const char *name, mdf_source *sourc
     }
     opts = impl->opts;
     opts.allocator = impl->user_allocator;
+    /* A text pager caps the viewport at an explicit outer width. The
+     * renderer stores the available width after the right margin. */
+    opts.width = impl->width_explicit ? opts.width + opts.margin_right : 0;
     /* Pager renderers own independent storage; never transfer receiver memory. */
     memset(&opts.emission_buffer, 0, sizeof(opts.emission_buffer));
     opts.emission_buffer.max_cap = impl->emit_max_cap;

@@ -1,11 +1,13 @@
 # Pager and log viewer
 
-Use `cmdf -p FILE` for an interactive Markdown or text viewer. The same pager
+Use `cmdf -p FILE` for an interactive Markdown, text or raw viewer. The same pager
 is available through the [C API](c-api.md) and [Lua facade](lua.md).
 
 ```sh
 cmdf -p document.md
-cmdf -p --pager-format text application.log
+cmdf -p -w 80 --margin-left 2 --margin-right 2 notes.txt
+cmdf -p --pager-wrap on application.log
+cmdf -p --pager-format raw README.md
 cmdf -p --pager-cache 65536 document.md
 ```
 
@@ -36,17 +38,37 @@ combined with `--incremental`; both use the same on-demand pager path.
 
 ## Input formats
 
-`--pager-format auto|text|markdown` selects the pager's input interpretation.
-`text` hard-wraps literal text at terminal display columns, preserving Markdown
-punctuation and supporting `/` search and `n`/`N` navigation. Search also matches
-within words split across display wraps. `auto` keeps extension-based selection;
-`markdown` renders Markdown regardless of filename. The opened file's length
+`--pager-format auto` selects the mode by filename, ignoring case. Specify a
+mode explicitly to override the extension.
+
+| Auto selection | Mode | Layout |
+| --- | --- | --- |
+| `.md` | `markdown` | Render Markdown at terminal width with its own wrapping rules. |
+| `.txt` | `text` | Keep literal lines and move words to the next row at spaces. Split long words at display columns. |
+| Other names | `raw` | Keep literal text and hard-wrap at the screen edge, ignoring width and margins. |
+
+`--pager-wrap on` (also `true` or `yes`) selects text layout for literal
+input. `--pager-wrap off` (also `false` or `no`) selects raw layout. The
+override applies after format selection. Markdown ignores it, so lists,
+tables and code keep their layout. To see the Markdown source, use
+`--pager-format text` or `--pager-format raw`.
+
+Text uses the current terminal width capped by `-w`, then subtracts
+`--margin-left` and `--margin-right`. If a resize leaves no content
+column, the pager temporarily omits both margins. Only the space and
+the following word prefix that could still fit remain undecided. Once
+that prefix overflows, the pager starts the new row immediately. The
+cache row byte limit also bounds runs of zero-width characters.
+
+Both literal modes display control bytes safely and preserve Markdown
+punctuation. Search ignores display margins, matches across word wraps,
+and finds words split across rows. The opened file's length
 defines the view; appended log data is not followed. Keep the existing bytes
 stable until the pager returns.
 
 ## Cache and read-ahead
 
-Both formats support files larger than memory without copying the whole input
+All three modes support files larger than memory without copying the whole input
 to RAM or disk. The default allowance is **1 MiB of rendered content** in one
 contiguous allocation, plus a NUL terminator. ANSI sequences and newlines count
 as rendered bytes. The allocation is reused across cache misses and resizing.

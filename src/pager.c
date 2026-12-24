@@ -11,6 +11,7 @@
 #define _FILE_OFFSET_BITS 64
 #endif
 #include "mdf_internal.h"
+#include "pager_format.h"
 #include "pager_query.h"
 #include "render_internal.h"
 #include "unicode_casefold.h"
@@ -108,6 +109,7 @@ typedef struct mdf_pager_search mdf_pager_search;
 
 typedef struct mdf_pager_view {
     mdf_allocator allocator;
+    int margin_left;
     mdf_pager_buffer bytes;
     mdf_pager_buffer searchable;
     size_t *search_offsets;
@@ -484,17 +486,6 @@ static size_t mdf_pager_buffer_source_read(void *userdata, char *dst, size_t cap
     return n;
 }
 
-static int mdf_pager_is_markdown_path(const char *path)
-{
-    const char *dot;
-
-    dot = strrchr(path, '.');
-    if (dot == NULL || dot[1] == '\0' || dot[2] == '\0' || dot[3] != '\0') {
-        return 0;
-    }
-    return (dot[1] == 'm' || dot[1] == 'M') && (dot[2] == 'd' || dot[2] == 'D');
-}
-
 static void mdf_pager_retain_emission_buffer(mdf_options *opts, mdf *renderer)
 {
     mdf_impl *impl;
@@ -529,7 +520,7 @@ static int mdf_pager_arguments_valid(const char *name, const mdf_options *render
 {
     return name != NULL && name[0] != '\0' &&
         (format == MDF_PAGER_FORMAT_AUTO || format == MDF_PAGER_FORMAT_TEXT ||
-         format == MDF_PAGER_FORMAT_MARKDOWN) &&
+         format == MDF_PAGER_FORMAT_RAW || format == MDF_PAGER_FORMAT_MARKDOWN) &&
         isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) &&
         (render_options == NULL || render_options->write_trace.emit == NULL);
 }
@@ -1455,6 +1446,14 @@ static void mdf_pager_track_text(mdf_pager_view *view, size_t len)
     if (!view->bytes.discard) view->retained_text_end = view->text_count;
 }
 
+/* Measure the same caret notation that the literal writer and search see. */
+static int mdf_pager_literal_width(unsigned char byte, unsigned long cp)
+{
+    if (byte < 32 || byte == 127) return 2;
+    if ((byte >= 0x80 && byte <= 0x9f) || (cp >= 0x80 && cp <= 0x9f)) return 4;
+    return (int)utf8_display_width(cp);
+}
+
 static int mdf_pager_reflow_chunk(mdf_pager_reflow_state *reflow, const char *src, size_t len)
 {
     size_t i;
@@ -1519,17 +1518,11 @@ static int mdf_pager_reflow_chunk(mdf_pager_reflow_state *reflow, const char *sr
             i++;
             continue;
         }
-        text_c1 = 0;
         {
             unit_len = utf8_decode_codepoint(src + i, len - i, &codepoint);
             if (unit_len == 0) return -1;
-            unit_width = (int)utf8_display_width(codepoint);
-            if (!styled && (byte < 32 || byte == 127)) unit_width = 2;
-            if (!styled && byte >= 0x80 && byte <= 0x9f) unit_width = 4;
-            if (!styled && codepoint >= 0x80 && codepoint <= 0x9f) {
-                text_c1 = 1;
-                unit_width = 4;
-            }
+            unit_width = styled ? (int)utf8_display_width(codepoint) : mdf_pager_literal_width(byte, codepoint);
+            text_c1 = !styled && codepoint >= 0x80 && codepoint <= 0x9f;
         }
         if (unit_width > 0 && col > 0 && (col >= width || col + unit_width > width)) {
             if (mdf_pager_reflow_append_wrap(reflow) != 0) return -1;
@@ -2029,6 +2022,11 @@ static mdf_status mdf_pager_draw(const mdf_pager_view *view, const char *path, c
             end = index + 1 < view->line_count ? view->lines[index + 1] : view->bytes.len;
             if (end > start && view->bytes.data[end - 1] == '\n') end--;
             line_columns = mdf_pager_line_columns(view, start, end);
+            /* Presentation padding must never become searchable text. */
+            if (end > start && view->margin_left) {
+                if (mdf_pager_write_spaces((size_t)view->margin_left) != 0) return MDF_ERROR_IO;
+                line_columns += (size_t)view->margin_left;
+            }
             if (end > start && mdf_pager_draw_highlighted(view, search, start, end) != 0) return MDF_ERROR_IO;
         }
         if (mdf_pager_write("\033[0m", strlen("\033[0m")) != 0) return MDF_ERROR_IO;
@@ -2285,12 +2283,14 @@ typedef struct mdf_pager_document {
     mdf *renderer;
     mdf_pager_reflow_state reflow;
     mdf_pager_markdown_sanitizer sanitizer;
-    mdf_pager_buffer sanitized;
+    mdf_pager_buffer fragment; /* Sanitized Markdown chunk or undecided text prefix. */
     mdf_sink sink;
     size_t content_capacity;
     size_t prefetch_reserve;
     uint64_t offset;
     int markdown;
+    int word_wrap;
+    int word_cols;
     int width;
     int eof;
     int scanning;
@@ -2310,8 +2310,6 @@ typedef struct mdf_pager_checkpoint {
     uint64_t offset;
     uint64_t line;
     int col;
-    char pending[5];
-    size_t pending_len;
     uint64_t query_generation;
     uint64_t query_count;
     size_t query_column;
@@ -2328,7 +2326,7 @@ static void mdf_pager_document_stop(mdf_pager_document *doc)
     }
     mdf_pager_buffer_destroy(&doc->reflow.osc8_start);
     mdf_pager_buffer_destroy(&doc->reflow.sgr_start);
-    mdf_pager_buffer_destroy(&doc->sanitized);
+    mdf_pager_buffer_destroy(&doc->fragment);
 }
 
 static mdf_status mdf_pager_document_restart(mdf_pager_document *doc, uint64_t first, int width)
@@ -2403,13 +2401,26 @@ static mdf_status mdf_pager_document_restart(mdf_pager_document *doc, uint64_t f
     doc->reflow.view = view;
     doc->reflow.width = width < 1 ? 1 : width;
     doc->reflow.styled = doc->markdown;
+    if (doc->word_wrap) {
+        int columns;
+
+        columns = doc->reflow.width;
+        if (doc->opts->width > 0 && doc->opts->width < columns) columns = doc->opts->width;
+        /* A narrow resize can temporarily leave no room for margins. */
+        if (doc->opts->margin_left + doc->opts->margin_right < columns) {
+            view->margin_left = doc->opts->margin_left;
+            columns -= view->margin_left + doc->opts->margin_right;
+        }
+        doc->reflow.width = columns;
+        doc->word_cols = 0;
+    }
     mdf_pager_buffer_init_with_allocator(&doc->reflow.osc8_start, &view->allocator);
     mdf_pager_buffer_init_with_allocator(&doc->reflow.sgr_start, &view->allocator);
     doc->reflow.osc8_start.limit = 8192;
     doc->reflow.sgr_start.limit = 8192;
-    mdf_pager_buffer_init_with_allocator(&doc->sanitized, &view->allocator);
-    doc->sanitized.cancel = doc->cancel;
-    doc->sanitized.limit = 8192;
+    mdf_pager_buffer_init_with_allocator(&doc->fragment, &view->allocator);
+    doc->fragment.cancel = doc->cancel;
+    doc->fragment.limit = doc->word_wrap ? doc->content_capacity + 1 : 8192;
     doc->sink.userdata = &doc->reflow;
     doc->sink.write = mdf_pager_reflow_sink_write;
     doc->offset = 0;
@@ -2423,8 +2434,6 @@ static mdf_status mdf_pager_document_restart(mdf_pager_document *doc, uint64_t f
         view->next_line = checkpoint->line;
         doc->reflow.col = checkpoint->col;
         view->query_column = checkpoint->query_column;
-        memcpy(doc->pending, checkpoint->pending, sizeof(doc->pending));
-        doc->pending_len = checkpoint->pending_len;
         view->bytes.discard = view->next_line < first;
         view->row_origin.source_offset = checkpoint->offset;
         view->input_offset = checkpoint->offset;
@@ -2434,6 +2443,76 @@ static mdf_status mdf_pager_document_restart(mdf_pager_document *doc, uint64_t f
     if (render_opts.ansi_mode == MDF_ANSI_AUTO) render_opts.ansi_mode = MDF_ANSI_ON;
     render_opts.width = mdf_pager_render_width(&render_opts, width);
     return mdf_create(MDF_FORMAT_ANSI, &render_opts, &doc->renderer);
+}
+
+/* A separator that moves its word becomes one logical space in search,
+ * just like an input newline. Hard splits inside a word remain soft wraps. */
+static int mdf_pager_place_word(mdf_pager_document *doc, int wrap)
+{
+    mdf_pager_buffer *word;
+
+    word = &doc->fragment;
+    if (!word->len) return 0;
+    if (wrap) word->data[0] = '\n';
+    if (mdf_pager_reflow_chunk(&doc->reflow, word->data, word->len) != 0) return -1;
+    word->len = 0;
+    doc->word_cols = 0;
+    return 0;
+}
+
+/* At the start of a row, or once a word has overflowed, its placement
+ * is known. Stream it straight through the literal hard-wrap path. Only
+ * retain a space and the prefix that still fits after it. Zero-width
+ * combining sequences are bounded by the same byte limit as a cache row. */
+static int mdf_pager_wrap_text(mdf_pager_document *doc, const char *src, size_t len, int final)
+{
+    mdf_pager_reflow_state *flow;
+    mdf_pager_buffer *word;
+    size_t i;
+
+    flow = &doc->reflow;
+    word = &doc->fragment;
+    i = 0;
+    while (i < len) {
+        size_t start;
+
+        if (word->len) {
+            unsigned long cp;
+            size_t adv;
+            int cols;
+
+            if (src[i] == ' ' || src[i] == '\t' || src[i] == '\n' ||
+                (src[i] == '\r' && i + 1 < len && src[i + 1] == '\n')) {
+                if (mdf_pager_place_word(doc, 0) != 0) return -1;
+                continue;
+            }
+            adv = utf8_decode_codepoint(src + i, len - i, &cp);
+            if (!adv) return -1;
+            cols = mdf_pager_literal_width((unsigned char)src[i], cp);
+            if (flow->col + doc->word_cols + cols > flow->width) {
+                if (mdf_pager_place_word(doc, 1) != 0) return -1;
+                continue;
+            }
+            if (adv > doc->content_capacity - word->len) {
+                doc->view->row_too_large = 1;
+                return -1;
+            }
+            if (mdf_pager_buffer_append(word, src + i, adv) != 0) return -1;
+            doc->word_cols += cols;
+            i += adv;
+            continue;
+        }
+        if (src[i] == ' ' && flow->col > 0) {
+            if (mdf_pager_buffer_append_byte(word, ' ') != 0) return -1;
+            doc->word_cols = 1;
+            i++;
+            continue;
+        }
+        start = i++;
+        while (i < len && src[i] != ' ') i++;
+        if (mdf_pager_reflow_chunk(flow, src + start, i - start) != 0) return -1;
+    }
+    return final ? mdf_pager_place_word(doc, 0) : 0;
 }
 
 /* Keep the last possible CR / UTF-8 unit across read boundaries. This is
@@ -2460,7 +2539,9 @@ static int mdf_pager_document_text(mdf_pager_document *doc, const char *src, siz
             if (width > len - start) complete = start;
         }
     }
-    if (mdf_pager_reflow_chunk(&doc->reflow, joined, complete) != 0) return -1;
+    if (doc->word_wrap) {
+        if (mdf_pager_wrap_text(doc, joined, complete, final) != 0) return -1;
+    } else if (mdf_pager_reflow_chunk(&doc->reflow, joined, complete) != 0) return -1;
     doc->pending_len = len - complete;
     memcpy(doc->pending, joined + complete, doc->pending_len);
     return 0;
@@ -2523,12 +2604,12 @@ static mdf_status mdf_pager_document_read(mdf_pager_document *doc, size_t max_by
     doc->view->input_text_offset = doc->view->text_count;
     doc->offset += len;
     if (doc->markdown) {
-        doc->sanitized.len = 0;
-        if (mdf_pager_sanitize_markdown_bytes(&doc->sanitizer, &doc->sanitized, chunk, len) != 0 ||
-            (len == 0 && mdf_pager_sanitize_markdown_pending(&doc->sanitizer, &doc->sanitized, 1) != 0))
+        doc->fragment.len = 0;
+        if (mdf_pager_sanitize_markdown_bytes(&doc->sanitizer, &doc->fragment, chunk, len) != 0 ||
+            (len == 0 && mdf_pager_sanitize_markdown_pending(&doc->sanitizer, &doc->fragment, 1) != 0))
             return MDF_ERROR_NOMEM;
-        if (doc->sanitized.len != 0) {
-            st = mdf_feed(doc->renderer, doc->sanitized.data, doc->sanitized.len, &doc->sink);
+        if (doc->fragment.len != 0) {
+            st = mdf_feed(doc->renderer, doc->fragment.data, doc->fragment.len, &doc->sink);
             if (st != MDF_OK) return doc->view->row_too_large ? MDF_ERROR_TERMINAL_SIZE : st;
         }
         if (len == 0) {
@@ -2560,11 +2641,11 @@ static mdf_status mdf_pager_document_read(mdf_pager_document *doc, size_t max_by
             if (doc->checkpoint_stride < MDF_PAGER_POSITION_MAX / 2) doc->checkpoint_stride *= 2;
         }
         checkpoint = &doc->checkpoints[doc->checkpoint_count++];
-        checkpoint->offset = doc->offset;
+        /* Seek to the first undecided byte instead of copying a pending
+         * word into every sparse checkpoint. */
+        checkpoint->offset = doc->offset - doc->fragment.len - doc->pending_len;
         checkpoint->line = doc->view->next_line;
         checkpoint->col = doc->reflow.col;
-        memcpy(checkpoint->pending, doc->pending, sizeof(doc->pending));
-        checkpoint->pending_len = doc->pending_len;
         checkpoint->query_generation = doc->search->scan.generation;
         checkpoint->query_count = doc->search->scan.count;
         checkpoint->query_column = doc->view->query_column;
@@ -3144,8 +3225,9 @@ static mdf_status mdf_pager_run(const char *name, mdf_seekable_source *source,
     document.opts = &opts;
     document.cache_opts = cache_opts;
     document.cancel = cancel;
-    document.markdown = format == MDF_PAGER_FORMAT_MARKDOWN ||
-        (format == MDF_PAGER_FORMAT_AUTO && mdf_pager_is_markdown_path(name));
+    if (format == MDF_PAGER_FORMAT_AUTO) format = mdf_pager_detect_format(name);
+    document.markdown = format == MDF_PAGER_FORMAT_MARKDOWN;
+    document.word_wrap = format == MDF_PAGER_FORMAT_TEXT;
     document.checkpoint_stride = 64;
     if (mdf_pager_cancel_check(cancel)) {
         result = MDF_CANCELLED;

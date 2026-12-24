@@ -97,6 +97,14 @@ end
 local cmdf = assert(os.getenv("LIBMDF_CMDF"), "LIBMDF_CMDF")
 local cmdf_lua = assert(os.getenv("LIBMDF_CMDF_LUA"), "LIBMDF_CMDF_LUA")
 for _, cli in ipairs({ cmdf, cmdf_lua }) do
+  for _, value in ipairs({ "on", "yes", "true", "off", "no", "false" }) do
+    assert(run_command_expect_fail(shell_quote(cli) .. " --pager-wrap " .. value):find(
+      "--pager-wrap requires --pager", 1, true))
+  end
+  assert(run_command_expect_fail(shell_quote(cli) .. " --pager --pager-wrap invalid"):find(
+    "--pager-wrap requires on|true|yes or off|false|no", 1, true))
+  assert(run_command_expect_fail(shell_quote(cli) .. " --pager --pager-format raw"):find(
+    "--pager requires a named input file", 1, true))
   assert(run_command_expect_fail(shell_quote(cli) .. " --pager-format text"):find(
     "--pager-format requires --pager", 1, true))
   assert(run_command_expect_fail(shell_quote(cli) .. " --pager --pager-format invalid"):find(

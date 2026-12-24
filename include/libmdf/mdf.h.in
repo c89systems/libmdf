@@ -62,12 +62,14 @@ typedef enum mdf_status {
 
 /** Select how the pager interprets its named input. */
 typedef enum mdf_pager_format {
-    /** Render .md files as Markdown and all other files as text. */
+    /** Select Markdown for .md, text for .txt and raw for other names. */
     MDF_PAGER_FORMAT_AUTO = 0,
-    /** Display the file as ordinary terminal text. */
+    /** Word-wrap literal text within the configured margins. */
     MDF_PAGER_FORMAT_TEXT = 1,
     /** Render the file through the ANSI Markdown renderer. */
-    MDF_PAGER_FORMAT_MARKDOWN = 2
+    MDF_PAGER_FORMAT_MARKDOWN = 2,
+    /** Display literal rows with hard wrapping at the terminal edge. */
+    MDF_PAGER_FORMAT_RAW = 3
 } mdf_pager_format;
 
 /** Optional per-call cooperative pager cancellation. NULL disables it. */
@@ -1144,8 +1146,8 @@ int mdf_terminal_width(int fd, int fallback);
  *
  * The pager enters the terminal alternate screen and restores it before
  * returning. It needs terminal stdin and stdout. In AUTO mode, a case-
- * insensitive .md extension selects Markdown rendering; all other inputs are
- * shown as ordinary text. Markdown is rerendered after a settled SIGWINCH
+ * insensitive .md extension selects Markdown, .txt selects TEXT and any
+ * other name selects RAW. Markdown is rerendered after a settled SIGWINCH
  * resize (250 ms debounce). It supports less-style navigation and
  * case-insensitive slash search with n/N match traversal. render_options
  * selects ANSI renderer options, except write_trace, which is rejected because
@@ -1154,8 +1156,9 @@ int mdf_terminal_width(int fd, int fallback);
  * MDF_ANSI_AUTO enables styling here because the pager is interactive, even
  * though its internal rendering sink is a callback. MDF_ANSI_OFF suppresses
  * escapes in rendered Markdown; pager navigation still uses terminal controls.
- * TEXT selects literal text/log viewing with hard wrapping at terminal display
- * columns, independent of filename; Markdown syntax is not interpreted.
+ * TEXT word-wraps literal lines within the margins at terminal width,
+ * capped by a positive render width. RAW hard-wraps at the terminal edge
+ * regardless of margins. Both display control characters safely.
  * Input is read on demand with a default 1 MiB contiguous rendered-content
  * cache. Indexes and search workspace have a separate bound. The status shows
  * --% until EOF is known. Search highlights cover cached content; ordinals
@@ -1178,7 +1181,7 @@ int mdf_terminal_width(int fd, int fallback);
  *
  * @param path Nonempty path to the regular file to view.
  * @param render_options Initialized rendering options, or NULL for defaults.
- * @param format AUTO filename detection, literal TEXT, or MARKDOWN rendering.
+ * @param format AUTO filename detection, literal TEXT or RAW, or MARKDOWN rendering.
  * @param control Optional borrowed cancellation callback/context; NULL disables polling.
  * @return MDF_OK on quit, MDF_CANCELLED on cancellation, or an argument, size, rendering or I/O error.
  */
@@ -1213,7 +1216,7 @@ mdf_status mdf_pager_file(const char *path,
  *
  * @param path Nonempty path to the regular file to view.
  * @param render_options Initialized rendering options, or NULL for defaults.
- * @param format AUTO filename detection, literal TEXT, or MARKDOWN rendering.
+ * @param format AUTO filename detection, literal TEXT or RAW, or MARKDOWN rendering.
  * @param control Optional borrowed cancellation callback/context; NULL disables polling.
  * @param options Optional pager cache configuration; NULL selects defaults.
  * @return MDF_OK on quit, MDF_CANCELLED on cancellation, or an argument, size, rendering or I/O error.
@@ -1226,10 +1229,10 @@ mdf_status mdf_pager_file_with_options(const char *path, const mdf_options *rend
  * The first read starts at byte zero. The caller owns and closes the source.
  * A callback failure returns MDF_ERROR_IO after terminal/workspace cleanup.
  *
- * @param name Required nonempty label; its .md suffix selects Markdown in AUTO.
+ * @param name Required nonempty label used for AUTO extension detection.
  * @param source Borrowed input callbacks and context, valid until return.
  * @param render_options Initialized rendering options, or NULL for defaults.
- * @param format AUTO name detection, literal TEXT, or MARKDOWN rendering.
+ * @param format AUTO name detection, literal TEXT or RAW, or MARKDOWN rendering.
  * @param control Optional borrowed cancellation callback/context; NULL disables polling.
  * @param options Optional pager cache configuration; NULL selects defaults.
  * @return MDF_OK on quit, MDF_CANCELLED on cancellation, or an argument, size, rendering or I/O error.
@@ -1242,16 +1245,16 @@ mdf_status mdf_pager_seekable_source(const char *name, mdf_seekable_source *sour
  * Read all bytes from source through EOF, then interactively page the named
  * buffered input on the controlling terminal. The source read callback's
  * zero-byte return is the end-of-stream signal. name supplies the status-bar
- * label and selects Markdown in AUTO mode when it has a .md extension.
+ * label and selects the AUTO format by extension.
  * Markdown rendering uses explicit byte lengths, so bytes after an embedded
  * NUL are preserved. This legacy forward-only API buffers
  * at most 1 MiB of input before viewing and returns MDF_ERROR_NOMEM for larger
  * input. Use mdf_pager_seekable_source for large sources without input backing.
  *
- * @param name Required nonempty label; its .md suffix selects Markdown in AUTO.
+ * @param name Required nonempty label used for AUTO extension detection.
  * @param source Borrowed input callbacks and context, valid until return.
  * @param render_options Initialized rendering options, or NULL for defaults.
- * @param format AUTO name detection, literal TEXT, or MARKDOWN rendering.
+ * @param format AUTO name detection, literal TEXT or RAW, or MARKDOWN rendering.
  * @param control Optional borrowed cancellation callback/context; NULL disables polling.
  * @return MDF_OK on quit, MDF_CANCELLED on cancellation, or an argument, size, rendering or I/O error.
  */

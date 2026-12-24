@@ -44,7 +44,9 @@ local function usage()
   io.stderr:write("      --ansi MODE            Escape policy: auto|on|off (default auto)\\n")
   io.stderr:write("  -b, --boring               Boring ANSI output\\n")
   io.stderr:write("  -p, --pager                Page a named file interactively\\n")
-  io.stderr:write("      --pager-format MODE    Pager input: auto|text|markdown (text hard-wraps)\\n")
+  io.stderr:write("      --pager-format MODE    auto|markdown (.md)|text (.txt)|raw (other)\\n")
+  io.stderr:write("      --pager-wrap BOOL      Literal word wrap on|true|yes or off|false|no\\n")
+  io.stderr:write("                             On uses width and margins. Markdown is unchanged.\\n")
   io.stderr:write("      --pager-cache BYTES    Rendered content cache, 0=1 MiB (minimum 65536)\\n")
   io.stderr:write("  -o, --output PATH          Output file\\n")
   io.stderr:write("  -t, --theme NAME           Theme name\\n")
@@ -88,6 +90,7 @@ local simulate_chunk = nil
 local simulate_delay_seconds = 0
 local pager_requested = false
 local pager_format = nil
+local pager_wrap = nil
 local i = 1
 
 local function parse_duration_seconds(s)
@@ -168,9 +171,15 @@ while i <= #arg do
   elseif a == "--pager-format" then
     i = i + 1
     pager_format = arg[i]
-    if pager_format ~= "auto" and pager_format ~= "text" and pager_format ~= "markdown" then
-      error("cmdf.lua: invalid pager format (expected auto|text|markdown)", 0)
+    if pager_format ~= "auto" and pager_format ~= "text" and pager_format ~= "raw" and pager_format ~= "markdown" then
+      error("cmdf.lua: invalid pager format (expected auto|text|raw|markdown)", 0)
     end
+  elseif a == "--pager-wrap" then
+    i = i + 1
+    local v = arg[i]
+    if v == "on" or v == "true" or v == "yes" then pager_wrap = "text"
+    elseif v == "off" or v == "false" or v == "no" then pager_wrap = "raw"
+    else error("cmdf.lua: --pager-wrap requires on|true|yes or off|false|no", 0) end
   elseif a == "--pager-cache" then
     i = i + 1
     local value = arg[i]
@@ -407,6 +416,9 @@ if trace_path and html_like then
   error("cmdf.lua: --trace-writes is only supported for ANSI output", 0)
 end
 
+if pager_wrap and not pager_requested then
+  error("cmdf.lua: --pager-wrap requires --pager", 0)
+end
 if pager_format and not pager_requested then
   error("cmdf.lua: --pager-format requires --pager", 0)
 end
@@ -421,6 +433,8 @@ if pager_requested then
     error("cmdf.lua: --pager is only supported with ANSI file input and no output, trace, or simulation options", 0)
   end
   if pager_format and pager_format ~= "auto" then opts.format = pager_format end
+  if pager_wrap and opts.format ~= "markdown" and
+      (opts.format or input_path:sub(-3):lower() ~= ".md") then opts.format = pager_wrap end
   mdf.pager(input_path, opts)
   os.exit(0)
 end

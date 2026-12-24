@@ -168,11 +168,14 @@ with optional `level`; finish that stream with `handle:finish()`.
 
 Interactive file paging is available as `mdf.pager(path, opts)`. It uses the
 same terminal controls and navigation as `cmdf --pager`. The default is
-extension-based (`.md` is Markdown; all other files are text); pass
+extension-based. The pager renders `.md` as Markdown, word-wraps `.txt`
+as text and shows other files in raw mode. Pass
 `{ format = "markdown" }` or an HTTP media type such as
 `{ format = "text/markdown" }` (assumed UTF-8) or
 `{ format = "text/markdown; charset=utf-8" }` to render a non-`.md` file as Markdown, or
-`{ format = "text" }` to suppress Markdown rendering for a `.md` file.
+`{ format = "text" }` to word-wrap literal text using `width`, `margin_left`
+and `margin_right`. Use `{ format = "raw" }` for literal text with hard
+wraps at the terminal edge.
 Supply `should_cancel = function() ... end` to request cooperative cancellation.
 `cache_budget` selects the same rendered-content allowance as the C API
 (zero/default is 1 MiB; the minimum nonzero allowance is 65536 bytes).

@@ -9,9 +9,11 @@ ANSI renderer. The pager retains interactive terminal behavior and does not
 inherit the non-terminal default from its internal callback sinks.
 
 `cmdf` renders Markdown from a file or stdin and writes ANSI or HTML to stdout
-or `--output`. With `--pager`, it instead opens a named regular file in an
-interactive terminal pager: `.md` files render as Markdown and every other
-file is shown as ordinary text.
+or `--output`. With `--pager`, it opens a named regular file in the
+[interactive pager](pager.md). By default `.md` renders as Markdown,
+`.txt` word-wraps within the margins, and other files wrap at the screen
+edge. Use `--pager-wrap on|true|yes` or `--pager-wrap off|false|no` to
+override literal wrapping. Markdown keeps its own layout.
 
 ```sh
 cmdf README.md
@@ -22,6 +24,8 @@ cmdf --pager README.md
 cmdf --pager --incremental README.md
 cmdf --pager --pager-format text application.log
 cmdf --pager --pager-format text README.md
+cmdf -p --pager-format raw README.md
+cmdf -p --pager-wrap on -w 72 --margin-left 2 --margin-right 2 notes.log
 cmdf --html --incremental --title "Document title" README.md
 cmdf -p /var/log/messages
 ```

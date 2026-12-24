@@ -30,7 +30,8 @@ cmdf --html document.md -o document.html
 cmdf --html --c89 document.md -o branded.html
 cmdf --deck slides.md -o slides.html
 cmdf -p document.md
-cmdf -p --pager-format text application.log
+cmdf -p -w 80 --margin-left 2 --margin-right 2 notes.txt
+cmdf -p --pager-wrap on application.log
 ```
 
 Terminal output uses the selected theme; pipes and files default to escape-free
@@ -87,7 +88,7 @@ incremental documents, paging and callback errors.
 | [C API](docs/c-api.md) | Receiver ownership, options, literal text, theme palettes |
 | [Streaming](docs/streaming.md) | Document lifecycle, geometry, decision buffers, trace and link contracts |
 | [cmdf](docs/cli.md) | Output selection, terminal policy, incremental driver and tracing |
-| [Pager](docs/pager.md) | Text/Markdown viewing, caches, search, cancellation and C embedding |
+| [Pager](docs/pager.md) | Markdown, text and raw viewing, wrapping, caches, search and C embedding |
 | [HTML](docs/html.md) | Titles, embedded/external fonts, asset dumping, C89 branding and link safety |
 | [Slide decks](docs/html-slide-deck-mode.md) | Slide boundaries, transitions and browser navigation |
 | [Charts](docs/charts.md) | Chart fences, CSV data and layout options |

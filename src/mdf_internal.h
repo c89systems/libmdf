@@ -91,6 +91,7 @@ typedef struct mdf_impl {
     mdf_options opts;
     const mdf_theme_style *theme;
     int theme_name_explicit;
+    int width_explicit;
     mdf_plain_filter plain_tokens;
     char *plain_token_input;
     size_t plain_token_input_len;
