@@ -1469,6 +1469,66 @@ static int require_overwrite_frame(const capture *out, const char *body)
     return 0;
 }
 
+static int check_text_margin_rows(int capped)
+{
+    static const char data[] = "界\314\201A\001\302\200B\n";
+    static const char narrow[] = "\033[H        界\314\201\033[0m\r\n         A\033[0m\r\n"
+                                 "        ^A\033[0m\r\n      M-^@\033[0m\r\n         B\033[0m\r\n";
+    static const char inset[] = "\033[H        界\314\201\033[0m\033[K\r\n         A\033[0m\033[K\r\n"
+                                "        ^A\033[0m\033[K\r\n      M-^@\033[0m\033[K\r\n         B\033[0m\033[K\r\n";
+    static const char wide[] = "\033[H         界\314\201A\033[0m\033[K\r\n         ^A\033[0m\033[K\r\n"
+                               "         M-^@\033[0m\r\n         B\033[0m\033[K\r\n";
+    struct winsize size;
+    capture out;
+    pid_t pid;
+    int master;
+    int result;
+
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_col = capped ? 16 : 10;
+    size.ws_row = 7;
+    result = -1;
+    pid = forkpty(&master, NULL, NULL, &size);
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        pager_source input;
+        mdf_seekable_source source;
+        mdf_options opts;
+
+        memset(&input, 0, sizeof(input));
+        input.data = data;
+        input.len = sizeof(data) - 1;
+        input.chunk = 1;
+        source.userdata = &input;
+        source.read = pager_source_read;
+        source.seek = pager_source_seek;
+        mdf_options_init(&opts);
+        opts.margin_left = 9;
+        if (capped) {
+            opts.width = 12;
+            opts.margin_right = 2;
+        }
+        _exit(mdf_pager_seekable_source("margin.txt", &source, &opts, MDF_PAGER_FORMAT_AUTO,
+                                         NULL, NULL) == MDF_OK ? 0 : 1);
+    }
+    if (wait_for_redraw(master, &out, "M-^@") != 0 ||
+        require_overwrite_frame(&out, capped ? inset : narrow) != 0) goto done;
+    clear_capture(&out);
+    size.ws_col = 13;
+    if (ioctl(master, TIOCSWINSZ, &size) != 0 || wait_for_redraw(master, &out, "M-^@") != 0 ||
+        require_overwrite_frame(&out, capped ? inset : wide) != 0 || write_all(master, "q", 1) != 0) goto done;
+    result = wait_for_exit(pid);
+    pid = -1;
+    if (!terminal_is_cooked(master)) result = -1;
+done:
+    if (result != 0 && out.data) fwrite(out.data, 1, out.len, stderr);
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    close(master);
+    free(out.data);
+    return result;
+}
+
 static int check_overwrite_redraws(const char *cmdf)
 {
     static const char source[] = "0123456789ABCDEF\nshort\n\nABCDEFGHIJKLMNO\ntail\n";
@@ -4696,6 +4756,8 @@ int main(int argc, char **argv)
     if (snprintf(missing_path, sizeof(missing_path), LIBMDF_TEST_SCRATCH_DIR "/libmdf-pager-missing-XXXXXX") >= (int)sizeof(missing_path) ||
         (fd = mkstemp(missing_path)) < 0 || close(fd) != 0 || unlink(missing_path) != 0) goto done;
 
+    stage = "narrow text margins preserve wide and control glyph rows";
+    if (check_text_margin_rows(0) != 0 || check_text_margin_rows(1) != 0) goto done;
     stage = "overwrite redraw protocol";
     if (check_overwrite_redraws(argv[1]) != 0) goto done;
     stage = "literal word wrapping, raw screen wrapping and Markdown overrides";

@@ -55,8 +55,13 @@ tables and code keep their layout. To see the Markdown source, use
 
 Text uses the current terminal width capped by `-w`, then subtracts
 `--margin-left` and `--margin-right`. If a resize leaves no content
-column, the pager temporarily omits both margins. Only the space and
-the following word prefix that could still fit remain undecided. Once
+column, the pager temporarily omits both margins. If a single wide
+character or an expanded control such as `^A` needs more than the
+available text columns, the pager reduces left padding on that row
+by the excess, down to zero. The next row keeps its own padding.
+
+Only the space and the following word prefix that could still fit
+remain undecided. Once
 that prefix overflows, the pager starts the new row immediately. The
 cache row byte limit also bounds runs of zero-width characters.
 

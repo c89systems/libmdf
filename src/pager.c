@@ -109,7 +109,7 @@ typedef struct mdf_pager_search mdf_pager_search;
 
 typedef struct mdf_pager_view {
     mdf_allocator allocator;
-    int margin_left;
+    size_t text_right_edge;
     mdf_pager_buffer bytes;
     mdf_pager_buffer searchable;
     size_t *search_offsets;
@@ -2022,10 +2022,14 @@ static mdf_status mdf_pager_draw(const mdf_pager_view *view, const char *path, c
             end = index + 1 < view->line_count ? view->lines[index + 1] : view->bytes.len;
             if (end > start && view->bytes.data[end - 1] == '\n') end--;
             line_columns = mdf_pager_line_columns(view, start, end);
-            /* Presentation padding must never become searchable text. */
-            if (end > start && view->margin_left) {
-                if (mdf_pager_write_spaces((size_t)view->margin_left) != 0) return MDF_ERROR_IO;
-                line_columns += (size_t)view->margin_left;
+            /* A wide glyph or caret expansion can exceed the remaining
+             * text width. Give it space from this row's padding without
+             * changing the searchable text or the next row's margin. */
+            if (end > start && line_columns < view->text_right_edge) {
+                padding = view->text_right_edge - line_columns;
+                if (padding > (size_t)opts->margin_left) padding = (size_t)opts->margin_left;
+                if (mdf_pager_write_spaces(padding) != 0) return MDF_ERROR_IO;
+                line_columns += padding;
             }
             if (end > start && mdf_pager_draw_highlighted(view, search, start, end) != 0) return MDF_ERROR_IO;
         }
@@ -2408,8 +2412,9 @@ static mdf_status mdf_pager_document_restart(mdf_pager_document *doc, uint64_t f
         if (doc->opts->width > 0 && doc->opts->width < columns) columns = doc->opts->width;
         /* A narrow resize can temporarily leave no room for margins. */
         if (doc->opts->margin_left + doc->opts->margin_right < columns) {
-            view->margin_left = doc->opts->margin_left;
-            columns -= view->margin_left + doc->opts->margin_right;
+            columns -= doc->opts->margin_right;
+            if (doc->opts->margin_left) view->text_right_edge = (size_t)columns;
+            columns -= doc->opts->margin_left;
         }
         doc->reflow.width = columns;
         doc->word_cols = 0;
