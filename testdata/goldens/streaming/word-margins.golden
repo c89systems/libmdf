@@ -36,3 +36,11 @@
 {"*[word](url) **bold** rest* more", 10, 0, 0, 0,
  {12, 12, 12, 12, 12, 21, 21, 21, 28, 28, 28},
  {"  ", "word", "\n", "  ", "(url)", "\n", "  ", "bold", "\n", "  ", "rest", "\n", "  ", "more", "\n"}},
+/* Positive margins can shorten a visible address even with OSC8 off. */
+{"- <https://界界/é>", 13, 1, 2, 0,
+ {3, 3, 3, 21, 21}, {"  ", "\033[36m-", "\033[0m", " ", "\033[4m\033[1;34m界界/é", "\033[0m", "\n"}},
+/* A comma that moves the pending address still belongs to the bold span. */
+{"**Visit <https://x>, now** end", 18, 1, 0, 0,
+ {8, 8, 19, 20, 20, 20, 20, 27, 27},
+ {"  ", "\033[1m\033[1;37mVisit", " ", "\033[0m", "\n", "  ", "\033[4m\033[1;34mhttps://x\033[0m\033[1m\033[1;37m,",
+  " ", "now", "\033[0m", "\n", "  ", "end", "\n"}},

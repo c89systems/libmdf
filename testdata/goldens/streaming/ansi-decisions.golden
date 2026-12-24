@@ -210,7 +210,7 @@
  {5, 16, 17, 25, 32, 32}, {"See", " ", "https://a.", "bold", " ", "rest", " ", "more", "\n"}},
 {"*See <https://a>.**(bold)** rest* more", 80, 1, 0, 0,
  {5, 16, 17, 27, 34, 34},
- {"\033[3m\033[34mSee", " ", "\033[0m\033[4m\033[1;34mhttps://a\033[0m.",
+ {"\033[3m\033[34mSee", " ", "\033[0m\033[4m\033[1;34mhttps://a\033[0m\033[3m\033[34m.",
   "\033[0m\033[1m\033[3m\033[1;35m(bold)", "\033[0m\033[3m\033[34m ", "rest", "\033[0m ", "more", "\n"}},
 /* The closing parenthesis settles the label. Styles do not occupy columns. */
 {"See [quick start](guide)", 10, 0, 0, 0,
@@ -235,3 +235,11 @@
  {4, 28, 28, 28, 28, 28, 28}, {"See", "\n", "qu", "ick", "\n", "start", "\n", "(guide)", "\n"}},
 {"See [**quick start](guide)", 9, 0, 0, 0,
  {4, 26, 26, 26, 26, 26}, {"See", "\n", "**quick", "\n", "start", "\n", "(guide)", "\n"}},
+/* The punctuation is in the enclosing style in the same write as the address. */
+{"**Visit <https://example.com>, please**", 80, 1, 0, 0,
+ {8, 29, 30},
+ {"\033[1m\033[1;37mVisit", " ", "\033[0m\033[4m\033[1;34mhttps://example.com\033[0m\033[1m\033[1;37m,",
+  " ", "please", "\033[0m", "\n"}},
+{"**<https://example.com>, please** after", 80, 1, 0, 0,
+ {24, 34, 34},
+ {"\033[4m\033[1;34mhttps://example.com\033[0m\033[1m\033[1;37m,", " ", "please", "\033[0m ", "after", "\n"}},

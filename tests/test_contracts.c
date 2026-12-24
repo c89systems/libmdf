@@ -2358,7 +2358,7 @@ static int test_punctuation_and_attached_wrapping(void)
         {"a*<https://example.com>* next", 80, 5,
          {"a", "\033[4m\033[1;34mhttps://example.com", "\033[0m ", "next", "\n"}},
         {"a*<https://example.com>.* next", 80, 5,
-         {"a", "\033[4m\033[1;34mhttps://example.com\033[0m.", "\033[0m ", "next", "\n"}},
+         {"a", "\033[4m\033[1;34mhttps://example.com\033[0m\033[3m\033[34m.", "\033[0m ", "next", "\n"}},
         {"a*<42>* next", 80, 4,
          {"a\033[3m\033[34m<42>", "\033[0m ", "next", "\n"}},
         {"**x**<42 is true", 80, 7,

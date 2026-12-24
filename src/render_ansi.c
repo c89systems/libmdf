@@ -3446,6 +3446,16 @@ static int ansi_emit_pending_autolink_with_punct(mdf_impl *impl, mdf_sink *sink,
             return -1;
         }
         impl->ansi_pending_style_reset = 0;
+        /* Punctuation follows the link inside the surrounding span.
+         * Resume its style in this write, before the punctuation. */
+        if (impl->ansi_pending_inline_style != NULL) {
+            const char *style;
+
+            style = impl->ansi_pending_inline_style;
+            if (ansi_pending_emit_append_attached(impl, style, strlen(style)) != 0) return -1;
+            impl->ansi_active_inline_style = style;
+            impl->ansi_pending_inline_style = NULL;
+        }
     }
     if (ansi_pending_emit_append_attached(impl, &c, 1) != 0) {
         mdf_impl_mark_oom(impl);
@@ -7569,16 +7579,15 @@ static int ansi_autolink_can_attach_trailing_punct(const char *text, size_t text
 }
 
 static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *text, size_t text_len,
-                                   int reset_before_link_style)
+                                   int inside_emphasis)
 {
     ansi_url_fit fit;
-    size_t start;
     int is_email;
+    const char *resume_style;
     const char *saved_pending_inline_style;
     const char *saved_active_inline_style;
 
     fit = ansi_fit_autolink(text, text_len, ansi_autolink_limit(impl));
-    start = fit.start;
     is_email = autolink_is_email(text, text_len);
     /* Closed emphasis can leave an occupied line without a pending
      * space. Decide placement at '>' before emitting any link style. */
@@ -7589,74 +7598,22 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
         ansi_begin_osc8_link(impl, sink, is_email ? "mailto:" : "", text, text_len) != 0) return -1;
     /* A link can be the first content of an open span. Only a style
      * already sent to the terminal needs a reset before the link. */
-    if (reset_before_link_style && impl->ansi_active_inline_style &&
+    if (inside_emphasis && impl->ansi_active_inline_style &&
         MDF_ANSI_STYLED(impl) &&
         impl->ansi_col > ansi_current_prefix_width(impl)) {
         impl->ansi_pending_style_reset = 1;
     }
     saved_pending_inline_style = impl->ansi_pending_inline_style;
     saved_active_inline_style = impl->ansi_active_inline_style;
-    if (start > 0 &&
-        (ansi_word_contains_byte(text + start, text_len - start, '/') ||
-         ansi_word_contains_byte(text + start, text_len - start, '?'))) {
-        size_t off;
-        int first;
-        const char *link_style;
-
-        impl->ansi_pending_inline_style = NULL;
-        impl->ansi_active_inline_style = NULL;
-        link_style = !MDF_ANSI_STYLED(impl) ? "" : mdf_theme_link_text(impl);
-        off = start;
-        first = 1;
-        while (off < text_len) {
-            unsigned long cp;
-            size_t adv;
-
-            adv = utf8_decode_codepoint(text + off, text_len - off, &cp);
-            if (adv == 0) {
-                break;
-            }
-            (void)cp;
-            if (first && link_style[0] != '\0') {
-                if (ansi_emit_styled_visible_chunk(impl, sink, link_style, text + off, adv) != 0) {
-                    impl->ansi_pending_inline_style = saved_pending_inline_style;
-                    impl->ansi_active_inline_style = saved_active_inline_style;
-                    return -1;
-                }
-                first = 0;
-            } else if (ansi_emit_visible_chunk(impl, sink, text + off, adv) != 0) {
-                impl->ansi_pending_inline_style = saved_pending_inline_style;
-                impl->ansi_active_inline_style = saved_active_inline_style;
-                return -1;
-            }
-            off += adv;
-        }
-        impl->ansi_pending_inline_style = saved_pending_inline_style != NULL ? saved_pending_inline_style : saved_active_inline_style;
-        impl->ansi_active_inline_style = NULL;
-        if (impl->opts.osc8) {
-            if (ansi_close_osc8_link(impl, sink) != 0) return -1;
-        }
-        if (MDF_ANSI_STYLED(impl)) {
-            impl->ansi_pending_style_reset = 1;
-        }
-        return 0;
-    }
+    resume_style = saved_pending_inline_style != NULL ? saved_pending_inline_style : saved_active_inline_style;
+    /* A link can open the span before its first ordinary word has
+     * established the style that applies to following punctuation. */
+    if (inside_emphasis && MDF_ANSI_STYLED(impl) && resume_style == NULL)
+        resume_style = ansi_inline_emphasis_prefix(impl, 1, NULL, 0);
     impl->ansi_pending_inline_style = !MDF_ANSI_STYLED(impl) ? NULL : mdf_theme_link_text(impl);
     impl->ansi_active_inline_style = NULL;
-    if (impl->opts.osc8 && start == 0 && !fit.elide) {
-        if (ansi_emit_visible_chunk(impl, sink, text, text_len) != 0) {
-            impl->ansi_pending_inline_style = saved_pending_inline_style;
-            impl->ansi_active_inline_style = saved_active_inline_style;
-            return -1;
-        }
-    } else if (fit.elide || start > 0) {
-        if (ansi_write_visible(impl, sink, text + start, fit.len) != 0 ||
-            (fit.elide && ansi_write_visible_cstr(impl, sink, "…") != 0)) {
-            impl->ansi_pending_inline_style = saved_pending_inline_style;
-            impl->ansi_active_inline_style = saved_active_inline_style;
-            return -1;
-        }
-    } else if (!impl->opts.osc8 && ansi_autolink_can_attach_trailing_punct(text, text_len, is_email)) {
+    if (!impl->opts.osc8 && !fit.start && !fit.elide &&
+        ansi_autolink_can_attach_trailing_punct(text, text_len, is_email)) {
         if (ansi_flush_pending_code_emit(impl, sink) != 0) {
             impl->ansi_pending_inline_style = saved_pending_inline_style;
             impl->ansi_active_inline_style = saved_active_inline_style;
@@ -7672,20 +7629,22 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
         }
         /* The active link style is part of the deferred decision, not the
          * surrounding state that must be restored after a later reflow. */
-        impl->ansi_pending_link_state.inline_style =
-            saved_pending_inline_style != NULL ? saved_pending_inline_style : saved_active_inline_style;
+        impl->ansi_pending_link_state.inline_style = resume_style;
         impl->ansi_pending_autolink_emit_valid = 1;
-    } else if (ansi_write_visible(impl, sink, text, text_len) != 0) {
-        impl->ansi_pending_inline_style = saved_pending_inline_style;
-        impl->ansi_active_inline_style = saved_active_inline_style;
-        return -1;
+    } else {
+        mdf_text_view label;
+
+        /* Fitting already selected complete characters. The label is one
+         * decision at '>', independent of the ordinary word byte limit. */
+        label = mdf_text_memory(text + fit.start, fit.len);
+        if ((fit.elide && mdf_text_join(&label, label, mdf_text_memory("…", 3)) != 0) ||
+            ansi_emit_visible_source(impl, sink, label, 1) != 0) {
+            impl->ansi_pending_inline_style = saved_pending_inline_style;
+            impl->ansi_active_inline_style = saved_active_inline_style;
+            return -1;
+        }
     }
-    if (!impl->ansi_pending_emit_valid && ansi_flush_word(impl, sink) != 0) {
-        impl->ansi_pending_inline_style = saved_pending_inline_style;
-        impl->ansi_active_inline_style = saved_active_inline_style;
-        return -1;
-    }
-    impl->ansi_pending_inline_style = saved_pending_inline_style != NULL ? saved_pending_inline_style : saved_active_inline_style;
+    impl->ansi_pending_inline_style = resume_style;
     impl->ansi_active_inline_style = NULL;
     if (impl->opts.osc8) {
         if (ansi_close_osc8_link(impl, sink) != 0) return -1;

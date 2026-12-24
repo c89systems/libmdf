@@ -318,6 +318,13 @@ outside the Markdown label remain outside the hyperlink, and enclosing
 emphasis, heading, and blockquote styles resume after the link. These
 decisions are preserved across fragmented input and line wraps.
 
+An explicit autolink such as `<https://example.com/é>` fits its visible
+label in display columns. The label and any ellipsis form one write,
+independent of the ordinary word byte limit. OSC8 retains the full target.
+In `**Visit <https://example.com>, please**`, the comma is bold. With
+OSC8 off, the renderer can restore bold and append the comma in the same
+write as the pending address.
+
 Without OSC8, destinations are printed after the label. When `margin_right` is
 zero, visible URLs outside table cells remain byte-contiguous: no newline,
 indentation or style reset is inserted inside a URL. The terminal wraps long
