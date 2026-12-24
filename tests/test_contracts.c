@@ -1226,7 +1226,7 @@ typedef struct ansi_decision_golden {
 } ansi_decision_golden;
 
 static int check_ansi_decision_goldens(const ansi_decision_golden *cases, size_t n,
-                                       int left, int right, int bytewise)
+                                       int left, int right, int osc8, int bytewise)
 {
     mdf_options opts;
     mdf_sink sink;
@@ -1249,7 +1249,7 @@ static int check_ansi_decision_goldens(const ansi_decision_golden *cases, size_t
         opts.margin_left = left;
         opts.margin_right = right;
         opts.ansi_mode = cases[i].styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
-        opts.osc8 = 0;
+        opts.osc8 = osc8;
         opts.write_trace.userdata = &cap;
         opts.write_trace.emit = capture_trace;
         if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
@@ -1299,10 +1299,14 @@ static int test_ansi_decision_goldens(int bytewise)
 #include "../testdata/goldens/streaming/fenced-code-margins.golden"
 #include "../testdata/goldens/streaming/word-margins.golden"
     };
+    static const ansi_decision_golden links[] = {
+#include "../testdata/goldens/streaming/osc8-labels.golden"
+    };
     int fails;
 
-    fails = check_ansi_decision_goldens(cases, sizeof(cases) / sizeof(cases[0]), 0, 0, bytewise);
-    return fails + check_ansi_decision_goldens(inset, sizeof(inset) / sizeof(inset[0]), 2, 1, bytewise);
+    fails = check_ansi_decision_goldens(cases, sizeof(cases) / sizeof(cases[0]), 0, 0, 0, bytewise);
+    fails += check_ansi_decision_goldens(inset, sizeof(inset) / sizeof(inset[0]), 2, 1, 0, bytewise);
+    return fails + check_ansi_decision_goldens(links, sizeof(links) / sizeof(links[0]), 0, 0, 1, bytewise);
 }
 
 static int test_mixed_markdown_stream_decisions(void)

@@ -36,6 +36,8 @@ static const char *ansi_punct_prefix(int pending)
     case 0xe281: return "\342\201";
     case 0xe3: return "\343";
     case 0xe380: return "\343\200";
+    case 0xef: return "\357";
+    case 0xefbd: return "\357\275";
     default: return NULL;
     }
 }
@@ -125,7 +127,7 @@ static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, cha
 static int ansi_inline_close_streamed_emphasis(mdf_impl *impl, mdf_sink *sink);
 static int ansi_close_nested_emphasis(mdf_impl *impl, mdf_sink *sink, int skip_extra);
 static int ansi_close_triple_part(mdf_impl *impl, mdf_sink *sink, int count);
-static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink);
+static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink, int space);
 static int ansi_inline_emit_streamed_emphasis_literal_char(mdf_impl *impl, mdf_sink *sink, char c);
 static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c);
 static const char *ansi_inline_nested_emphasis_style(mdf_impl *impl, int nested_count, char *buf, size_t buf_cap);
@@ -4180,7 +4182,7 @@ static int ansi_resolve_inline_boundary(mdf_impl *impl, mdf_sink *sink)
     if (impl->inline_mode == 5 && impl->inline_emph_nested_count > 0 &&
         impl->inline_emph_nested_close_count == impl->inline_emph_nested_count &&
         ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
-    return impl->inline_emph_close_count > 0 ? ansi_resolve_triple_run(impl, sink) : 0;
+    return impl->inline_emph_close_count > 0 ? ansi_resolve_triple_run(impl, sink, 1) : 0;
 }
 
 int ansi_resolve_before_block(mdf_impl *impl, mdf_sink *sink)
@@ -5709,127 +5711,46 @@ static size_t url_visible_fit_start(const char *s, size_t len, int limit)
     return 0;
 }
 
-static int ansi_write_url_fit(mdf_impl *impl, mdf_sink *sink, const char *s, size_t len, int limit)
-{
+/* Placement, initial output and deferred reflow must use the same
+ * complete UTF-8 prefix. Only the label is shortened, never the OSC8 URI. */
+typedef struct ansi_url_fit {
     size_t start;
-    size_t i;
-    int cols;
+    size_t len;
+    size_t cols;
+    int elide;
+} ansi_url_fit;
 
-    if (limit <= 0) {
-        return 0;
-    }
-    start = url_visible_fit_start(s, len, limit);
-    if (start > 0) {
-        size_t q;
-
-        for (q = start; q < len; q++) {
-            if (s[q] == '?') {
-                if (ansi_emit_visible_chunk(impl, sink, s + start, q - start + 1) != 0) return -1;
-                if (q + 1 < len) {
-                    return ansi_emit_visible_chunk(impl, sink, s + q + 1, len - q - 1);
-                }
-                return 0;
-            }
-        }
-        return ansi_write_visible(impl, sink, s + start, len - start);
-    }
-    if ((int)visible_cols(s, len) <= limit) {
-        return ansi_write_visible(impl, sink, s, len);
-    }
-    if (limit == 1) {
-        return ansi_write_visible_cstr(impl, sink, "\342\200\246");
-    }
-    cols = 0;
-    for (i = 0; i < len && cols < limit - 1; i++) {
-        if (ansi_write_visible_char(impl, sink, s[i]) != 0) return -1;
-        if (!utf8_continuation_byte(s[i])) {
-            cols++;
-        }
-    }
-    return ansi_write_visible_cstr(impl, sink, "\342\200\246");
-}
-
-static int ansi_emit_buffer_append_url_fit(mdf_impl *impl, const char *s, size_t len, int limit)
+static ansi_url_fit ansi_fit_autolink(const char *s, size_t len, int limit)
 {
-    size_t start;
-    size_t off;
-    int cols;
+    ansi_url_fit fit;
 
-    if (limit <= 0 || (int)visible_cols(s, len) <= limit) {
-        return mdf_emit_buffer_append(impl, s, len);
+    fit.start = 0;
+    fit.len = len;
+    fit.cols = visible_cols(s, len);
+    fit.elide = 0;
+    if (limit <= 0 || fit.cols <= (size_t)limit) return fit;
+    fit.start = url_visible_fit_start(s, len, limit);
+    if (fit.start) {
+        fit.len -= fit.start;
+        fit.cols = visible_cols(s + fit.start, fit.len);
+        return fit;
     }
-    start = url_visible_fit_start(s, len, limit);
-    if (start > 0) {
-        return mdf_emit_buffer_append(impl, s + start, len - start);
-    }
-    if (limit == 1) {
-        return mdf_emit_buffer_append_cstr(impl, "\342\200\246");
-    }
-    off = 0;
-    cols = 0;
-    while (off < len && cols < limit - 1) {
+    fit.elide = 1;
+    fit.cols = 1; /* ellipsis */
+    fit.len = 0;
+    while (fit.len < len) {
         unsigned long cp;
         size_t adv;
-        int width;
+        size_t width;
 
-        adv = utf8_decode_codepoint(s + off, len - off, &cp);
-        if (adv == 0) {
-            break;
-        }
-        width = (int)utf8_display_width(cp);
-        if (cols + width > limit - 1) {
-            break;
-        }
-        if (mdf_emit_buffer_append(impl, s + off, adv) != 0) {
-            return -1;
-        }
-        cols += width;
-        off += adv;
+        adv = utf8_decode_codepoint(s + fit.len, len - fit.len, &cp);
+        if (!adv) break;
+        width = utf8_display_width(cp);
+        if (width > (size_t)limit - fit.cols) break;
+        fit.cols += width;
+        fit.len += adv;
     }
-    return mdf_emit_buffer_append_cstr(impl, "\342\200\246");
-}
-
-static void ansi_update_visible_url_fit(mdf_impl *impl, const char *s, size_t len, int limit)
-{
-    size_t start;
-    size_t off;
-    int cols;
-
-    if (limit <= 0 || (int)visible_cols(s, len) <= limit) {
-        /* An explicit autolink is already confirmed, even for schemes
-         * such as ssh:// that do not trigger bare-address detection. */
-        ansi_update_url_output_state(impl, s, len);
-        return;
-    }
-    start = url_visible_fit_start(s, len, limit);
-    if (start > 0) {
-        ansi_update_visible_output_state(impl, s + start, len - start);
-        return;
-    }
-    if (limit == 1) {
-        ansi_update_visible_output_state(impl, "\342\200\246", 3);
-        return;
-    }
-    off = 0;
-    cols = 0;
-    while (off < len && cols < limit - 1) {
-        unsigned long cp;
-        size_t adv;
-        int width;
-
-        adv = utf8_decode_codepoint(s + off, len - off, &cp);
-        if (adv == 0) {
-            break;
-        }
-        width = (int)utf8_display_width(cp);
-        if (cols + width > limit - 1) {
-            break;
-        }
-        ansi_update_visible_output_state(impl, s + off, adv);
-        cols += width;
-        off += adv;
-    }
-    ansi_update_visible_output_state(impl, "\342\200\246", 3);
+    return fit;
 }
 
 /* Fit to the prefix the continuation will actually emit. A narrow
@@ -5837,16 +5758,6 @@ static void ansi_update_visible_url_fit(mdf_impl *impl, const char *s, size_t le
 static int ansi_autolink_limit(mdf_impl *impl)
 {
     return ansi_terminal_link_wrap(impl) ? 0 : ansi_word_content_limit(impl);
-}
-
-/* Initial placement and resize use the same visible columns. The
- * destination bytes may include a hidden scheme or multibyte runes. */
-static size_t ansi_autolink_columns(const char *text, size_t len, size_t cols, int limit, size_t *start)
-{
-    *start = 0;
-    if (limit <= 0 || cols <= (size_t)limit) return cols;
-    *start = url_visible_fit_start(text, len, limit);
-    return *start ? visible_cols(text + *start, len - *start) : (size_t)limit;
 }
 
 static int ansi_autolink_needs_wrap(mdf_impl *impl, size_t cols)
@@ -5860,7 +5771,7 @@ static int ansi_autolink_needs_wrap(mdf_impl *impl, size_t cols)
 
 /* Retain the reset with the link it precedes. Punctuation or a resize
  * can still change this emission before it reaches the sink. */
-static int ansi_capture_autolink(mdf_impl *impl, const char *text, size_t text_len, int limit)
+static int ansi_capture_autolink(mdf_impl *impl, const char *text, ansi_url_fit fit)
 {
     int styled;
 
@@ -5868,7 +5779,8 @@ static int ansi_capture_autolink(mdf_impl *impl, const char *text, size_t text_l
     if (mdf_emit_buffer_reset(impl) != 0 ||
         (styled && impl->ansi_pending_style_reset && mdf_emit_buffer_append_cstr(impl, "\033[0m") != 0) ||
         (styled && mdf_emit_buffer_append_cstr(impl, mdf_theme_link_text(impl)) != 0) ||
-        ansi_emit_buffer_append_url_fit(impl, text, text_len, limit) != 0 ||
+        mdf_emit_buffer_append(impl, text + fit.start, fit.len) != 0 ||
+        (fit.elide && mdf_emit_buffer_append_cstr(impl, "…") != 0) ||
         ansi_pending_emit_append(impl, impl->emit_buf, impl->emit_len) != 0 ||
         mdf_emit_buffer_reset(impl) != 0) {
         mdf_impl_mark_oom(impl);
@@ -5876,7 +5788,10 @@ static int ansi_capture_autolink(mdf_impl *impl, const char *text, size_t text_l
     }
     if (impl->ansi_pending_style_reset) impl->quote_text_open = 0;
     impl->ansi_pending_style_reset = styled;
-    ansi_update_visible_url_fit(impl, text, text_len, limit);
+    if (fit.start || fit.elide) {
+        ansi_update_visible_output_state(impl, text + fit.start, fit.len);
+        if (fit.elide) ansi_update_visible_output_state(impl, "…", 3);
+    } else ansi_update_url_output_state(impl, text, fit.len);
     return 0;
 }
 
@@ -7705,22 +7620,19 @@ static int ansi_autolink_can_attach_trailing_punct(const char *text, size_t text
 static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *text, size_t text_len,
                                    int reset_before_link_style)
 {
-    int limit;
-    size_t fitted_cols;
+    ansi_url_fit fit;
     size_t start;
-    size_t total_cols;
     int is_email;
     const char *saved_pending_inline_style;
     const char *saved_active_inline_style;
 
-    limit = ansi_autolink_limit(impl);
-    total_cols = visible_cols(text, text_len);
-    fitted_cols = ansi_autolink_columns(text, text_len, total_cols, limit, &start);
+    fit = ansi_fit_autolink(text, text_len, ansi_autolink_limit(impl));
+    start = fit.start;
     is_email = autolink_is_email(text, text_len);
     /* Closed emphasis can leave an occupied line without a pending
      * space. Decide placement at '>' before emitting any link style. */
-    if (ansi_flush_pending_space_for(impl, sink, fitted_cols) != 0) return -1;
-    if (ansi_autolink_needs_wrap(impl, fitted_cols) && ansi_emit_newline(impl, sink) != 0) return -1;
+    if (ansi_flush_pending_space_for(impl, sink, fit.cols) != 0) return -1;
+    if (ansi_autolink_needs_wrap(impl, fit.cols) && ansi_emit_newline(impl, sink) != 0) return -1;
     if (text_len > 0 && ansi_ensure_left_margin(impl, sink) != 0) return -1;
     if (impl->opts.osc8 &&
         ansi_begin_osc8_link(impl, sink, is_email ? "mailto:" : "", text, text_len) != 0) return -1;
@@ -7733,8 +7645,7 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
     }
     saved_pending_inline_style = impl->ansi_pending_inline_style;
     saved_active_inline_style = impl->ansi_active_inline_style;
-    if (limit > 0 &&
-        start > 0 &&
+    if (start > 0 &&
         (ansi_word_contains_byte(text + start, text_len - start, '/') ||
          ansi_word_contains_byte(text + start, text_len - start, '?'))) {
         size_t off;
@@ -7781,14 +7692,15 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
     }
     impl->ansi_pending_inline_style = !MDF_ANSI_STYLED(impl) ? NULL : mdf_theme_link_text(impl);
     impl->ansi_active_inline_style = NULL;
-    if (impl->opts.osc8 && start == 0 && (limit <= 0 || (int)total_cols <= limit)) {
+    if (impl->opts.osc8 && start == 0 && !fit.elide) {
         if (ansi_emit_visible_chunk(impl, sink, text, text_len) != 0) {
             impl->ansi_pending_inline_style = saved_pending_inline_style;
             impl->ansi_active_inline_style = saved_active_inline_style;
             return -1;
         }
-    } else if (limit > 0 && ((int)total_cols > limit || start > 0)) {
-        if (ansi_write_url_fit(impl, sink, text, text_len, limit) != 0) {
+    } else if (fit.elide || start > 0) {
+        if (ansi_write_visible(impl, sink, text + start, fit.len) != 0 ||
+            (fit.elide && ansi_write_visible_cstr(impl, sink, "…") != 0)) {
             impl->ansi_pending_inline_style = saved_pending_inline_style;
             impl->ansi_active_inline_style = saved_active_inline_style;
             return -1;
@@ -7801,7 +7713,7 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
         }
         ansi_pending_emit_clear(impl);
         if (ansi_pending_link_store(impl, text, text_len, 1, 0) != 0 ||
-            ansi_capture_autolink(impl, text, text_len, 0) != 0) {
+            ansi_capture_autolink(impl, text, fit) != 0) {
             impl->ansi_pending_inline_style = saved_pending_inline_style;
             impl->ansi_active_inline_style = saved_active_inline_style;
             mdf_impl_mark_oom(impl);
@@ -8128,20 +8040,15 @@ int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols)
     impl->opts.write_trace.userdata = NULL;
     impl->opts.write_trace.emit = NULL;
     if (kind == 1) {
-        size_t display_cols;
-        size_t fit_start;
-        int limit;
+        ansi_url_fit fit;
 
-        limit = ansi_autolink_limit(impl);
-        display_cols = ansi_autolink_columns(impl->ansi_pending_link, link_len,
-                                             visible_cols(impl->ansi_pending_link, link_len),
-                                             limit, &fit_start);
-        wrapped = ansi_autolink_needs_wrap(impl, display_cols + trailing_cols);
+        fit = ansi_fit_autolink(impl->ansi_pending_link, link_len, ansi_autolink_limit(impl));
+        wrapped = ansi_autolink_needs_wrap(impl, fit.cols + trailing_cols);
         if ((wrapped && ansi_emit_newline(impl, &capture_sink) != 0) ||
             ansi_ensure_left_margin(impl, &capture_sink) != 0) {
             rc = -1;
         } else {
-            rc = ansi_capture_autolink(impl, impl->ansi_pending_link, link_len, limit);
+            rc = ansi_capture_autolink(impl, impl->ansi_pending_link, fit);
         }
     } else {
         ansi_sim_input inputs[3];
@@ -9000,10 +8907,15 @@ static int ansi_close_triple_part(mdf_impl *impl, mdf_sink *sink, int count)
 /* A space or trailing punctuation can confirm a partial closer only
  * after nonspace content. In ***2 * 3*** the second space settles the
  * literal operator, even while the parser still owns that separator. */
-static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink)
+static int ansi_start_nested_run(mdf_impl *impl, mdf_sink *sink, int space);
+
+static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink, int space)
 {
     if (impl->inline_mode != 5 || impl->inline_emph_count != 3 || impl->inline_emph_nested_delim) return 0;
     if (mdf_unicode_is_whitespace(ansi_emphasis_previous_codepoint(impl))) {
+        /* After whitespace a shorter run before punctuation can open
+         * a span, as in ***Press *“yes”* now***. */
+        if (!space && impl->inline_emph_close_count < 3) return ansi_start_nested_run(impl, sink, 0);
         while (impl->inline_emph_close_count > 0) {
             if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, impl->inline_emph_delim) != 0) return -1;
             impl->inline_emph_close_count--;
@@ -9160,7 +9072,7 @@ static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink)
         if (ansi_resolve_nested_run(impl, sink, mdf_unicode_is_whitespace(cp) || inline_emphasis_punctuation(cp)) != 0)
             return -1;
     } else if (mdf_unicode_is_whitespace(cp) || inline_emphasis_punctuation(cp)) {
-        if (ansi_resolve_triple_run(impl, sink) != 0) return -1;
+        if (ansi_resolve_triple_run(impl, sink, mdf_unicode_is_whitespace(cp)) != 0) return -1;
     } else if (ansi_start_nested_run(impl, sink, 0) != 0) return -1;
     return ansi_process_text(impl, sink, impl->ansi_emph_utf8, len, 0);
 }
@@ -9685,6 +9597,17 @@ int ansi_inline_flush_literal_char(mdf_impl *impl, mdf_sink *sink, char c)
     return ansi_write_visible_char(impl, sink, c);
 }
 
+/* The Unicode space probe already holds the prefix of guillemets,
+ * curly quotes and CJK quotation marks. Only the halfwidth corner
+ * quote needs an additional prefix. Other punctuation can be URL data. */
+static int ansi_url_closing_quote(int prefix, unsigned char byte)
+{
+    if (prefix == 0xc2) return byte == 0xbb;
+    if (prefix == 0xe280) return byte == 0xba;
+    if (prefix == 0xe380) return byte == 0x8d || byte == 0x8f || byte == 0x9e || byte == 0x9f;
+    return prefix == 0xefbd && byte == 0xa3;
+}
+
 static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, char c)
 {
     const char *prefix;
@@ -9705,11 +9628,13 @@ static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, cha
         int step;
 
         step = mdf_unicode_space_step(pending, byte);
+        if (pending == 0xef && byte == 0xbd) step = 0xefbd;
         if (step > 0xff && (impl->inline_mode == 5 || step == 0xe280)) {
             impl->ansi_punct_pending = step;
             return 1;
         }
-        attached = (pending == 0xe280 && byte >= 0x80 && byte <= 0xbf &&
+        attached = (impl->inline_mode == 5 && ansi_url_closing_quote(pending, byte)) ||
+                   (pending == 0xe280 && byte >= 0x80 && byte <= 0xbf &&
                     ansi_is_quote_codepoint(0x2000u + byte - 0x80u)) ||
                    (step < 0 && (impl->inline_mode == 5 || (pending == 0xc2 && byte == 0xa0)));
     }
@@ -10227,7 +10152,8 @@ ansi_case5_reprocess:
                         impl->inline_url_punct = c;
                         break;
                     }
-                    if ((unsigned char)c >= 0x80 && mdf_unicode_space_step(0, (unsigned char)c)) {
+                    if ((unsigned char)c >= 0x80 &&
+                        ((unsigned char)c == 0xef || mdf_unicode_space_step(0, (unsigned char)c))) {
                         impl->ansi_punct_pending = (unsigned char)c;
                         break;
                     }
@@ -10383,7 +10309,7 @@ ansi_case5_content:
             }
             if (impl->inline_emph_close_count > 0 &&
                 (isspace((unsigned char)c) || ansi_attached_punct_char(c) || ansi_is_closing_punct_char(c)) &&
-                ansi_resolve_triple_run(impl, sink) != 0) return -1;
+                ansi_resolve_triple_run(impl, sink, isspace((unsigned char)c)) != 0) return -1;
             if (impl->inline_emph_close_count > 0 && c != impl->inline_emph_delim &&
                 (impl->inline_emph_close_count >= impl->inline_emph_count ||
                  (!impl->inline_emph_nested_delim && c != ' ' && c != '\t' && c != '\n'))) {
