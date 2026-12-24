@@ -9001,7 +9001,12 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
      * (_word__”). After punctuation it can (*Use:**(bold)** now*). */
     if (impl->inline_emph_count == 1 && next != marker && !mdf_unicode_is_whitespace(next) &&
         (impl->ansi_emph_after_punct || !inline_emphasis_punctuation(next))) return 0;
-    if (impl->inline_emph_close_count) return ansi_inline_close_streamed_emphasis(impl, sink);
+    if (impl->inline_emph_close_count) {
+        if (next != marker) return ansi_inline_close_streamed_emphasis(impl, sink);
+        /* The third marker settles the later word just as the second
+         * settled the first. Keep its charge across the adjacent style. */
+        if (ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
+    }
     if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
     if (next != marker) return ansi_write_visible_char(impl, sink, marker);
     ansi_begin_inline_emphasis(impl, marker);

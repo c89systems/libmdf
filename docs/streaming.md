@@ -202,7 +202,9 @@ the third star extends the nested opener after punctuation. The word
 `**Note:***important*** text**`, the pair after the colon can still close
 the strong span until the third star confirms the nested opener. The word
 `text` resumes bold. In `*one***two**`, the third star instead establishes
-an adjacent strong span. In `_word__.`, the period confirms the first
+an adjacent strong span. In `*first one***two** next`, the third star
+after `one` settles that word in italics. The adjacent bold `two` shares
+the same word budget. In `_word__.`, the period confirms the first
 underscore closed the style. The second underscore stays literal. A closing
 quote in `_word__”` makes the same decision. For an ambiguous pair the
 renderer retains at most three incomplete UTF-8 bytes between feeds and

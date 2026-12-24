@@ -9734,10 +9734,15 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">strong</span>", "HTML resumes syntax after NBSP");
     capture_free(&cap);
     st = render_capture(MDF_FORMAT_HTML, &opts, "*[x](url)**text* after\n\n"
+                        "*first one***two** next\n\n"
                         "**Note:***important* text\n\n__snake_case__ now plain\n\n__hello _world___ next\n", 1, &cap);
     fails += expect(st == MDF_OK && !cap.failed, "HTML adjacent emphasis renders");
     fails += expect_contains(cap.out, "</a><span style=\"color:rgb(59,156,255);font-style:italic;\">text</span>",
                              "HTML adjacent emphasis after link is italic");
+    fails += expect_contains(cap.out, "font-style:italic;\">first one</span>"
+                             "<span style=\"color:rgb(229,229,229);font-weight:700;\">two</span>"
+                             "<span style=\"color:rgb(220,220,220);\"> next</span>",
+                             "HTML adjacent strong follows multiword italics");
     fails += expect_contains(cap.out, "font-weight:700;\">Note:</span>"
                              "<span style=\"color:rgb(59,156,255);font-style:italic;\">important</span>"
                              "<span style=\"color:rgb(220,220,220);\"> text</span>", "HTML triple run splits adjacent styles");
