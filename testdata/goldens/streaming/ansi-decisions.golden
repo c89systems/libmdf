@@ -205,3 +205,10 @@
 {"**first\302\240**(beta)** end** next", 80, 1, 0, 0,
  {11, 19, 26, 26},
  {"\033[1m\033[1;37mfirst\302\240", "\033[0m(beta)", "\033[1m\033[1;37m ", "end", "\033[0m ", "next", "\n"}},
+/* The period settles the autolink before the nested opener arrives. */
+{"*See <https://a>.**bold** rest* more", 80, 0, 0, 0,
+ {5, 16, 17, 25, 32, 32}, {"See", " ", "https://a.", "bold", " ", "rest", " ", "more", "\n"}},
+{"*See <https://a>.**(bold)** rest* more", 80, 1, 0, 0,
+ {5, 16, 17, 27, 34, 34},
+ {"\033[3m\033[34mSee", " ", "\033[0m\033[4m\033[1;34mhttps://a\033[0m.",
+  "\033[0m\033[1m\033[3m\033[1;35m(bold)", "\033[0m\033[3m\033[34m ", "rest", "\033[0m ", "more", "\n"}},

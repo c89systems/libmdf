@@ -226,6 +226,10 @@ In `*[link](https://example.com)**bold** and more* next`, the link still counts 
 preceding text once it has been emitted. The first star after the link
 settles the visible destination when OSC8 is off. The pair opens
 nested strong emphasis, and `and more` resumes italics.
+In `*See <https://a>.**bold** rest* more`, the period can leave with the
+address. It still counts as punctuation before the nested opener. When
+a visible destination wraps onto its own line, the left margin adds no
+source whitespace. A following space waits for the next word to fit.
 
 When a shorter closing run reaches a boundary, it can establish two
 adjacent spans. In `*[x](https://example.com)**text* after`, the single closer makes

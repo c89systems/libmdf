@@ -3171,15 +3171,22 @@ static int ansi_flush_pending_emit(mdf_impl *impl, mdf_sink *sink)
 {
     size_t i;
     size_t start;
+    char prev;
 
     if (!impl->ansi_pending_emit_valid || impl->ansi_pending_emit_len == 0) {
         ansi_pending_emit_clear(impl);
         return 0;
     }
+    /* The pending output has already advanced the cursor. Its last
+     * character follows the margin, so padding must not replace it.
+     * Otherwise a space after a wrapped (url) is emitted as a second
+     * space before the next word has been measured. */
+    prev = impl->ansi_prev_char;
     if (ansi_ensure_left_margin(impl, sink) != 0) {
         ansi_pending_emit_clear(impl);
         return -1;
     }
+    impl->ansi_prev_char = prev;
     start = 0;
     for (i = 0; i < impl->ansi_pending_emit_offsets_len; i++) {
         size_t end;
@@ -7745,9 +7752,17 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
     return 0;
 }
 
-/* A completed link is one inline item even after its bytes have left
- * the word store. Only the next character needs this left context. */
+enum { ANSI_EMPH_LEFT_TEXT, ANSI_EMPH_LEFT_PUNCT, ANSI_EMPH_LEFT_SPACE };
 enum { ANSI_EMPH_AFTER_LINK = 3 };
+
+/* A completed link is one inline item even after its bytes have left
+ * the word store. An attached punctuation mark can leave with it.
+ * Only the next character needs this context, independent of layout. */
+static void ansi_note_emphasis_link(mdf_impl *impl, unsigned char left)
+{
+    impl->inline_emph_streaming = ANSI_EMPH_AFTER_LINK;
+    impl->ansi_emph_left = left;
+}
 
 static int ansi_inline_emit_link(mdf_impl *impl, mdf_sink *sink)
 {
@@ -7764,7 +7779,7 @@ static int ansi_inline_emit_link(mdf_impl *impl, mdf_sink *sink)
     if (ansi_emit_link_parts(impl, sink, impl->inline_text, impl->inline_text_len, impl->inline_url, impl->inline_url_len, prefix) != 0) return -1;
     if (impl->inline_emph_count > 0) {
         impl->inline_mode = 5;
-        impl->inline_emph_streaming = ANSI_EMPH_AFTER_LINK;
+        ansi_note_emphasis_link(impl, ANSI_EMPH_LEFT_TEXT);
     } else {
         impl->inline_mode = 0;
     }
@@ -8962,8 +8977,6 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     return 0;
 }
 
-enum { ANSI_EMPH_LEFT_TEXT, ANSI_EMPH_LEFT_PUNCT, ANSI_EMPH_LEFT_SPACE };
-
 /* A pair inside single emphasis can open strong text. For the first
  * word the second marker already commits its prefix. In later words
  * the pair may still be a surplus closer (*hello world**), so leave
@@ -9328,9 +9341,11 @@ static int ansi_emphasis_needs_lookahead(mdf_impl *impl, int after_link)
     unsigned long prev;
 
     if (!impl->inline_emph_streaming || impl->inline_emph_after_word || impl->inline_emph_nested_delim ||
-        impl->inline_emph_close_count || (!after_link && !ansi_emphasis_has_content(impl))) return 0;
+        impl->inline_emph_close_count) return 0;
+    if (after_link) return impl->inline_emph_count == 1;
+    if (!ansi_emphasis_has_content(impl)) return 0;
     impl->ansi_emph_left = ANSI_EMPH_LEFT_TEXT;
-    if (!after_link && ansi_emphasis_payload(impl)->entity_state != MDF_WORD_ENTITY_END) {
+    if (ansi_emphasis_payload(impl)->entity_state != MDF_WORD_ENTITY_END) {
         prev = ansi_emphasis_previous_codepoint(impl);
         if (mdf_unicode_is_whitespace(prev)) impl->ansi_emph_left = ANSI_EMPH_LEFT_SPACE;
         else if (impl->inline_emph_count == 1 && inline_emphasis_punctuation(prev))
@@ -9530,7 +9545,7 @@ static int ansi_inline_emit_autolink(mdf_impl *impl, mdf_sink *sink)
     emphasis = impl->inline_mode == 13;
     if (autolink_likely(impl->inline_url, impl->inline_url_len)) {
         if (ansi_emit_autolink_text(impl, sink, impl->inline_url, impl->inline_url_len, emphasis) != 0) return -1;
-        if (emphasis) impl->inline_emph_streaming = ANSI_EMPH_AFTER_LINK;
+        if (emphasis) ansi_note_emphasis_link(impl, ANSI_EMPH_LEFT_TEXT);
     } else if (emphasis) {
         size_t i;
 
@@ -9854,6 +9869,7 @@ process_inline_input:
                       (unsigned char)c == 0x9c || (unsigned char)c == 0x9d))) {
                     if (ansi_inline_append(impl, &impl->word.data, &impl->word.len,
                                            &impl->word.cap, &c, 1) != 0) return -1;
+                    if (after_link) ansi_note_emphasis_link(impl, ANSI_EMPH_LEFT_PUNCT);
                     continue;
                 }
                 if (mdf_word_shrink(impl, &impl->word, impl->word.len - quote_prefix_len) != 0) return -1;
@@ -9867,6 +9883,7 @@ process_inline_input:
                       ansi_is_quote_codepoint(ansi_source_previous_codepoint(impl, mdf_text_word(&impl->word), impl->word.len))))) {
                     if (ansi_inline_append(impl, &impl->word.data, &impl->word.len,
                                            &impl->word.cap, &c, 1) != 0) return -1;
+                    if (after_link) ansi_note_emphasis_link(impl, ANSI_EMPH_LEFT_PUNCT);
                     continue;
                 }
                 if (ansi_flush_link_tail(impl, sink) != 0) return -1;
@@ -9898,6 +9915,9 @@ process_inline_input:
         if (impl->ansi_pending_autolink_emit_valid) {
             if (ansi_char_attaches_to_pending_code(c)) {
                 if (ansi_emit_pending_autolink_with_punct(impl, sink, c) != 0) return -1;
+                /* In *See <https://a>.**bold** rest* the period flanks
+                 * the opener even though it went to the sink with the URL. */
+                if (after_link) ansi_note_emphasis_link(impl, ANSI_EMPH_LEFT_PUNCT);
                 continue;
             }
             if (ansi_flush_pending_autolink_emit(impl, sink) != 0) return -1;
@@ -10511,7 +10531,7 @@ ansi_case5_content:
                         label_prefix,
                         resume_prefix) != 0) return -1;
                 impl->inline_mode = 5;
-                impl->inline_emph_streaming = ANSI_EMPH_AFTER_LINK;
+                ansi_note_emphasis_link(impl, ANSI_EMPH_LEFT_TEXT);
                 impl->inline_text_len = 0;
                 impl->inline_url_len = 0;
             }

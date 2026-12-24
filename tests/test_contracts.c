@@ -9736,6 +9736,7 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     st = render_capture(MDF_FORMAT_HTML, &opts, "*[x](url)**text* after\n\n"
                         "*first one***two** next\n\n"
                         "_first\302\240__(beta)__ end_ next\n\n"
+                        "*[word](url).**bold** rest* more\n\n"
                         "**Note:***important* text\n\n__snake_case__ now plain\n\n__hello _world___ next\n", 1, &cap);
     fails += expect(st == MDF_OK && !cap.failed, "HTML adjacent emphasis renders");
     fails += expect_contains(cap.out, "</a><span style=\"color:rgb(59,156,255);font-style:italic;\">text</span>",
@@ -9749,6 +9750,11 @@ static int test_html_blockquote_nested_emphasis_contract(void)
                              "<span style=\"color:rgb(59,156,255);font-style:italic;\"> end</span>"
                              "<span style=\"color:rgb(220,220,220);\"> next</span>",
                              "HTML nested strong after NBSP resumes and closes italics");
+    fails += expect_contains(cap.out, "font-style:italic;\">.</span>"
+                             "<span style=\"color:rgb(205,0,205);font-weight:700;font-style:italic;\">bold</span>"
+                             "<span style=\"color:rgb(59,156,255);font-style:italic;\"> rest</span>"
+                             "<span style=\"color:rgb(220,220,220);\"> more</span>",
+                             "HTML nested strong after link punctuation resumes and closes italics");
     fails += expect_contains(cap.out, "font-weight:700;\">Note:</span>"
                              "<span style=\"color:rgb(59,156,255);font-style:italic;\">important</span>"
                              "<span style=\"color:rgb(220,220,220);\"> text</span>", "HTML triple run splits adjacent styles");

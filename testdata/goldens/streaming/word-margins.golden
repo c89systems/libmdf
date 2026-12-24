@@ -31,3 +31,8 @@
  {"  ", "\033[36m-", "\033[0m", " ", "[x]", "\n", "  ", "foo!", "\n", "  ", "abc", "\n"}},
 {"- [x] foo!a", 8, 0, 0, 0,
  {6, 6, 6, 6, 11, 11, 11}, {"  ", "-", " ", "[x]", "\n", "  ", "foo!", "a", "\n"}},
+/* Seven content columns. The separator after (url) cannot be committed
+ * until the nested word fits or wraps. */
+{"*[word](url) **bold** rest* more", 10, 0, 0, 0,
+ {12, 12, 12, 12, 12, 21, 21, 21, 28, 28, 28},
+ {"  ", "word", "\n", "  ", "(url)", "\n", "  ", "bold", "\n", "  ", "rest", "\n", "  ", "more", "\n"}},
