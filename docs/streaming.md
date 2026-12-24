@@ -210,6 +210,11 @@ quote in `_word__”` makes the same decision. For an ambiguous pair the
 renderer retains at most three incomplete UTF-8 bytes between feeds and
 classifies the next character as soon as its final byte arrives. A pair
 after punctuation can still open nested text as in `*Use:**(bold)** now*`.
+Unicode whitespace also permits an opener before punctuation. In
+`*first **(beta)** end* next`, the nonbreaking space (U+00A0) prevents
+the stars from closing the outer italics. The second star commits
+`first` and the nonbreaking space. The nested text shares the same
+word budget, even if the space itself was discarded at the byte limit.
 In `_Note:_important_, please_`, the first letter after the colon and
 underscore confirms a nested opener. The renderer emits `Note:` then,
 leaves `important` plain and resumes italics on the comma. A space or
