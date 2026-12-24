@@ -160,13 +160,17 @@ to request an explicit link.
 With both margins zero, ordinary words that fit the terminal width on
 their own stay intact even when a heading, quote or list prefix causes
 terminal autowrap. This preserves the heading and task-list behavior pinned
-in the native API tests. For longer words, each hard-wrapped piece leaves
+in the native API tests. Heading hashes are a structural prefix in both
+plain and styled output. They use the available first-line columns and
+do not spend the text word's byte budget. For longer words, each hard-wrapped piece leaves
 room for its prefix. A positive margin reserves that space even when deciding
 whether to split the word. If hanging indentation would leave no room for
 text, the continuation omits that indentation and keeps the left margin
 and any quote markers. At width 8 with margins 2 and 1, `- [x] text`
 fills the five available columns with `- [x]` and puts `text` on the next
-line. Autolinks use the same five columns, so `- [x] <https://a.com>`
+line. With `- [x] foo!abc`, the renderer emits `foo!` when it sees `a`.
+That leaves one column, so `abc` starts a new line at its word boundary.
+Autolinks use the same five columns, so `- [x] <https://a.com>`
 shows `a.com` on the continuation. A resize recalculates the available
 width for a pending link and leaves every prior write intact.
 

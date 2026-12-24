@@ -3576,6 +3576,17 @@ static void ansi_clear_final_emphasis(mdf_impl *impl)
     impl->ansi_pending_final_emph_base_len = 0;
 }
 
+/* A narrow task can drop its hanging indent. Text that reaches the old
+ * indent column is already occupying part of the continuation. */
+static int ansi_can_preserve_prefix_line(mdf_impl *impl)
+{
+    if (impl->ansi_col <= 0 || impl->ansi_col != ansi_current_rendered_prefix_width(impl)) return 0;
+    /* A line carrying only quote markers would repeat the same prefix
+     * on wrap. List and heading markers can move text onto a hanging indent. */
+    if (impl->quote_wrap_active && !impl->ansi_wrap_indent_in_quote) return 1;
+    return impl->ansi_col == ansi_current_prefix_width(impl);
+}
+
 static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trailing_reserve)
 {
     const char *punct_prefix;
@@ -3626,10 +3637,7 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
     }
     word_cols = ansi_pending_word_columns(impl);
     wrap = impl->ansi_col > 0 && !ansi_word_fits_here(impl, word_cols + trailing_reserve, impl->ansi_pending_space);
-    prefix_only_line = impl->opts.width > 0 &&
-                       impl->ansi_col > 0 &&
-                       !impl->ansi_pending_space &&
-                       impl->ansi_col == ansi_current_prefix_width(impl);
+    prefix_only_line = wrap && !impl->ansi_pending_space && ansi_can_preserve_prefix_line(impl);
     if (impl->ansi_pending_space) {
         int can_split_after_space;
         int no_split_after_space;
@@ -3680,10 +3688,7 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
     }
     has_utf8 = impl->word.non_ascii;
     impl->ansi_flushing_word = has_utf8;
-    preserve_prefix_line = impl->opts.width > 0 &&
-                           impl->ansi_col > 0 &&
-                           !impl->ansi_pending_space &&
-                           impl->ansi_col == ansi_current_prefix_width(impl);
+    preserve_prefix_line = wrap && ansi_can_preserve_prefix_line(impl);
     if (final_emph_style != NULL && impl->ansi_pending_final_emph_suffix) {
         const char *emit_style;
 
@@ -10700,6 +10705,37 @@ int ansi_flush_pending_list_marker(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
+/* The heading marker is a decided structural prefix. It neither spends
+ * the first word's budget nor reserves its own hanging indent twice. */
+static int ansi_emit_heading_marker(mdf_impl *impl, mdf_sink *sink, int level)
+{
+    const char *style;
+    size_t style_len;
+    char marker[32];
+
+    style = MDF_ANSI_STYLED(impl) ? ansi_heading_style(impl, level) : "";
+    style_len = strlen(style);
+    if (level < 0 || style_len > sizeof(marker) || (size_t)level > sizeof(marker) - style_len) return -1;
+    memcpy(marker, style, style_len);
+    memset(marker + style_len, '#', (size_t)level);
+    while (level > 0) {
+        int count;
+
+        if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
+        count = impl->opts.width - impl->ansi_col;
+        /* An unlimited line or a mandatory quote prefix that leaves no
+         * room cannot gain columns by repeating the prefix. */
+        if (count <= 0 || count > level) count = level;
+        if (mdf_emit_all(impl, sink, marker, style_len + (size_t)count) != 0) return -1;
+        impl->heading_style_pending_prefix = 0;
+        impl->ansi_col += count;
+        impl->ansi_prev_char = '#';
+        level -= count;
+        if (level > 0 && ansi_emit_newline(impl, sink) != 0) return -1;
+    }
+    return 0;
+}
+
 int ansi_finish_heading_end(mdf_impl *impl, mdf_sink *sink)
 {
     if (impl->in_pre && ansi_flush_pre_code_buffer(impl, sink) != 0) return -1;
@@ -12169,31 +12205,7 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         impl->heading_open = 1;
         impl->heading_level = token->level;
         impl->heading_style_suspended = 0;
-        if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
-        if (MDF_ANSI_STYLED(impl)) {
-            const char *style;
-            size_t style_len;
-            char marker[32];
-            size_t marker_len;
-
-            style = ansi_heading_style(impl, token->level);
-            style_len = strlen(style);
-            marker_len = style_len + (size_t)token->level;
-            if (marker_len > sizeof(marker)) {
-                return -1;
-            }
-            memcpy(marker, style, style_len);
-            for (i = 0; i < token->level; i++) {
-                marker[style_len + (size_t)i] = '#';
-            }
-            if (mdf_emit_all(impl, sink, marker, marker_len) != 0) return -1;
-            impl->ansi_col += token->level;
-            impl->ansi_prev_char = '#';
-        } else {
-            for (i = 0; i < token->level; i++) {
-                if (ansi_write_visible_cstr(impl, sink, "#") != 0) return -1;
-            }
-        }
+        if (ansi_emit_heading_marker(impl, sink, token->level) != 0) return -1;
         if (ansi_write_visible_cstr(impl, sink, " ") != 0) return -1;
         if (ansi_flush_pending_space(impl, sink) != 0) return -1;
         if (MDF_ANSI_STYLED(impl)) {
