@@ -3957,6 +3957,21 @@ static int ansi_url_delimiter_count(const mdf_impl *impl)
     return ansi_url_inner_count(impl) + impl->inline_emph_parent_count + impl->inline_emph_count;
 }
 
+/* Bare address recognition uses only a prefix. Pathological
+ * mixtures of URL text and Markdown delimiters have no supported styling
+ * interpretation. Never search ahead or repair them. Only identical
+ * markers are interchangeable, even if the first and last bytes match.
+ * The run is bounded by the three active styles, independent of URL length. */
+static int ansi_url_run_is_uniform(const mdf_impl *impl, int run, char marker)
+{
+    int i;
+
+    for (i = 0; i < run; i++) {
+        if (ansi_url_delimiter_at(impl, i) != marker) return 0;
+    }
+    return 1;
+}
+
 static int ansi_url_closes_enclosing_style(const mdf_impl *impl, int run)
 {
     return run == ansi_url_delimiter_count(impl) ||
@@ -4113,8 +4128,9 @@ static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, int boundary)
     if (run <= 0 || run >= impl->inline_emph_nested_count) return 0;
     if (impl->inline_emph_nested_delim != impl->inline_emph_delim || impl->inline_emph_parent_count ||
         impl->inline_emph_nested_count != impl->inline_emph_count + run) {
-        /* An unmatched run belongs before the separator, never to the
-         * next word. Keep it under the current word's storage limit. */
+        /* Pathological delimiter combinations are unsupported. Leave
+         * unmatched markers visible here, before the separator, under
+         * the current word's storage limit. Do not hunt for a closer. */
         return ansi_flush_nested_markers(impl, sink);
     }
     if (impl->inline_emph_nested_saw_space) {
@@ -5517,8 +5533,9 @@ static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
         int i;
 
         /* Plain text ends the closer. In *hello world*-test* the final
-         * star is literal. Preserve the existing malformed-run recovery
-         * across one escaped marker (_*(_\*__ ] renders as *(*]). */
+         * star is literal. Malformed mixed runs have no supported parse.
+         * Keep the local escape recovery (_*(_\*__ ] renders as *(*])
+         * even if it leaves stray markers. Never revisit prior writes. */
         if (!impl->inline_emph_streaming && impl->ansi_pending_final_emph_style &&
             impl->ansi_pending_final_emph_suffix != ANSI_EMPH_TEXT_SUFFIX) {
             if (ansi_flush_word(impl, sink) != 0) return -1;
@@ -5808,6 +5825,13 @@ static void ansi_update_visible_url_fit(mdf_impl *impl, const char *s, size_t le
         off += adv;
     }
     ansi_update_visible_output_state(impl, "\342\200\246", 3);
+}
+
+/* Fit to the prefix the continuation will actually emit. A narrow
+ * task list can drop the entire hanging indent, including on resize. */
+static int ansi_autolink_limit(mdf_impl *impl)
+{
+    return ansi_terminal_link_wrap(impl) ? 0 : ansi_word_content_limit(impl);
 }
 
 /* Initial placement and resize use the same visible columns. The
@@ -7684,7 +7708,7 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
     const char *saved_pending_inline_style;
     const char *saved_active_inline_style;
 
-    limit = ansi_terminal_link_wrap(impl) ? 0 : ansi_content_limit(impl);
+    limit = ansi_autolink_limit(impl);
     total_cols = visible_cols(text, text_len);
     fitted_cols = ansi_autolink_columns(text, text_len, total_cols, limit, &start);
     is_email = autolink_is_email(text, text_len);
@@ -8103,7 +8127,7 @@ int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols)
         size_t fit_start;
         int limit;
 
-        limit = ansi_terminal_link_wrap(impl) ? 0 : ansi_content_limit(impl);
+        limit = ansi_autolink_limit(impl);
         display_cols = ansi_autolink_columns(impl->ansi_pending_link, link_len,
                                              visible_cols(impl->ansi_pending_link, link_len),
                                              limit, &fit_start);
@@ -8991,7 +9015,8 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
 {
     size_t charged;
 
-    /* Keep nesting bounded. A fourth opener cannot replace the
+    /* Deeper nesting is unsupported. Treat a fourth opener literally
+     * even if the remaining markers look unbalanced. Never replace an
      * enclosing span or change text already committed to the sink. */
     if (impl->inline_emph_parent_count)
         return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
@@ -10224,8 +10249,10 @@ ansi_case5_reprocess:
                         impl->inline_emph_close_count++;
                         break;
                     }
-                    /* Surplus copies precede the possible closing run. */
-                    if (run && c == ansi_url_delimiter_at(impl, 0) && c == ansi_url_delimiter_at(impl, run - 1)) {
+                    /* No partial URL styling or recovery of pathological
+                     * mixed runs. Only move a surplus copy before identical
+                     * bytes. Otherwise fall through and keep source order. */
+                    if (run && ansi_url_run_is_uniform(impl, run, c)) {
                         if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
                         break;
                     }
@@ -10238,11 +10265,12 @@ ansi_case5_reprocess:
                     impl->inline_url_outer_count++;
                     break;
                 }
-                /* In ***https://x/a(*foo*)*** the last star rules out
-                 * split closers. Only the earlier *) is literal. Keep
-                 * the contiguous run after it as a possible full closer. */
-                if (!impl->inline_emph_parent_count && impl->inline_url_outer_count && c == impl->inline_emph_delim &&
-                    c == ansi_url_delimiter_at(impl, 0)) {
+                /* An extra identical marker rules out split closers.
+                 * Keep the trailing copies as one run. Ambiguous mixed
+                 * runs around punctuation are unsupported and may leave
+                 * visible markers or an open style until the block ends. */
+                if (impl->inline_url_outer_count &&
+                    ansi_url_run_is_uniform(impl, run + impl->inline_url_outer_count, c)) {
                     int trailing;
 
                     trailing = impl->inline_url_outer_count;

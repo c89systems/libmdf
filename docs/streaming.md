@@ -166,7 +166,9 @@ whether to split the word. If hanging indentation would leave no room for
 text, the continuation omits that indentation and keeps the left margin
 and any quote markers. At width 8 with margins 2 and 1, `- [x] text`
 fills the five available columns with `- [x]` and puts `text` on the next
-line. A later resize can restore the full indentation.
+line. Autolinks use the same five columns, so `- [x] <https://a.com>`
+shows `a.com` on the continuation. A resize recalculates the available
+width for a pending link and leaves every prior write intact.
 
 A later word cannot turn an earlier decision into a URL. For example, with
 a four-byte limit and spooling disabled, `a.b?one:two` emits `a.b?` on the
@@ -315,6 +317,14 @@ pending destination before the suffix, giving `call (https://example.com)s.`.
 
 ### Bare address boundaries
 
+Bare address recognition uses a prefix and does not validate destinations.
+Pathological combinations of address text, punctuation and overlapping
+emphasis markers are unsupported. The renderer makes a local decision
+and preserves the order of literal bytes. Stray markers may remain visible
+or an unmatched style may continue to the block boundary. It never waits
+for a later word to repair ambiguous input. Use an explicit Markdown link
+to separate label styling from the destination.
+
 Hard wrapping never starts a new address. For example, a continuation
 starting with `//` inside `/var/log//application/logs` still wraps as plain
 text, while a word starting with `//application/logs` is a bare address.
@@ -366,10 +376,9 @@ In `**See _https://example.com_.** Done`, the period stays bold and the
 space confirms both closers. The renderer counts only as many markers
 after the punctuation as the outer style requires. If the run continues
 into address text, the markers and punctuation remain literal URL bytes.
-If the run grows too long to close only the outer style, it can still
-close the entire span. In `***https://x/a(*foo*)*** next`, the two stars
-inside the parentheses stay literal and the final three close both styles
-before `next`.
+When all markers are identical, the trailing run can still close the
+entire span. Mixed runs fall back to source order without searching
+for another interpretation.
 
 The last two rows of the table leave the opening style unmatched. As with other
 streamed emphasis, the next ordinary space emits the word immediately.

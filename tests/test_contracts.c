@@ -3888,6 +3888,10 @@ static int test_styled_url_boundaries(void)
         const char *writes[7];
         size_t count;
     } cases[] = {
+        {"**https://example.org/search?q=report_2026***", " ", "next",
+         {"\033[1m\033[1;37mhttps://example.org/search?q=report_2026*\033[0m", " ", "next", "\n"}, 4},
+        {"*https://en.wikipedia.org/wiki/C_(programming_language)*", " ", "next",
+         {"\033[3m\033[34mhttps://en.wikipedia.org/wiki/C_(programming_language)\033[0m", " ", "next", "\n"}, 4},
         {"***https://x/a**", " ", "end*",
          {"\033[1m\033[3m\033[1;35mhttps://x/a", "\033[0m\033[3m\033[34m ", "end", "\033[0m", "\n"}, 5},
         {"*https://x/a*\342\200\250", "*", "*next**",
@@ -3963,6 +3967,13 @@ static int test_nested_url_markers(mdf_options *opts)
     int fails;
 
     fails = 0;
+    /* Unsupported delimiter mixtures do not promise a particular style
+     * or repaired closing run. Literal path bytes must stay in order. */
+    fails += expect(incremental_capture(opts, "_a *b _https://x/_*__/a_*_ end", 1, &cap) == MDF_OK,
+                    "mixed marker fallback completes");
+    fails += expect_contains(cap.out, "/_*__/a", "literal marker order survives a rejected closer");
+    fails += expect_trace_matches_writes(&cap, "mixed marker fallback trace");
+    capture_free(&cap);
     joined[2] = separate[2] = url;
     for (i = 0; i < sizeof(styles) / sizeof(styles[0]); i++) {
         for (j = 0; j < sizeof(styles) / sizeof(styles[0]); j++) {
@@ -7997,6 +8008,7 @@ static int test_adjacent_autolink_decisions(void)
 
 static int test_runtime_width_autolink_margin_contract(void)
 {
+    static const char *const task_writes[] = {"  ", "-", " ", "[x]", " ", "\n", "  ", "a.com", "\n", "  ", "next", "\n"};
     static const char prefix[] = "alpha <https://example.com>";
     static const char suffix[] = " tail\n";
     static const char expected[] = "  alpha \n  https://example.com\n  tail\n";
@@ -8048,6 +8060,27 @@ static int test_runtime_width_autolink_margin_contract(void)
     if (inst != NULL) {
         inst->destroy(inst);
     }
+    capture_free(&cap);
+
+    /* The wide separator is final. Only the deferred link can move
+     * when the narrower continuation drops the task indentation. */
+    memset(&cap, 0, sizeof(cap));
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.margin_right = 1;
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+    fails += feed_bytewise(inst, &sink, &cap, "- [x] <https://a.com>");
+    fails += expect_write_sequence(&cap, task_writes, 5, "wide task before resize");
+    fails += expect(mdf_set_width(inst, 8) == MDF_OK, "resize a pending task autolink");
+    fails += expect_write_sequence(&cap, task_writes, 5, "resize leaves the task separator committed");
+    fails += expect_trace_matches_writes(&cap, "resize emits no task link trace");
+    fails += feed_checked_byte(inst, &sink, &cap, " ");
+    fails += expect_write_sequence(&cap, task_writes, 8, "resized task link uses five columns");
+    fails += feed_bytewise(inst, &sink, &cap, "next");
+    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish resized task");
+    fails += expect_write_sequence(&cap, task_writes, 12, "resized task link and next word");
+    fails += expect_trace_matches_writes(&cap, "resized task link traces");
+    inst->destroy(inst);
     capture_free(&cap);
     return fails;
 }
@@ -9883,6 +9916,8 @@ static int test_inline_layout_decisions(void)
     } cases[] = {
         {"- [x]", " ", "a", 10, 2, 1, 0,
          {"  ", "-", " ", "[x]", " ", "a", "\n"}, 0, 4, 7},
+        {"- [x] <https://a.com", ">", " next", 8, 2, 1, 0,
+         {"  ", "-", " ", "[x]", "\n", "  ", "a.com", "\n", "  ", "next", "\n"}, 4, 7, 11},
         {"- [X] *text*", " ", "end", 6, 0, 1, 0,
          {"-", " ", "[X]", "\n", "text", "\n", "end", "\n"}, 3, 5, 8},
         {"- [x]", " ", "a", 10, 2, 1, 1,
