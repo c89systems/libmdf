@@ -6117,6 +6117,62 @@ static int test_fallback_link_punctuation_contract(void)
     return fails;
 }
 
+/* A visible destination can use the last column. A delayed closer may
+ * commit it before the punctuation, but must give the same layout as a
+ * plain link. Exercise both sides of each wrap threshold. */
+static int test_link_punctuation_margins(void)
+{
+    static const char *const markers[] = {"", "*", "**", "***", "_", "__"};
+    static const int columns[] = {7, 8, 9, 13, 14, 20, 40, 80, 100, 120};
+    static const char punctuation[] = ".)";
+    mdf_options opts;
+    capture whole;
+    capture fed;
+    char input[64];
+    char expected[64];
+    char *plain;
+    size_t i;
+    size_t j;
+    size_t k;
+    int mode;
+    int failed;
+
+    mdf_options_init(&opts);
+    opts.margin_left = 1;
+    opts.margin_right = 1;
+    opts.osc8 = 0;
+    for (i = 0; i < sizeof(markers) / sizeof(markers[0]); i++) {
+        for (j = 0; punctuation[j]; j++) {
+            sprintf(input, "%s[docs](x)%s%c next", markers[i], markers[i], punctuation[j]);
+            for (k = 0; k < sizeof(columns) / sizeof(columns[0]); k++) {
+                opts.width = columns[k] + 2;
+                sprintf(expected, " docs%s(x)%s%c%snext\n", columns[k] < 8 ? "\n " : " ",
+                        columns[k] == 8 ? "\n " : "", punctuation[j],
+                        columns[k] == 8 || columns[k] >= 14 ? " " : "\n ");
+                for (mode = 0; mode < 3; mode++) {
+                    opts.ansi_mode = mode ? MDF_ANSI_ON : MDF_ANSI_OFF;
+                    opts.boring = mode == 1;
+                    failed = render_capture(MDF_FORMAT_ANSI, &opts, input, strlen(input), &whole) != MDF_OK;
+                    failed |= incremental_capture(&opts, input, 1, &fed) != MDF_OK;
+                    plain = whole.out ? strip_ansi(whole.out) : NULL;
+                    failed |= !plain || strcmp(plain, expected);
+                    failed |= expect_trace_matches_writes(&whole, input);
+                    failed |= expect_trace_matches_writes(&fed, input);
+                    failed |= expect_capture_writes_equal(&fed, &whole, input);
+                    if (failed)
+                        fprintf(stderr, "link punctuation: w=%d mode=%d input=%s\nexpected=%sactual=%s\n",
+                                opts.width, mode, input, expected, plain ? plain : "");
+                    free(plain);
+                    capture_free(&whole);
+                    capture_free(&fed);
+                    if (failed) return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int test_long_link_margin_contract(void)
 {
 #define LONG_LINK_URL "https://www.clasohlson.com/se/Netatmo-smart-vaderstation-WiFi/p/36-5561?msockid=3054df9ac0a06177121bc900c1fb60c4&utm_source=openai"
@@ -12744,6 +12800,7 @@ int main(int argc, char **argv)
     fails += test_tile_label_color_contract();
     fails += test_runtime_width_autolink_contract();
     fails += test_fallback_link_punctuation_contract();
+    fails += test_link_punctuation_margins();
     fails += test_long_link_margin_contract();
     fails += test_terminal_wrapped_links_contract();
     fails += test_scheme_relative_url_cursor_contract();

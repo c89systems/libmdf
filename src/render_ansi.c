@@ -3488,11 +3488,17 @@ static int ansi_flush_pending_fallback_emit(mdf_impl *impl, mdf_sink *sink)
     return ansi_flush_pending_emit(impl, sink);
 }
 
-static int ansi_emit_pending_fallback_with_char(mdf_impl *impl, mdf_sink *sink, char c)
+static int ansi_emit_fallback_punctuation(mdf_impl *impl, mdf_sink *sink, char c)
 {
-    if (!ansi_pending_link_is(impl, ANSI_LINK_FALLBACK)) {
-        return 0;
+    /* The cursor already includes the destination, whether it is still
+     * pending or a closing emphasis marker just committed it. Only the
+     * punctuation can move. Keep terminal autowrap at zero right margin. */
+    if (!ansi_terminal_link_wrap(impl) && !ansi_word_fits_here(impl, 1, 0)) {
+        if (ansi_flush_pending_fallback_emit(impl, sink) != 0 ||
+            ansi_emit_newline(impl, sink) != 0) return -1;
     }
+    if (!ansi_pending_link_is(impl, ANSI_LINK_FALLBACK))
+        return ansi_emit_visible_chunk(impl, sink, &c, 1);
     if (ansi_pending_emit_append_attached(impl, &c, 1) != 0) {
         mdf_impl_mark_oom(impl);
         return -1;
@@ -9878,7 +9884,7 @@ process_inline_input:
         }
         if (impl->inline_mode == 0 && ansi_pending_link_is(impl, ANSI_LINK_FALLBACK)) {
             if (c == ')' || c == '.') {
-                if (ansi_emit_pending_fallback_with_char(impl, sink, c) != 0) return -1;
+                if (ansi_emit_fallback_punctuation(impl, sink, c) != 0) return -1;
                 continue;
             }
             if (ansi_flush_pending_fallback_emit(impl, sink) != 0) return -1;
@@ -10164,7 +10170,7 @@ reprocess_inline_char:
                 link_punct = (c == '.' || c == ')') && ansi_pending_link_is(impl, ANSI_LINK_FALLBACK);
                 if (ansi_resolve_emph_marker(impl, sink, c) != 0) return -1;
                 if (link_punct && impl->inline_mode == 0) {
-                    if (ansi_emit_visible_chunk(impl, sink, &c, 1) != 0) return -1;
+                    if (ansi_emit_fallback_punctuation(impl, sink, c) != 0) return -1;
                     break;
                 }
                 if (impl->inline_mode != 5) goto process_inline_input;
