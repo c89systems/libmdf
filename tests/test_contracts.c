@@ -9695,7 +9695,8 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     st = render_capture(MDF_FORMAT_HTML, &opts, "*Use:**bold** here*\n\n**See _https://example.com_.** Done\n\n"
                         "***2 * 3 = 6***\n\n*Use:***both*** now*\n\n**Note:***important*** text**\n\n"
                         "_Note:_important_, please_\n\n*foo.*`code` end\n\n*foo.*<https://bar> end\n\n"
-                        "*a **b _c_ d**, e* f\n\n*a **b ***c*** d** e* f\n", 1, &cap);
+                        "*a **b _c_ d**, e* f\n\n*a **b ***c*** d** e* f\n\n"
+                        "__See _src/*.c_, next__ Done\n", 1, &cap);
     fails += expect(st == MDF_OK && !cap.failed, "HTML adjacent nested styles render");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">bold</span>", "HTML inner strong");
     fails += expect_contains(cap.out, "font-style:italic;\"> here</span>", "HTML outer emphasis resumes");
@@ -9720,6 +9721,10 @@ static int test_html_blockquote_nested_emphasis_contract(void)
                              "HTML triple opener after whitespace preserves strong emphasis");
     fails += expect_contains(cap.out, "font-style:italic;\"> e</span>", "HTML resumes italics after nested triple");
     fails += expect_contains(cap.out, "color:rgb(220,220,220);\"> f</span>", "HTML closes all three styles");
+    fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">src/*.c</span>",
+                             "HTML keeps the wildcard inside the filename style");
+    fails += expect_contains(cap.out, "font-weight:700;\">, next</span><span style=\"color:rgb(220,220,220);\"> Done</span>",
+                             "HTML closes italics at the filename and bold before Done");
     capture_free(&cap);
     st = render_capture(MDF_FORMAT_HTML, &opts, "*one**two words* next\n\n"
                         "*[link](url)**bold** and more* next\n\n"

@@ -64,6 +64,17 @@
  {7, 14}, {"foo.", "code", " ", "end", "\n"}},
 {"*foo.*<https://bar> end", 80, 1, 0, 0,
  {7, 20}, {"\033[3m\033[34mfoo.", "\033[0m\033[4m\033[1;34mhttps://bar", "\033[0m ", "end", "\n"}},
+/* A wildcard is literal inside the nested filename. The comma belongs
+ * to the strong span and the final word is outside both spans. */
+{"__See _src/*.c_, next__ Done", 80, 1, 0, 0,
+ {6, 12, 12, 16, 17, 24, 24},
+ {"\033[1m\033[1;37mSee", " ", "\033[0m\033[1m\033[3m\033[1;35msrc/",
+  "\033[0m\033[1m\033[3m\033[1;35m*.c", "\033[0m\033[1m\033[1;37m,", " ", "next",
+  "\033[0m ", "Done", "\n"}},
+{"__See _src/*.c_ next__ Done", 80, 0, 0, 0,
+ {6, 12, 12, 16, 23, 23}, {"See", " ", "src/", "*.c", " ", "next", " ", "Done", "\n"}},
+{"__See _src/*.c_, next__ Done", 80, 0, 5, 0,
+ {6, 12, 12, 16, 24, 24}, {"See", " ", "src/", "*", " ", "next", " ", "Done", "\n"}},
 {"*a **b _c_ d**, e* f", 80, 0, 0, 0,
  {3, 7, 7, 11, 11, 14, 14, 16, 19, 19}, {"a", " ", "b", " ", "c", " ", "d", ",", " ", "e", " ", "f", "\n"}},
 {"_a __b *c* d__, e_ f", 80, 0, 0, 0,

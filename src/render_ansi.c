@@ -116,6 +116,7 @@ static const char *ansi_inline_emphasis_prefix(mdf_impl *impl, int continuation,
 static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, size_t reserve_cols);
 static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len, int literal_brackets);
 static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink *sink);
+static int ansi_resume_outer_style(mdf_impl *impl, const char *closed_style);
 static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, char next);
 static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink);
 static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim);
@@ -8685,29 +8686,30 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
                 if (mdf_word_append(impl, &impl->word, &impl->inline_emph_nested_delim, 1) != 0) return -1;
             }
         }
-        /* An unmatched mixed run recovers its literal word in the
-         * outer span. Only a matched closer (or a rejected empty
-         * opener above) resumes the intervening style. */
-        mdf_word_clear(&impl->emph_word);
-        ansi_clear_nested_emphasis(impl);
-        impl->inline_emph_streaming = 2;
-        return 0;
-    }
-    if (!impl->inline_emph_nested_saw_space) {
-        for (i = 0; i < impl->inline_emph_nested_count; i++) {
+    } else {
+        if (!impl->inline_emph_nested_saw_space) {
+            for (i = 0; i < impl->inline_emph_nested_count; i++) {
+                if (ansi_write_visible_char(impl, sink, impl->inline_emph_nested_delim) != 0) return -1;
+            }
+        }
+        if (impl->emph_word.len > 0 &&
+            ansi_write_visible_source(impl, sink, mdf_text_word(&impl->emph_word)) != 0) {
+            return -1;
+        }
+        for (i = 0; i < impl->inline_emph_nested_close_count; i++) {
             if (ansi_write_visible_char(impl, sink, impl->inline_emph_nested_delim) != 0) return -1;
         }
     }
-    if (impl->emph_word.len > 0 &&
-        ansi_write_visible_source(impl, sink, mdf_text_word(&impl->emph_word)) != 0) {
-        return -1;
-    }
-    for (i = 0; i < impl->inline_emph_nested_close_count; i++) {
-        if (ansi_write_visible_char(impl, sink, impl->inline_emph_nested_delim) != 0) return -1;
-    }
     mdf_word_clear(&impl->emph_word);
-    ansi_clear_nested_emphasis(impl);
     impl->inline_emph_streaming = 2;
+    /* A rejected marker attached to an emitted prefix (e.g. the star
+     * after src/) belongs to that same styled word. An unmatched run
+     * starting a new word still recovers in the outer span. */
+    if (impl->word.emitted && impl->inline_emph_parent_count && !impl->inline_emph_nested_saw_space) {
+        ansi_leave_nested_style(impl, 0);
+        return ansi_resume_outer_style(impl, NULL);
+    }
+    ansi_clear_nested_emphasis(impl);
     return 0;
 }
 
@@ -10319,6 +10321,7 @@ ansi_case5_content:
                     break;
                 } else if (c == impl->inline_emph_delim) {
                     if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
+                    if (c == impl->inline_emph_nested_delim) goto ansi_case5_reprocess;
                     if (ansi_inline_handle_streamed_emphasis_delim(impl, sink, after_link) != 0) return -1;
                     break;
                 }
