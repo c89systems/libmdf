@@ -31,6 +31,11 @@ ansi testdata/table-corpus/escaped-code-pipes.md 120
 ansi testdata/table-corpus/escaped-code-pipes.md 20
 ansi testdata/table-corpus/escaped-code-pipes.md 40
 ansi testdata/table-corpus/escaped-code-pipes.md 80
+ansi testdata/wrap-boundaries.md 20
+ansi testdata/wrap-boundaries.md 40
+ansi testdata/wrap-boundaries.md 80
+ansi testdata/wrap-boundaries.md 100
+ansi testdata/wrap-boundaries.md 120
 html testdata/10x.md
 html testdata/parity-regressions/intraword-underscores.md
 html testdata/parity__nbsp.md

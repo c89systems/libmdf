@@ -351,7 +351,6 @@ static int check_corpus_file(const char *input, int extended)
     for (row = 0; rc == 0 && row < 2; row++) {
         opts.table_buffer_mode = row ? MDF_TABLE_BUFFER_ROW : MDF_TABLE_BUFFER_FULL;
         for (i = 0; rc == 0 && i < sizeof(widths) / sizeof(widths[0]); i++) {
-            if (!extended && widths[i] != 80) continue;
             opts.width = widths[i];
             for (j = 0; rc == 0 && j < sizeof(wires) / sizeof(wires[0]); j++) {
                 if (!extended && wires[j] != MDF_TABLE_WIRE_LINE) continue;

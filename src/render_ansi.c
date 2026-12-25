@@ -6951,6 +6951,7 @@ static int ansi_emit_plain_url_link_label(mdf_impl *impl, mdf_sink *sink,
                                           const ansi_link_label_style *style)
 {
     ansi_sim_style sim_style;
+    size_t remaining_cols;
     size_t off;
     int emitted_style;
 
@@ -6986,6 +6987,7 @@ static int ansi_emit_plain_url_link_label(mdf_impl *impl, mdf_sink *sink,
         return ansi_sim_emit_inputs(impl, sink, &input, 1);
     }
     off = 0;
+    remaining_cols = visible_cols(text, text_len);
     emitted_style = 0;
     while (off < text_len) {
         size_t rem_len;
@@ -6998,16 +7000,17 @@ static int ansi_emit_plain_url_link_label(mdf_impl *impl, mdf_sink *sink,
         if (impl->opts.width <= 0) {
             split = rem_len;
         } else {
-            avail = impl->opts.width - impl->ansi_col;
-            if (avail <= 0) {
+            avail = impl->opts.width - impl->ansi_col - ansi_left_margin_due(impl);
+            if (avail <= 0 && impl->ansi_col > ansi_current_rendered_prefix_width(impl)) {
                 if (ansi_emit_newline(impl, sink) != 0) return -1;
-                /* ansi_emit_newline resets terminal styles.  This label can
-                 * continue on the next row, so its link styling must be
-                 * emitted again with the next visible decision. */
                 emitted_style = 0;
-                continue;
+                avail = impl->opts.width - impl->ansi_col - ansi_left_margin_due(impl);
             }
-            if ((int)visible_cols(text + off, rem_len) <= avail) {
+            /* Mandatory quote markers may fill even a fresh row. Repeating
+             * them cannot gain space. Advance at least one base plus its
+             * marks, as for an oversized ordinary word. */
+            if (avail < 1) avail = 1;
+            if (remaining_cols <= (size_t)avail) {
                 split = off == 0 ? ansi_link_label_scheme_prefix_len(text, text_len) : 0;
                 if (split == 0) {
                     split = rem_len;
@@ -7034,8 +7037,10 @@ static int ansi_emit_plain_url_link_label(mdf_impl *impl, mdf_sink *sink,
         } else if (ansi_emit_visible_chunk(impl, sink, text + off, split) != 0) {
             return -1;
         }
+        if (split == rem_len) break;
+        remaining_cols -= visible_cols(text + off, split);
         off += split;
-        if (off < text_len && wrapped) {
+        if (wrapped) {
             if (ansi_emit_newline(impl, sink) != 0) return -1;
             /* The line break resets SGR, including the link label style. */
             emitted_style = 0;

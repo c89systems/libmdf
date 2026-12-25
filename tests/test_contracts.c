@@ -303,8 +303,8 @@ static mdf_status render_capture(mdf_format format, mdf_options *opts,
     return render_capture_limited(format, opts, markdown, chunk, 0, cap);
 }
 
-static mdf_status incremental_capture_format(mdf_format format, mdf_options *opts, const char *markdown,
-                                             size_t fragment, capture *cap)
+static mdf_status incremental_capture_limited(mdf_format format, mdf_options *opts, const char *markdown,
+                                              size_t fragment, size_t write_limit, capture *cap)
 {
     mdf *inst;
     mdf_sink sink;
@@ -315,6 +315,7 @@ static mdf_status incremental_capture_format(mdf_format format, mdf_options *opt
 
     inst = NULL;
     memset(cap, 0, sizeof(*cap));
+    cap->write_limit = write_limit;
     opts->write_trace.userdata = cap;
     opts->write_trace.emit = capture_trace;
     sink.userdata = cap;
@@ -341,6 +342,12 @@ static mdf_status incremental_capture_format(mdf_format format, mdf_options *opt
         inst->destroy(inst);
     }
     return st;
+}
+
+static mdf_status incremental_capture_format(mdf_format format, mdf_options *opts, const char *markdown,
+                                             size_t fragment, capture *cap)
+{
+    return incremental_capture_limited(format, opts, markdown, fragment, 0, cap);
 }
 
 static mdf_status incremental_capture(mdf_options *opts, const char *markdown,
@@ -2066,6 +2073,103 @@ static int test_one_column_continuations(void)
     fails += expect_trace_matches_writes(&cap, "narrow link trace matches writes");
     capture_free(&cap);
     return fails;
+}
+
+/* A repeated prefix must never turn a short document into unlimited
+ * output. Even one glyph per line fits this budget with room for style
+ * resets, OSC8 links, margins and nested quote markers on every line.
+ * The separate CTest timeout also catches loops that stop writing. */
+static int check_wrap_progress(mdf_options *opts, const char *input, const char *payload)
+{
+    capture whole;
+    capture fed;
+    size_t limit;
+    size_t i;
+    size_t n;
+    char *plain;
+    int failed;
+
+    limit = 16 * strlen(input);
+    failed = render_capture_limited(MDF_FORMAT_ANSI, opts, input, strlen(input), limit, &whole) != MDF_OK;
+    failed |= incremental_capture_limited(MDF_FORMAT_ANSI, opts, input, 1, limit, &fed) != MDF_OK;
+    if (!failed) {
+        failed |= expect_trace_matches_writes(&whole, "whole wrap trace");
+        failed |= expect_trace_matches_writes(&fed, "bytewise wrap trace");
+        failed |= expect_capture_writes_equal(&fed, &whole, "wrap decisions across feeds");
+        /* Remove only layout bytes. A loop guard that silently drops
+         * the word or the rest of the document must also fail. */
+        plain = whole.out ? strip_ansi(whole.out) : NULL;
+        n = 0;
+        if (plain) {
+            for (i = 0; plain[i]; i++)
+                if (plain[i] != '>' && plain[i] != ' ' && plain[i] != '\n') plain[n++] = plain[i];
+            plain[n] = '\0';
+        }
+        /* Inline code and autolinks may elide their labels at narrow widths. */
+        failed |= !plain || n < 3 || strcmp(plain + n - 3, "END") != 0;
+        if (plain && !strstr(plain, payload ? payload : "hello"))
+            failed |= payload != NULL || strstr(plain, "…") == NULL;
+        free(plain);
+    }
+    if (failed)
+        fprintf(stderr, "wrap progress: w=%d margins=%d/%d ansi=%d osc8=%d writes=%lu/%lu limit=%lu input=%s\n",
+                opts->width, opts->margin_left, opts->margin_right, opts->ansi_mode, opts->osc8,
+                (unsigned long)whole.write_count, (unsigned long)fed.write_count, (unsigned long)limit, input);
+    capture_free(&whole);
+    capture_free(&fed);
+    return failed;
+}
+
+static int test_wrap_progress(void)
+{
+    static const char *const prefixes[] = {
+        "", "> ", "> a\n> > ", "> > > ", "- ", "100. ", "- [x] ", "> - ", "##### ", "> ### "
+    };
+    static const struct { const char *markdown; const char *payload; } words[] = {
+        {"[https://a.com](x)", "https://a.com"},
+        {"[https://界́.com](x)", "https://界́.com"},
+        {"https://a.com", "https://a.com"},
+        {"[hello](x)", "hello"}, {"[**hello** there](x)", "hellothere"},
+        {"*hello*", "hello"}, {"**a界́b**", "a界́b"}, {"one!two", "one!two"},
+        {"`hello`", NULL}, {"<https://hello.com>", NULL}, {"plain text", "plaintext"},
+        {"***Use:**“yes”** now*** end", "Use:“yes”nowend"},
+        {"***Use:*«yes»* now*** end", "Use:«yes»nowend"},
+        {"***例：**「はい」** 次*** end", "例：「はい」次end"},
+        {"***Use:**（yes）** now*** end", "Use:（yes）nowend"},
+        {"***Wait!**” b* next", "Wait!”bnext"},
+        {"***2 * 3 = 6***", "2*3=6"}
+    };
+    static const int margins[][2] = {{0, 1}, {2, 1}, {0, 0}};
+    static const int columns[] = {3, 4, 5, 6, 7, 8, 12, 20, 40, 80, 100, 120};
+    mdf_options opts;
+    char input[160];
+    size_t p;
+    size_t w;
+    size_t m;
+    size_t c;
+    int mode;
+
+    mdf_options_init(&opts);
+    for (p = 0; p < sizeof(prefixes) / sizeof(prefixes[0]); p++) {
+        for (w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
+            if (strlen(prefixes[p]) + strlen(words[w].markdown) + sizeof("\n\nEND") > sizeof(input))
+                return expect(0, "wrap progress fixture fits");
+            sprintf(input, "%s%s\n\nEND", prefixes[p], words[w].markdown);
+            for (m = 0; m < sizeof(margins) / sizeof(margins[0]); m++) {
+                opts.margin_left = margins[m][0];
+                opts.margin_right = margins[m][1];
+                for (c = 0; c < sizeof(columns) / sizeof(columns[0]); c++) {
+                    opts.width = columns[c] + opts.margin_left + opts.margin_right;
+                    for (mode = 0; mode < 3; mode++) {
+                        opts.ansi_mode = mode ? MDF_ANSI_ON : MDF_ANSI_OFF;
+                        opts.osc8 = mode == 2;
+                        if (check_wrap_progress(&opts, input, words[w].payload)) return 1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
 }
 
 static int test_punctuation_display_columns(void)
@@ -12260,10 +12364,11 @@ int main(int argc, char **argv)
 {
     int fails;
 
+    if (argc == 2 && strcmp(argv[1], "--wrap-progress") == 0) return test_wrap_progress();
     if (argc == 2 && strcmp(argv[1], "--memory") == 0) {
         contract_memory_checks = 1;
     } else if (argc != 1) {
-        fprintf(stderr, "usage: test_contracts [--memory]\n");
+        fprintf(stderr, "usage: test_contracts [--memory|--wrap-progress]\n");
         return 2;
     }
     fails = test_ansi_decision_goldens(1);

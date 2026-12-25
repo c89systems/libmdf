@@ -96,10 +96,13 @@ gate even if AFL++ reaches its time limit normally. Runs and reproducers remain
 under `build/fuzz/runs/`.
 
 The native suite runs every Markdown corpus input through source callbacks
-and incremental feeds, with a flush after each fragment. It covers ANSI
-and HTML in both table modes. Isolated PTYs exercise OSC8 on, off and auto
-with supported and unsupported terminal profiles. `make test-corpus` also exercises widths
-20, 40, 80, 100 and 120 with each ANSI table wire style. It tests every
+and incremental feeds, with a flush after each fragment. It covers ANSI at
+20, 40, 80, 100 and 120 columns and HTML in both table modes. The separate
+`wrap_progress` test also exercises content widths down to three columns.
+It limits sink writes per input, checks the visible payload and final word,
+and compares source and bytewise writes with their traces. Isolated PTYs
+exercise OSC8 on, off and auto with supported and unsupported terminal
+profiles. `make test-corpus` adds every ANSI table wire style. It tests every
 built-in theme and boring mode independently of the layout matrix. A separate
 ANSI-off pass checks plain input filtering and token handling in both table
 modes at width 80, using the same six fragment sizes.

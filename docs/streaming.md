@@ -166,7 +166,10 @@ do not spend the text word's byte budget. For longer words, each hard-wrapped pi
 room for its prefix. A positive margin reserves that space even when deciding
 whether to split the word. If hanging indentation would leave no room for
 text, the continuation omits that indentation and keeps the left margin
-and any quote markers. At width 8 with margins 2 and 1, `- [x] text`
+and any quote markers. If the quote markers alone fill the available
+width, each continuation still advances by at least one base character
+and its combining marks. This can exceed the requested width. At width
+8 with margins 2 and 1, `- [x] text`
 fills the five available columns with `- [x]` and puts `text` on the next
 line. With `- [x] foo!abc`, the renderer emits `foo!` when it sees `a`.
 That leaves one column, so `abc` starts a new line at its word boundary.

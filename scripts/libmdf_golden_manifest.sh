@@ -111,6 +111,16 @@ printf '%s\n' '# name input args...'
 emit_fixture comprehensive testdata/deck-corpus/comprehensive.md
 emit_fixture mixed-layout tests/golden-fixtures/mixed-layout.md
 emit_fixture container-charts tests/golden-fixtures/container-charts.md
+# Below, at and above the four-column nested quote prefix, then the
+# standard corpus widths. A positive right margin forces hard wrapping.
+for width in 4 5 6 20 40 80 100 120; do
+  right=0
+  if [ "$width" -lt 20 ]; then right=1; fi
+  emit_case "wrap-boundaries.ansi.styled.w$width.margin-l0-r$right" testdata/wrap-boundaries.md \
+    --ansi -w "$width" --margin-left 0 --margin-right "$right"
+  emit_case "wrap-boundaries.ansi.boring.w$width.margin-l0-r$right" testdata/wrap-boundaries.md \
+    --ansi --boring -w "$width" --margin-left 0 --margin-right "$right"
+done
 # Long plain URLs: natural terminal continuation at zero right margin, plus
 # a positive-right-margin control. Every case also checks incremental decisions.
 for width in 30 80; do
