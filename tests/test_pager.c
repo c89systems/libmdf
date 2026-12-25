@@ -3195,6 +3195,8 @@ static int check_repeated_resize(int compact)
         /* The first 512-byte read ends inside a word. At 30 and 50
          * columns different amounts of text await a wrap decision. */
         "abcd ", "abcd", "\033[7mabcd\033[27m", { 30, 50, 30, 50, 30 }
+    }, tabbed = {
+        "abc ", "abc", "\033[7mabc\033[27m", { 24, 32, 24, 32, 24 }
     };
     capture out;
     struct winsize size;
@@ -3218,13 +3220,15 @@ static int check_repeated_resize(int compact)
     rc = -1;
     mode = 0;
     stage = "repeated passage fixture";
-    for (mode = 0; mode < 5; mode++) {
+    for (mode = 0; mode < 7; mode++) {
         const struct resize_passage *passage;
+        const char *prefix;
         int repetitions;
         size_t chunk;
         mdf_pager_format format;
 
         passage = &paragraph;
+        prefix = "";
         repetitions = compact ? 500 : 5000;
         target = compact ? (mode == 3 ? 51 : 21) : 101;
         chunk = mode == 2 ? 3 : 509;
@@ -3235,9 +3239,18 @@ static int check_repeated_resize(int compact)
             target = 111;
             chunk = 512;
             format = MDF_PAGER_FORMAT_TEXT;
+        } else if (mode >= 5) {
+            /* The tab expands to one or six spaces. Exercise a later
+             * row and the first match immediately after the tab. */
+            passage = &tabbed;
+            prefix = "abcdefghij abcdefghijklmno\t";
+            repetitions = 100;
+            target = mode == 5 ? 25 : 3;
+            format = MDF_PAGER_FORMAT_TEXT;
         }
         if (snprintf(path, sizeof(path), LIBMDF_TEST_SCRATCH_DIR "/pager-repeated-XXXXXX") >= (int)sizeof(path) ||
             (fd = mkstemp(path)) < 0) goto done;
+        if (write_all(fd, prefix, strlen(prefix)) != 0) goto done;
         for (i = 0; i < repetitions; i++)
             if (write_all(fd, passage->text, strlen(passage->text)) != 0) goto done;
         if (close(fd) != 0) goto done;
@@ -3281,7 +3294,8 @@ static int check_repeated_resize(int compact)
         for (step = 0; step < 4; step++) {
             stage = "duplicate context retains its source occurrence after resize";
             size.ws_col = passage->widths[step + 1];
-            if (passage == &words) snprintf(marker, sizeof(marker), "  %d/%d", target, repetitions);
+            if (passage == &tabbed) snprintf(marker, sizeof(marker), "  %d/102", target);
+            else if (passage == &words) snprintf(marker, sizeof(marker), "  %d/%d", target, repetitions);
             else snprintf(marker, sizeof(marker), "  %d/", target);
             clear_capture(&out);
             if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||

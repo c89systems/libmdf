@@ -90,6 +90,7 @@ typedef struct mdf_pager_anchor {
     uint64_t text_offset;
     uint64_t replay_text_offset;
     int replayed;
+    int literal;
     int complete_cache;
 } mdf_pager_anchor;
 
@@ -99,6 +100,11 @@ typedef struct mdf_pager_origin {
     uint64_t source_offset;
     uint64_t text_offset;
 } mdf_pager_origin;
+
+typedef struct mdf_pager_tab {
+    size_t cache_end;
+    uint64_t source_end;
+} mdf_pager_tab;
 
 typedef struct mdf_pager_markdown_sanitizer {
     char pending_utf8[4];
@@ -140,6 +146,9 @@ typedef struct mdf_pager_view {
     mdf_pager_origin *origins;
     size_t origin_count;
     size_t origin_cap;
+    mdf_pager_tab *tabs;
+    size_t tab_count;
+    size_t tab_cap;
     mdf_pager_query *query;
     mdf_pager_search *search;
     size_t query_column;
@@ -1391,6 +1400,13 @@ static int mdf_pager_view_evict_batch(mdf_pager_view *view)
         if (view->soft_wraps[j] >= drop) view->soft_wraps[kept++] = view->soft_wraps[j] - drop;
     }
     view->soft_wrap_len = kept;
+    kept = 0;
+    for (j = 0; j < view->tab_count; j++) {
+        if (view->tabs[j].cache_end <= drop) continue;
+        view->tabs[kept] = view->tabs[j];
+        view->tabs[kept++].cache_end -= drop;
+    }
+    view->tab_count = kept;
     return 1;
 }
 
@@ -1415,6 +1431,8 @@ static int mdf_pager_view_make_room(void *userdata, size_t incoming)
         if (view->bytes.data != NULL) view->bytes.data[view->bytes.len] = '\0';
         while (view->soft_wrap_len > 0 && view->soft_wraps[view->soft_wrap_len - 1] >= view->bytes.len)
             view->soft_wrap_len--;
+        while (view->tab_count && view->tabs[view->tab_count - 1].cache_end > view->bytes.len)
+            view->tab_count--;
         view->full = 1;
         view->bytes.discard = 1;
     }
@@ -1462,15 +1480,39 @@ static size_t mdf_pager_literal_bytes(unsigned char byte, unsigned long cp, size
     return len;
 }
 
+/* Tab expansion is the only width-dependent change to literal text length.
+ * Start subsequent rows at a new source fence. Keep the same fence for
+ * selections later on this row, only while the row is cached. */
+static int mdf_pager_after_tab(mdf_pager_view *view, uint64_t source_end)
+{
+    mdf_pager_tab *tab;
+
+    view->input_offset = source_end;
+    view->input_text_offset = view->text_count;
+    if (view->bytes.discard) return 0;
+    if (view->tab_count == view->tab_cap) {
+        tab = (mdf_pager_tab *)mdf_pager_array_grow(&view->allocator, view->tabs,
+            &view->tab_cap, 16, view->tab_count + 1, view->byte_limit, sizeof(*tab));
+        if (tab == NULL) return -1;
+        view->tabs = tab;
+    }
+    tab = &view->tabs[view->tab_count++];
+    tab->cache_end = view->bytes.len;
+    tab->source_end = source_end;
+    return 0;
+}
+
 static int mdf_pager_reflow_chunk(mdf_pager_reflow_state *reflow, const char *src, size_t len)
 {
     size_t i;
     mdf_pager_view *view;
+    uint64_t source_start;
     int width;
     int styled;
     int col;
 
     view = reflow->view;
+    source_start = view->input_offset;
     width = reflow->width;
     styled = reflow->styled;
     col = reflow->col;
@@ -1524,6 +1566,7 @@ static int mdf_pager_reflow_chunk(mdf_pager_reflow_state *reflow, const char *sr
                 col++;
             }
             i++;
+            if (!styled && mdf_pager_after_tab(view, source_start + i) != 0) return -1;
             continue;
         }
         {
@@ -1556,6 +1599,10 @@ static int mdf_pager_reflow_chunk(mdf_pager_reflow_state *reflow, const char *sr
         i += unit_len;
     }
     reflow->col = col;
+    if (!styled) {
+        view->input_offset = source_start + len;
+        view->input_text_offset = view->text_count;
+    }
     return 0;
 }
 
@@ -1573,6 +1620,7 @@ static void mdf_pager_view_destroy(mdf_pager_view *view)
     mdf_free_mem(&view->allocator, view->lines, view->line_cap * sizeof(*view->lines));
     mdf_free_mem(&view->allocator, view->soft_wraps, view->soft_wrap_cap * sizeof(*view->soft_wraps));
     mdf_free_mem(&view->allocator, view->origins, view->origin_cap * sizeof(*view->origins));
+    mdf_free_mem(&view->allocator, view->tabs, view->tab_cap * sizeof(*view->tabs));
     memset(view, 0, sizeof(*view));
 }
 
@@ -1701,7 +1749,8 @@ static mdf_pager_query_match mdf_pager_search_cached_match(const mdf_pager_view 
 /* Keep at most 128 visible bytes around a passage. Include preceding context
  * so a continuation row can still identify its source paragraph after reflow.
  * Blank lines bound paragraphs; terminal soft wraps add no searchable bytes. */
-static int mdf_pager_anchor_capture(mdf_pager_anchor *anchor, const mdf_pager_view *view, size_t raw_offset)
+static int mdf_pager_anchor_capture(mdf_pager_anchor *anchor, const mdf_pager_view *view,
+                                    size_t raw_offset, int literal)
 {
     size_t at;
     size_t start;
@@ -1711,6 +1760,28 @@ static int mdf_pager_anchor_capture(mdf_pager_anchor *anchor, const mdf_pager_vi
     size_t row_start;
     mdf_pager_origin origin;
 
+    row = mdf_pager_view_line_for_offset(view, raw_offset);
+    origin = row < view->origin_count ? view->origins[row] : view->row_origin;
+    anchor->source_offset = origin.source_offset;
+    anchor->complete_cache = view->eof_known && view->first_line == 0 && view->line_count >= view->total_lines;
+    anchor->literal = literal;
+    if (literal) {
+        /* Within a literal row only tabs can move subsequent bytes.
+         * Context matching would mistake a changed tab stop for an
+         * entirely different passage. */
+        anchor->text_offset = origin.text_offset + (raw_offset - view->lines[row]);
+        for (i = view->tab_count; i; i--) {
+            const mdf_pager_tab *tab;
+
+            tab = &view->tabs[i - 1];
+            if (tab->cache_end <= view->lines[row]) break;
+            if (tab->cache_end > raw_offset) continue;
+            anchor->source_offset = tab->source_end;
+            anchor->text_offset = raw_offset - tab->cache_end;
+            break;
+        }
+        return 0;
+    }
     at = 0;
     while (at < view->searchable.len && view->search_offsets[at] < raw_offset) at++;
     start = at > 64 ? at - 64 : 0;
@@ -1727,13 +1798,9 @@ static int mdf_pager_anchor_capture(mdf_pager_anchor *anchor, const mdf_pager_vi
     while (end < view->searchable.len && end > at &&
            ((unsigned char)view->searchable.data[end] & 0xc0) == 0x80) end--;
     anchor->prefix = at - start;
-    row = mdf_pager_view_line_for_offset(view, raw_offset);
-    origin = row < view->origin_count ? view->origins[row] : view->row_origin;
     row_start = at;
     while (row_start != 0 && view->search_offsets[row_start - 1] >= view->lines[row]) row_start--;
-    anchor->source_offset = origin.source_offset;
     anchor->text_offset = origin.text_offset + (at - row_start);
-    anchor->complete_cache = view->eof_known && view->first_line == 0 && view->line_count >= view->total_lines;
     anchor->text.len = 0;
     return end > start ? mdf_pager_buffer_append(&anchor->text, view->searchable.data + start, end - start) : 0;
 }
@@ -1756,6 +1823,10 @@ static int mdf_pager_anchor_find(const mdf_pager_anchor *anchor, const mdf_pager
         MDF_PAGER_POSITION_MAX : anchor->replay_text_offset + anchor->text_offset;
     expected = target <= first ? 0 : (target - first < view->searchable.len ?
         (size_t)(target - first) : view->searchable.len);
+    if (anchor->literal) {
+        *offset = expected;
+        return target >= first && target < view->retained_text_end;
+    }
     start = expected > anchor->prefix ? expected - anchor->prefix : 0;
     context = anchor->text;
     found = mdf_pager_view_find_anchor(view, &context, start, &start);
@@ -2627,7 +2698,7 @@ static mdf_status mdf_pager_document_read(mdf_pager_document *doc, size_t max_by
         len = 1;
     } else len = doc->source_eof ? 0 : doc->source->read(doc->source->userdata, chunk, cap, &err);
     if (err != 0 || len > cap) return MDF_ERROR_IO;
-    doc->view->input_offset = doc->word_wrap ? mdf_pager_literal_offset(doc) : doc->offset;
+    doc->view->input_offset = doc->markdown ? doc->offset : mdf_pager_literal_offset(doc);
     doc->view->input_text_offset = doc->view->text_count;
     doc->offset += len;
     if (doc->markdown) {
@@ -2989,7 +3060,7 @@ static mdf_status mdf_pager_document_reflow(mdf_pager_document *doc, mdf_pager_a
          * that could evict the passage from a small cache before anchoring. */
         if (anchor->replayed && doc->view->text_count >= anchor->replay_text_offset &&
             doc->view->text_count - anchor->replay_text_offset >= anchor->text_offset &&
-            doc->view->text_count - anchor->replay_text_offset - anchor->text_offset >= 64 &&
+            doc->view->text_count - anchor->replay_text_offset - anchor->text_offset >= (anchor->literal ? 1u : 64u) &&
             doc->view->text_count != checked_text_count) {
             /* Fragmented input can leave the same word undecided for many
              * feeds. Reindex only when visible output actually advances. */
@@ -3131,7 +3202,7 @@ static mdf_status mdf_pager_document_resize(mdf_pager_document *doc, uint64_t *t
         mdf_pager_search_cached_match(view, search, search->selected);
     raw_offset = view->lines[(size_t)(*top - view->first_line)];
     st = MDF_ERROR_NOMEM;
-    if (mdf_pager_anchor_capture(&viewport, view, raw_offset) != 0) goto done;
+    if (mdf_pager_anchor_capture(&viewport, view, raw_offset, !doc->markdown) != 0) goto done;
     if (have_selection) {
         if (selected.start.row < view->first_line || selected.start.row >= view->first_line + view->line_count) {
             old_top = selected.start.row > 2 ? selected.start.row - 2 : 0;
@@ -3145,7 +3216,7 @@ static mdf_status mdf_pager_document_resize(mdf_pager_document *doc, uint64_t *t
         }
         raw_offset = mdf_pager_search_offset(view, selected.start);
         st = MDF_ERROR_NOMEM;
-        if (mdf_pager_anchor_capture(&selected_anchor, view, raw_offset) != 0) goto done;
+        if (mdf_pager_anchor_capture(&selected_anchor, view, raw_offset, !doc->markdown) != 0) goto done;
     }
     search->have_selection = 0;
     doc->anchors[0] = &viewport;
