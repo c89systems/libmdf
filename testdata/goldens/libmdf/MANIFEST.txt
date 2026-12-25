@@ -183,10 +183,28 @@ quote-emphasis.ansi.styled.w100.margin-l0-r0 testdata/quote-emphasis.md --ansi -
 quote-emphasis.ansi.boring.w100.margin-l0-r0 testdata/quote-emphasis.md --ansi --boring -w 100 --margin-left 0 --margin-right 0
 quote-emphasis.ansi.styled.w120.margin-l0-r0 testdata/quote-emphasis.md --ansi -w 120 --margin-left 0 --margin-right 0
 quote-emphasis.ansi.boring.w120.margin-l0-r0 testdata/quote-emphasis.md --ansi --boring -w 120 --margin-left 0 --margin-right 0
+emphasis-closures.ansi.styled.w4.margin-l0-r1 testdata/emphasis-closures.md --ansi -w 4 --margin-left 0 --margin-right 1
+emphasis-closures.ansi.boring.w4.margin-l0-r1 testdata/emphasis-closures.md --ansi --boring -w 4 --margin-left 0 --margin-right 1
+emphasis-closures.ansi.styled.w5.margin-l0-r1 testdata/emphasis-closures.md --ansi -w 5 --margin-left 0 --margin-right 1
+emphasis-closures.ansi.boring.w5.margin-l0-r1 testdata/emphasis-closures.md --ansi --boring -w 5 --margin-left 0 --margin-right 1
+emphasis-closures.ansi.styled.w6.margin-l0-r1 testdata/emphasis-closures.md --ansi -w 6 --margin-left 0 --margin-right 1
+emphasis-closures.ansi.boring.w6.margin-l0-r1 testdata/emphasis-closures.md --ansi --boring -w 6 --margin-left 0 --margin-right 1
+emphasis-closures.ansi.styled.w20.margin-l0-r0 testdata/emphasis-closures.md --ansi -w 20 --margin-left 0 --margin-right 0
+emphasis-closures.ansi.boring.w20.margin-l0-r0 testdata/emphasis-closures.md --ansi --boring -w 20 --margin-left 0 --margin-right 0
+emphasis-closures.ansi.styled.w40.margin-l0-r0 testdata/emphasis-closures.md --ansi -w 40 --margin-left 0 --margin-right 0
+emphasis-closures.ansi.boring.w40.margin-l0-r0 testdata/emphasis-closures.md --ansi --boring -w 40 --margin-left 0 --margin-right 0
+emphasis-closures.ansi.styled.w80.margin-l0-r0 testdata/emphasis-closures.md --ansi -w 80 --margin-left 0 --margin-right 0
+emphasis-closures.ansi.boring.w80.margin-l0-r0 testdata/emphasis-closures.md --ansi --boring -w 80 --margin-left 0 --margin-right 0
+emphasis-closures.ansi.styled.w100.margin-l0-r0 testdata/emphasis-closures.md --ansi -w 100 --margin-left 0 --margin-right 0
+emphasis-closures.ansi.boring.w100.margin-l0-r0 testdata/emphasis-closures.md --ansi --boring -w 100 --margin-left 0 --margin-right 0
+emphasis-closures.ansi.styled.w120.margin-l0-r0 testdata/emphasis-closures.md --ansi -w 120 --margin-left 0 --margin-right 0
+emphasis-closures.ansi.boring.w120.margin-l0-r0 testdata/emphasis-closures.md --ansi --boring -w 120 --margin-left 0 --margin-right 0
 quote-blocks.html.styled testdata/quote-blocks.md --html --external-font
 quote-blocks.html.boring testdata/quote-blocks.md --html --external-font --boring
 quote-emphasis.html.styled testdata/quote-emphasis.md --html --external-font
 quote-emphasis.html.boring testdata/quote-emphasis.md --html --external-font --boring
+emphasis-closures.html.styled testdata/emphasis-closures.md --html --external-font
+emphasis-closures.html.boring testdata/emphasis-closures.md --html --external-font --boring
 terminal-wrapped-links.ansi.styled.w30.margin-l0-r0 tests/golden-fixtures/terminal-wrapped-links.md --ansi -w 30 --margin-left 0 --margin-right 0
 terminal-wrapped-links.ansi.boring.w30.margin-l0-r0 tests/golden-fixtures/terminal-wrapped-links.md --ansi --boring -w 30 --margin-left 0 --margin-right 0
 terminal-wrapped-links.ansi.styled.w30.margin-l2-r0 tests/golden-fixtures/terminal-wrapped-links.md --ansi -w 30 --margin-left 2 --margin-right 0

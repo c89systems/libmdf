@@ -91,8 +91,6 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     impl->ansi_pending_emit_offsets_len = 0;
     impl->ansi_pending_emit_start_col = 0;
     impl->ansi_pending_emit_valid = 0;
-    impl->ansi_pending_autolink_emit_valid = 0;
-    impl->ansi_pending_fallback_emit_valid = 0;
     impl->ansi_pending_link_len = 0;
     impl->ansi_pending_link_kind = 0;
     impl->ansi_pending_link_close_len = 0;

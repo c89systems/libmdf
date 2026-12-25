@@ -113,7 +113,7 @@ emit_fixture mixed-layout tests/golden-fixtures/mixed-layout.md
 emit_fixture container-charts tests/golden-fixtures/container-charts.md
 # Below, at and above the four-column nested quote prefix, then the
 # standard corpus widths. A positive right margin forces hard wrapping.
-for fixture in wrap-boundaries inline-boundaries quote-blocks quote-emphasis; do
+for fixture in wrap-boundaries inline-boundaries quote-blocks quote-emphasis emphasis-closures; do
   for width in 4 5 6 20 40 80 100 120; do
     right=0
     if [ "$width" -lt 20 ]; then right=1; fi
@@ -124,7 +124,7 @@ for fixture in wrap-boundaries inline-boundaries quote-blocks quote-emphasis; do
   done
 done
 # External fonts keep the exact HTML structure readable in these snapshots.
-for fixture in quote-blocks quote-emphasis; do
+for fixture in quote-blocks quote-emphasis emphasis-closures; do
   emit_case "$fixture.html.styled" "testdata/$fixture.md" --html --external-font
   emit_case "$fixture.html.boring" "testdata/$fixture.md" --html --external-font --boring
 done

@@ -254,8 +254,6 @@ typedef struct mdf_impl {
     int ansi_pending_emit_start_col;
     int ansi_pending_emit_valid;
     int ansi_pending_emit_leading_space;
-    int ansi_pending_autolink_emit_valid;
-    int ansi_pending_fallback_emit_valid;
     char *ansi_pending_link;
     size_t ansi_pending_link_len;
     size_t ansi_pending_link_cap;

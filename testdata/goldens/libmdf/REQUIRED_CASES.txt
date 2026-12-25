@@ -1,5 +1,13 @@
 # Required golden coverage. ANSI cases need both styles at the given width and optional right margin (default 0).
 ansi testdata/centaur-post.md 20
+ansi testdata/emphasis-closures.md 4 1
+ansi testdata/emphasis-closures.md 5 1
+ansi testdata/emphasis-closures.md 6 1
+ansi testdata/emphasis-closures.md 20
+ansi testdata/emphasis-closures.md 40
+ansi testdata/emphasis-closures.md 80
+ansi testdata/emphasis-closures.md 100
+ansi testdata/emphasis-closures.md 120
 ansi testdata/frontmatter2.md 20
 ansi testdata/future/linkify.md 100
 ansi testdata/future/linkify.md 120
@@ -64,6 +72,7 @@ ansi testdata/wrap-boundaries.md 80
 ansi testdata/wrap-boundaries.md 100
 ansi testdata/wrap-boundaries.md 120
 html testdata/10x.md
+html testdata/emphasis-closures.md
 html testdata/parity-regressions/intraword-underscores.md
 html testdata/parity__nbsp.md
 html testdata/quote-blocks.md

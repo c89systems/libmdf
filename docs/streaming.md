@@ -230,6 +230,13 @@ after punctuation can still open nested text as in `*Use:**(bold)** now*`.
 In `***Use:**“yes”** now***`, the opening quote after the colon and
 stars confirms the nested span. A closing quote at the same position
 instead confirms a partial closer.
+
+In `**Use _** here`, the space after the closing pair confirms that the
+underscore is literal. The renderer emits it in bold and leaves `here`
+plain. In `**Use _**“wow”**_ end** now`, the opening quote starts nested
+text instead. The decision uses the two marker counts and the next
+character, including when its UTF-8 bytes arrive in separate feeds.
+
 Unicode whitespace also permits an opener before punctuation. In
 `*first **(beta)** end* next`, the nonbreaking space (U+00A0) prevents
 the stars from closing the outer italics. The second star commits
@@ -246,6 +253,11 @@ In `*[link](https://example.com)**bold** and more* next`, the link still counts 
 preceding text once it has been emitted. The first star after the link
 settles the visible destination when OSC8 is off. The pair opens
 nested strong emphasis, and `and more` resumes italics.
+For `*see (**[link](https://example.com)**) now*.` with OSC8 off, the first
+closing star settles a pending destination. Once it reaches the sink,
+later punctuation belongs to the text that follows it. The final period
+leaves with `now`, outside the emphasis style.
+
 In `*See <https://a>.**bold** rest* more`, the period can leave with the
 address. It still counts as punctuation before the nested opener. When
 a visible destination wraps onto its own line, the left margin adds no

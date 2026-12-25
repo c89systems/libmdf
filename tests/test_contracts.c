@@ -2189,6 +2189,12 @@ static int test_wrap_progress(void)
         {"__See *foo__bar* now__", "Seefoo__barnow"},
         {"__See *foo____bar__* now__", "Seefoo____bar__now"},
         {"__See *unclosed__ after", "See*unclosedafter"},
+        {"**Use _** here", "Use_here"}, {"__Use *__ here", "Use*here"},
+        {"*Use _* here", "Use_here"}, {"***Use _*** here", "Use_here"},
+        {"**Use __**. Next", "Use__.Next"}, {"**Use _**” next", "Use_”next"},
+        {"**Use _**wow**_ end** now", "Usewowendnow"},
+        {"**Use _**“wow”**_ end** now", "Use“wow”endnow"},
+        {"*a **b _** c* end", "ab_cend"},
         {"_See **foo_bar_baz** now_", "Seefoo_bar_baznow"},
         {"Required:* this field", "Required:*thisfield"},
         {"Required;__ this field", "Required;__thisfield"},
@@ -2225,6 +2231,10 @@ static int test_wrap_progress(void)
                 for (level = 1; level <= 6; level++)
                     for (p = 0; p < sizeof(quotes) / sizeof(quotes[0]); p++)
                         if (check_heading_after_quote(&opts, quotes[p], level)) return 1;
+                if (check_wrap_progress(&opts, "*see (**[link](url)**) now*.\n\nEND",
+                                        opts.osc8 ? "see(link)now.END" : "see(link(url))now.END") ||
+                    check_wrap_progress(&opts, "*see [link](url) now*.\n\nEND",
+                                        opts.osc8 ? "seelinknow.END" : "seelink(url)now.END")) return 1;
                 for (p = 0; p < sizeof(prefixes) / sizeof(prefixes[0]); p++) {
                     for (w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
                         if (strlen(prefixes[p]) + strlen(words[w].markdown) + sizeof("\n\nEND") > sizeof(input))
@@ -11968,6 +11978,8 @@ static int test_rejected_emphasis_syntax(void)
         {"**<foo", "tail**", {"<foo", " ", "tail", "\n"}, 0, 4},
         {"**_", "tail**", {"_", " ", "tail", "\n"}, 0, 4},
         {"**a_", "tail**", {"a_", " ", "tail", "\n"}, 0, 4},
+        {"**Use _**", "here", {"Use", " ", "_", " ", "here", "\n"}, 1, 6},
+        {"__Use *__", "here", {"Use", " ", "*", " ", "here", "\n"}, 1, 6},
         {"*hello world*-test*", "tail", {"hello", " ", "world-test*", " ", "tail", "\n"}, 1, 6},
         {"*hello world**", "tail", {"hello", " ", "world", " ", "tail", "\n"}, 1, 6}
     };
@@ -12018,7 +12030,12 @@ static int test_inline_token_splits(void)
         "[escaped \\*stars\\*](https://example.com)",
         "**[escaped \\*stars\\*](https://example.com)**",
         "[a\\]b](https://example.com)", "**[a\\]b](https://example.com)**",
-        "[a\\\\b](https://example.com)"
+        "[a\\\\b](https://example.com)",
+        "**Use _** here", "__Use *__ here", "***Use _***", "**Use __**. Next",
+        "**Use _**” now", "**Use _**“wow”**_ end** now", "**Use _**\302\240here",
+        "*a **b _** c* end", "*foo _**[abc](url)**_ tail* next",
+        "*see (**[link](url)**) now*.", "*see [link](url) now*.", "*see [link](url). now*.",
+        "*see [link](url)hi*.", "*see [link](url) now*)", "**[call](url)**. Next"
     };
     static const char *const outputs[] = {
         "hello world-test*\n", "hello world-test* next\n", "hello world-test** next\n",
@@ -12033,7 +12050,12 @@ static int test_inline_token_splits(void)
         "escaped \\*stars\\* (https://example.com)\n",
         "escaped \\*stars\\* (https://example.com)\n",
         "a]b (https://example.com)\n", "a]b (https://example.com)\n",
-        "a\\b (https://example.com)\n"
+        "a\\b (https://example.com)\n",
+        "Use _ here\n", "Use * here\n", "Use _\n", "Use __. Next\n",
+        "Use _” now\n", "Use “wow” end now\n", "Use _\302\240here\n",
+        "a b _ c end\n", "foo abc (url) tail next\n",
+        "see (link (url)) now.\n", "see link (url) now.\n", "see link (url). now.\n",
+        "see link (url)hi.\n", "see link (url) now)\n", "call (url). Next\n"
     };
     mdf_options opts;
     mdf *r;

@@ -119,6 +119,8 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
 static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink *sink);
 static int ansi_resume_outer_style(mdf_impl *impl, const char *closed_style);
 static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, char next);
+static int ansi_resolve_empty_nested_run(mdf_impl *impl, mdf_sink *sink, int boundary);
+static int inline_emphasis_punctuation(unsigned long cp);
 static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink);
 static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim);
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink);
@@ -3425,23 +3427,25 @@ static int ansi_emit_pending_code_with_punct(mdf_impl *impl, mdf_sink *sink, cha
     return 0;
 }
 
+/* A destination can also be committed by the ordinary word flush
+ * when emphasis resumes. Its punctuation window ends with the same
+ * output, so never track a second, independently cleared ready flag. */
+enum { ANSI_LINK_AUTOLINK = 1, ANSI_LINK_FALLBACK = 2 };
+
+static int ansi_pending_link_is(const mdf_impl *impl, int kind)
+{
+    return impl->ansi_pending_emit_valid && impl->ansi_pending_link_kind == kind;
+}
+
 static int ansi_flush_pending_autolink_emit(mdf_impl *impl, mdf_sink *sink)
 {
-    if (!impl->ansi_pending_autolink_emit_valid) {
-        return 0;
-    }
-    if (ansi_flush_pending_emit(impl, sink) != 0) {
-        impl->ansi_pending_autolink_emit_valid = 0;
-        return -1;
-    }
-    impl->ansi_pending_autolink_emit_valid = 0;
-    ansi_pending_emit_clear(impl);
-    return 0;
+    if (!ansi_pending_link_is(impl, ANSI_LINK_AUTOLINK)) return 0;
+    return ansi_flush_pending_emit(impl, sink);
 }
 
 static int ansi_emit_pending_autolink_with_punct(mdf_impl *impl, mdf_sink *sink, char c)
 {
-    if (!impl->ansi_pending_autolink_emit_valid) {
+    if (!ansi_pending_link_is(impl, ANSI_LINK_AUTOLINK)) {
         return 0;
     }
     if (!ansi_terminal_link_wrap(impl) && !ansi_word_fits_here(impl, 1, 0)) {
@@ -3476,38 +3480,23 @@ static int ansi_emit_pending_autolink_with_punct(mdf_impl *impl, mdf_sink *sink,
         return -1;
     }
     if (ansi_ensure_left_margin(impl, sink) != 0) {
-        impl->ansi_pending_autolink_emit_valid = 0;
         ansi_pending_emit_clear(impl);
         return -1;
     }
     ansi_update_url_output_state(impl, &c, 1);
     impl->ansi_line_has_space = 1;
-    if (ansi_flush_pending_emit(impl, sink) != 0) {
-        impl->ansi_pending_autolink_emit_valid = 0;
-        return -1;
-    }
-    impl->ansi_pending_autolink_emit_valid = 0;
-    ansi_pending_emit_clear(impl);
-    return 0;
+    return ansi_flush_pending_emit(impl, sink);
 }
 
 static int ansi_flush_pending_fallback_emit(mdf_impl *impl, mdf_sink *sink)
 {
-    if (!impl->ansi_pending_fallback_emit_valid) {
-        return 0;
-    }
-    if (ansi_flush_pending_emit(impl, sink) != 0) {
-        impl->ansi_pending_fallback_emit_valid = 0;
-        return -1;
-    }
-    impl->ansi_pending_fallback_emit_valid = 0;
-    ansi_pending_emit_clear(impl);
-    return 0;
+    if (!ansi_pending_link_is(impl, ANSI_LINK_FALLBACK)) return 0;
+    return ansi_flush_pending_emit(impl, sink);
 }
 
 static int ansi_emit_pending_fallback_with_char(mdf_impl *impl, mdf_sink *sink, char c)
 {
-    if (!impl->ansi_pending_fallback_emit_valid) {
+    if (!ansi_pending_link_is(impl, ANSI_LINK_FALLBACK)) {
         return 0;
     }
     if (ansi_pending_emit_append_attached(impl, &c, 1) != 0) {
@@ -3868,8 +3857,6 @@ static int ansi_inline_boundary_ready(const mdf_impl *impl, int literal)
            !impl->inline_html_nbsp_pending &&
            !impl->pending_fallback_exact &&
            !impl->ansi_pending_emit_valid &&
-           !impl->ansi_pending_autolink_emit_valid &&
-           !impl->ansi_pending_fallback_emit_valid &&
            !impl->ansi_link_tail_pending &&
            !impl->ansi_escape_pending &&
            (ansi_punct_prefix(impl->ansi_punct_pending) == NULL ||
@@ -4158,12 +4145,20 @@ static int ansi_flush_nested_markers(mdf_impl *impl, mdf_sink *sink)
  * styles, as in *one**two* and **Note:***important*. The first style
  * may end in a link, so its storage charge cannot tell us whether the
  * runs touch. Only the current, still pending word can change style. */
-static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, int boundary)
+static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, unsigned long next)
 {
     int run;
+    int boundary;
 
     run = impl->inline_emph_nested_close_count;
-    if (run <= 0 || run >= impl->inline_emph_nested_count) return 0;
+    if (run <= 0) return 0;
+    boundary = mdf_unicode_is_whitespace(next) || inline_emphasis_punctuation(next);
+    if (impl->inline_emph_streaming == 2 && !impl->inline_emph_nested_count && impl->inline_emph_close_count > 0) {
+        /* An opening quote or bracket can start the nested payload. */
+        if (mdf_unicode_is_opening_punctuation(next)) boundary = 0;
+        return ansi_resolve_empty_nested_run(impl, sink, boundary);
+    }
+    if (run >= impl->inline_emph_nested_count) return 0;
     if (impl->inline_emph_nested_delim != impl->inline_emph_delim || impl->inline_emph_parent_count ||
         impl->inline_emph_nested_count != impl->inline_emph_count + run) {
         /* Pathological delimiter combinations are unsupported. Leave
@@ -4196,7 +4191,7 @@ static int ansi_resolve_inline_boundary(mdf_impl *impl, mdf_sink *sink)
 {
     if (impl->ansi_emph_utf8_len && ansi_finish_emph_utf8(impl, sink) != 0) return -1;
     if (impl->ansi_emph_marker_pending && ansi_resolve_emph_marker(impl, sink, ' ') != 0) return -1;
-    if (impl->inline_mode == 5 && ansi_resolve_nested_run(impl, sink, 1) != 0) return -1;
+    if (impl->inline_mode == 5 && ansi_resolve_nested_run(impl, sink, ' ') != 0) return -1;
     /* Commit the first word of an attached nested span at its boundary.
      * Its opener cannot be put back after the word reaches the sink. */
     if (impl->inline_mode == 5 && impl->inline_emph_after_word &&
@@ -4264,8 +4259,8 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
 
     if (ansi_resolve_inline_boundary(impl, sink) != 0) return -1;
     /* A real space rules out punctuation attached to the closing angle. */
-    if (impl->ansi_pending_autolink_emit_valid)
-        return ansi_flush_pending_autolink_emit(impl, sink) == 0 ? 1 : -1;
+    if (impl->ansi_pending_emit_valid && impl->ansi_pending_link_kind)
+        return ansi_flush_pending_emit(impl, sink) == 0 ? 1 : -1;
     /* The parser owns the separator, but a space already rules out ://. */
     if (ansi_scheme_pending(impl)) return ansi_flush_word(impl, sink) == 0 ? 1 : -1;
     /* A space after ] or inside <...> rejects the link. Restore the
@@ -7348,8 +7343,7 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
             if (impl->inline_emph_count > 0 ||
                 (prefix_style != NULL && prefix_style[0] != '\0')) {
                 if (ansi_emit_link_fallback_only(impl, sink, url, url_len, 0) != 0) return -1;
-                if (impl->ansi_pending_fallback_emit_valid &&
-                    ansi_flush_pending_fallback_emit(impl, sink) != 0) return -1;
+                if (ansi_flush_pending_fallback_emit(impl, sink) != 0) return -1;
                 if (impl->pending_fallback_exact &&
                     ansi_flush_pending_exact_fallback(impl, sink, '\0') != 0) return -1;
                 return 0;
@@ -7389,11 +7383,10 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
                 mdf_impl_mark_oom(impl);
                 return -1;
             }
-            if (ansi_pending_link_store(impl, url, url_len, 2, 1) != 0) {
+            if (ansi_pending_link_store(impl, url, url_len, ANSI_LINK_FALLBACK, 1) != 0) {
                 mdf_impl_mark_oom(impl);
                 return -1;
             }
-            impl->ansi_pending_fallback_emit_valid = 1;
             ansi_update_visible_output_state(impl, "(", 1);
             ansi_update_url_output_state(impl, url, url_len);
             ansi_update_visible_output_state(impl, ")", 1);
@@ -7431,11 +7424,10 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
                 mdf_impl_mark_oom(impl);
                 return -1;
             }
-            if (ansi_pending_link_store(impl, url, url_len, 2, 1) != 0) {
+            if (ansi_pending_link_store(impl, url, url_len, ANSI_LINK_FALLBACK, 1) != 0) {
                 mdf_impl_mark_oom(impl);
                 return -1;
             }
-            impl->ansi_pending_fallback_emit_valid = 1;
             ansi_update_visible_output_state(impl, "(", 1);
             ansi_update_url_output_state(impl, url, url_len);
             ansi_update_visible_output_state(impl, ")", 1);
@@ -7463,11 +7455,10 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
                 mdf_impl_mark_oom(impl);
                 return -1;
             }
-            if (ansi_pending_link_store(impl, url, url_len, 2, 1) != 0) {
+            if (ansi_pending_link_store(impl, url, url_len, ANSI_LINK_FALLBACK, 1) != 0) {
                 mdf_impl_mark_oom(impl);
                 return -1;
             }
-            impl->ansi_pending_fallback_emit_valid = 1;
             ansi_update_visible_output_state(impl, "(", 1);
             ansi_update_url_output_state(impl, url, url_len);
             ansi_update_visible_output_state(impl, ")", 1);
@@ -7555,12 +7546,11 @@ int ansi_emit_link_fallback_only(mdf_impl *impl, mdf_sink *sink, const char *url
             mdf_impl_mark_oom(impl);
             return -1;
         }
-        if (ansi_pending_link_store(impl, url, url_len, 2,
+        if (ansi_pending_link_store(impl, url, url_len, ANSI_LINK_FALLBACK,
                                     outer_paren_context ? 2 : 1) != 0) {
             mdf_impl_mark_oom(impl);
             return -1;
         }
-        impl->ansi_pending_fallback_emit_valid = 1;
         ansi_update_visible_output_state(impl, "(", 1);
         ansi_update_url_output_state(impl, url, url_len);
         ansi_update_visible_output_state(impl, outer_paren_context ? "))" : ")", outer_paren_context ? 2 : 1);
@@ -7642,7 +7632,7 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
             return -1;
         }
         ansi_pending_emit_clear(impl);
-        if (ansi_pending_link_store(impl, text, text_len, 1, 0) != 0 ||
+        if (ansi_pending_link_store(impl, text, text_len, ANSI_LINK_AUTOLINK, 0) != 0 ||
             ansi_capture_autolink(impl, text, fit) != 0) {
             impl->ansi_pending_inline_style = saved_pending_inline_style;
             impl->ansi_active_inline_style = saved_active_inline_style;
@@ -7652,7 +7642,6 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
         /* The active link style is part of the deferred decision, not the
          * surrounding state that must be restored after a later reflow. */
         impl->ansi_pending_link_state.inline_style = resume_style;
-        impl->ansi_pending_autolink_emit_valid = 1;
     } else {
         mdf_text_view label;
 
@@ -7958,7 +7947,7 @@ int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols)
     }
     /* Fragment destinations are an indivisible, unwrapped fallback decision.
      * Their retained bytes have no width-dependent layout to recompute. */
-    if (impl->ansi_pending_link_kind == 2 &&
+    if (impl->ansi_pending_link_kind == ANSI_LINK_FALLBACK &&
         impl->ansi_pending_link_len > 0 && impl->ansi_pending_link[0] == '#') {
         return 0;
     }
@@ -7969,8 +7958,6 @@ int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols)
     start_col = link_state.col;
     ansi_restore_pending_state(impl, &link_state);
     ansi_pending_emit_clear_output(impl);
-    impl->ansi_pending_autolink_emit_valid = 0;
-    impl->ansi_pending_fallback_emit_valid = 0;
     pending.impl = impl;
     pending.oom = 0;
     capture_sink.userdata = &pending;
@@ -7978,7 +7965,7 @@ int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols)
     saved_trace = impl->opts.write_trace;
     impl->opts.write_trace.userdata = NULL;
     impl->opts.write_trace.emit = NULL;
-    if (kind == 1) {
+    if (kind == ANSI_LINK_AUTOLINK) {
         ansi_url_fit fit;
 
         fit = ansi_fit_autolink(impl->ansi_pending_link, link_len, ansi_autolink_limit(impl));
@@ -8024,11 +8011,6 @@ int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols)
     impl->ansi_pending_link_close_len = close_len;
     impl->ansi_pending_link_state = link_state;
     impl->ansi_pending_emit_start_col = start_col;
-    if (kind == 1) {
-        impl->ansi_pending_autolink_emit_valid = 1;
-    } else {
-        impl->ansi_pending_fallback_emit_valid = 1;
-    }
     return 0;
 }
 
@@ -9052,6 +9034,32 @@ static int ansi_start_nested_run(mdf_impl *impl, mdf_sink *sink, int space)
     return ansi_activate_nested_style(impl, run);
 }
 
+/* In **Use _** here the underscore has no payload. A space confirms
+ * the enclosing closer, while a letter in **Use _**wow**_ end**
+ * starts the innermost span. Keep only the two run lengths until then. */
+static int ansi_resolve_empty_nested_run(mdf_impl *impl, mdf_sink *sink, int boundary)
+{
+    int run;
+    int parent;
+    char marker;
+
+    run = impl->inline_emph_close_count;
+    parent = impl->inline_emph_parent_count;
+    marker = parent ? impl->inline_emph_parent_delim : impl->inline_emph_delim;
+    if (!boundary && !parent) {
+        impl->ansi_prev_char = 0;
+        if (ansi_activate_nested_style(impl, impl->inline_emph_nested_close_count) != 0) return -1;
+        return ansi_start_nested_run(impl, sink, 0);
+    }
+    impl->inline_emph_close_count = 0;
+    if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
+    if (run == (parent ? parent : impl->inline_emph_count))
+        return parent ? ansi_close_nested_emphasis(impl, sink, 0) : ansi_inline_close_streamed_emphasis(impl, sink);
+    while (run-- > 0)
+        if (ansi_write_visible_char(impl, sink, marker) != 0) return -1;
+    return 0;
+}
+
 /* Ambiguous markers need one complete character of lookahead. Settle
  * the run before delivering those bytes in its style. */
 static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink)
@@ -9065,8 +9073,7 @@ static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink)
     if (impl->ansi_emph_marker_pending) {
         if (ansi_resolve_matching_marker(impl, sink, cp) != 0) return -1;
     } else if (impl->inline_emph_nested_close_count > 0) {
-        if (ansi_resolve_nested_run(impl, sink, mdf_unicode_is_whitespace(cp) || inline_emphasis_punctuation(cp)) != 0)
-            return -1;
+        if (ansi_resolve_nested_run(impl, sink, cp) != 0) return -1;
     } else if (mdf_unicode_is_whitespace(cp) || inline_emphasis_punctuation(cp)) {
         if (ansi_resolve_triple_run(impl, sink, cp) != 0) return -1;
     } else if (ansi_start_nested_run(impl, sink, 0) != 0) return -1;
@@ -9327,9 +9334,6 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
         impl->inline_emph_count < 3) {
         impl->inline_emph_count++;
     } else if (ansi_emphasis_needs_lookahead(impl, after_link)) {
-        /* The first marker rules out punctuation on the link fallback,
-         * even though the next byte still decides the marker's role. */
-        if (after_link && ansi_flush_pending_fallback_emit(impl, sink) != 0) return -1;
         impl->ansi_emph_marker_pending = impl->inline_emph_delim;
     } else {
         impl->inline_emph_close_count++;
@@ -9877,14 +9881,19 @@ process_inline_input:
         if (impl->inline_html_nbsp_pending) {
             if (ansi_emit_pending_html_nbsp(impl, sink, c) != 0) return -1;
         }
-        if (impl->inline_mode == 0 && impl->ansi_pending_fallback_emit_valid) {
+        if (impl->inline_mode == 0 && ansi_pending_link_is(impl, ANSI_LINK_FALLBACK)) {
             if (c == ')' || c == '.') {
                 if (ansi_emit_pending_fallback_with_char(impl, sink, c) != 0) return -1;
                 continue;
             }
             if (ansi_flush_pending_fallback_emit(impl, sink) != 0) return -1;
         }
-        if (impl->ansi_pending_autolink_emit_valid) {
+        /* Text or a nested style change resumes the surrounding span.
+         * Only a possible outer closing run can still expose punctuation
+         * immediately after the destination. */
+        if (after_link && (impl->inline_emph_count == 1 || impl->inline_emph_nested_delim ||
+                           c != impl->inline_emph_delim) && ansi_flush_pending_fallback_emit(impl, sink) != 0) return -1;
+        if (ansi_pending_link_is(impl, ANSI_LINK_AUTOLINK)) {
             if (ansi_char_attaches_to_pending_code(c)) {
                 if (ansi_emit_pending_autolink_with_punct(impl, sink, c) != 0) return -1;
                 /* In *See <https://a>.**bold** rest* the period flanks
@@ -10136,6 +10145,8 @@ reprocess_inline_char:
                 break;
             }
             if (impl->ansi_emph_marker_pending) {
+                int link_punct;
+
                 /* In __See *foo__bar* now__ the right neighbour of the
                  * whole run decides. Keep only a possible closer (at most
                  * three markers including the pending one). */
@@ -10152,19 +10163,36 @@ reprocess_inline_char:
                     impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
                     break;
                 }
+                /* In **[call](url)**. this byte closes the span and
+                 * commits (url). The punctuation is a separate write
+                 * outside that style, decided by the very same byte. */
+                link_punct = (c == '.' || c == ')') && ansi_pending_link_is(impl, ANSI_LINK_FALLBACK);
                 if (ansi_resolve_emph_marker(impl, sink, c) != 0) return -1;
+                if (link_punct && impl->inline_mode == 0) {
+                    if (ansi_emit_visible_chunk(impl, sink, &c, 1) != 0) return -1;
+                    break;
+                }
                 if (impl->inline_mode != 5) goto process_inline_input;
+            } else if (impl->inline_emph_nested_close_count > 0 && !impl->inline_emph_nested_count &&
+                       impl->inline_emph_streaming == 2 && c != impl->inline_emph_nested_delim &&
+                       c == (impl->inline_emph_parent_count ? impl->inline_emph_parent_delim : impl->inline_emph_delim) &&
+                       impl->inline_emph_close_count < 3) {
+                /* Only a previously undecided opener can compete with
+                 * the enclosing closer. The identifier lookahead above
+                 * has already settled the underscore in **a_**(suffix). */
+                impl->inline_emph_close_count++;
+                break;
             }
             if (impl->inline_emph_nested_close_count > 0 &&
-                impl->inline_emph_nested_close_count < impl->inline_emph_nested_count &&
-                c != impl->inline_emph_nested_delim) {
+                ((impl->inline_emph_nested_close_count < impl->inline_emph_nested_count &&
+                  c != impl->inline_emph_nested_delim) ||
+                 (!impl->inline_emph_nested_count && impl->inline_emph_streaming == 2 &&
+                  impl->inline_emph_close_count > 0))) {
                 if (utf8_expected_len((unsigned char)c) > 1) {
                     impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
                     break;
                 }
-                if (ansi_resolve_nested_run(impl, sink, isspace((unsigned char)c) ||
-                                            inline_emphasis_punctuation((unsigned char)c)) != 0)
-                    return -1;
+                if (ansi_resolve_nested_run(impl, sink, (unsigned char)c) != 0) return -1;
                 if (impl->inline_mode != 5) goto process_inline_input;
             }
             if ((c == ' ' || c == '\t' || c == '\n') && ansi_empty_attached_emphasis(impl)) {
