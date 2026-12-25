@@ -2124,10 +2124,11 @@ static int check_wrap_progress(mdf_options *opts, const char *input, const char 
     return failed;
 }
 
-/* Compare the complete heading and body with the same blocks at the
- * start of a document. Dropping layout bytes would hide a leaked quote. */
-static int check_heading_after_quote(mdf_options *opts, const char *prefix, int level)
+/* Rendering each side of the interruption separately must give the same
+ * bytes as streaming them together, including quote prefixes and resets. */
+static int check_heading_after_quote(mdf_options *opts, const char *quote, int level)
 {
+    capture quoted;
     capture standalone;
     capture whole;
     capture fed;
@@ -2137,10 +2138,13 @@ static int check_heading_after_quote(mdf_options *opts, const char *prefix, int 
     size_t len;
     int failed;
 
-    sprintf(input, "%sq\n%s Heading\nBody", prefix, "######" + (6 - level));
+    if (strlen(quote) + sizeof("\n###### Heading\nBody") > sizeof(input))
+        return expect(0, "heading interruption fixture fits");
+    sprintf(input, "%s\n%s Heading\nBody", quote, "######" + (6 - level));
     heading = strchr(input, '\n') + 1;
     limit = 16 * strlen(input);
-    failed = render_capture_limited(MDF_FORMAT_ANSI, opts, heading, strlen(heading), limit, &standalone) != MDF_OK;
+    failed = render_capture_limited(MDF_FORMAT_ANSI, opts, quote, strlen(quote), limit, &quoted) != MDF_OK;
+    failed |= render_capture_limited(MDF_FORMAT_ANSI, opts, heading, strlen(heading), limit, &standalone) != MDF_OK;
     failed |= render_capture_limited(MDF_FORMAT_ANSI, opts, input, strlen(input), limit, &whole) != MDF_OK;
     failed |= incremental_capture_limited(MDF_FORMAT_ANSI, opts, input, 1, limit, &fed) != MDF_OK;
     if (!failed) {
@@ -2148,13 +2152,17 @@ static int check_heading_after_quote(mdf_options *opts, const char *prefix, int 
         failed |= expect_trace_matches_writes(&fed, input);
         failed |= expect_capture_writes_equal(&fed, &whole, input);
         len = standalone.out ? strlen(standalone.out) : 0;
-        failed |= !len || !whole.out || strlen(whole.out) <= len ||
+        failed |= !len || !whole.out || !quoted.out || !*quoted.out ||
+                  strlen(whole.out) != strlen(quoted.out) + len ||
+                  memcmp(whole.out, quoted.out, strlen(quoted.out)) != 0 ||
                   whole.out[strlen(whole.out) - len - 1] != '\n' ||
                   strcmp(whole.out + strlen(whole.out) - len, standalone.out) != 0;
     }
     if (failed)
-        fprintf(stderr, "heading after quote: w=%d margins=%d/%d ansi=%d input=%s\n",
-                opts->width, opts->margin_left, opts->margin_right, opts->ansi_mode, input);
+        fprintf(stderr, "heading after quote: w=%d margins=%d/%d ansi=%d input=%s\nexpected %s%sactual %s\n",
+                opts->width, opts->margin_left, opts->margin_right, opts->ansi_mode, input,
+                quoted.out ? quoted.out : "", standalone.out ? standalone.out : "", whole.out ? whole.out : "");
+    capture_free(&quoted);
     capture_free(&standalone);
     capture_free(&whole);
     capture_free(&fed);
@@ -2163,6 +2171,10 @@ static int check_heading_after_quote(mdf_options *opts, const char *prefix, int 
 
 static int test_wrap_progress(void)
 {
+    static const char *const quotes[] = {
+        "> q", "> > q", "> foo *bar", "> > foo **bar", "> foo _bar baz", "> foo a*bar", "> *bar",
+        "> foo *", "> foo *bar\\", "> foo **bar _deep", "> foo *https://x"
+    };
     static const char *const prefixes[] = {
         "", "> ", "> > ", "> a\n> > ", "> > > ", "- ", "100. ", "- [x] ", "> - ", "##### ", "> ### "
     };
@@ -2211,8 +2223,8 @@ static int test_wrap_progress(void)
                 opts.ansi_mode = mode ? MDF_ANSI_ON : MDF_ANSI_OFF;
                 opts.osc8 = mode == 2;
                 for (level = 1; level <= 6; level++)
-                    if (check_heading_after_quote(&opts, "> ", level) ||
-                        check_heading_after_quote(&opts, "> > ", level)) return 1;
+                    for (p = 0; p < sizeof(quotes) / sizeof(quotes[0]); p++)
+                        if (check_heading_after_quote(&opts, quotes[p], level)) return 1;
                 for (p = 0; p < sizeof(prefixes) / sizeof(prefixes[0]); p++) {
                     for (w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
                         if (strlen(prefixes[p]) + strlen(words[w].markdown) + sizeof("\n\nEND") > sizeof(input))
@@ -9886,7 +9898,10 @@ static int test_html_quoted_headings(void)
 static int test_html_inline_boundaries(void)
 {
     static const char input[] = "> Quote\n# Heading\nBody\n\nRequired:* this field\n\n"
-                                 "__See *foo_bar* now__ next\n";
+                                 "__See *foo_bar* now__ next\n\n"
+                                 "> foo *bar\n# title\nbody\n\n"
+                                 "> prior **strong\n> ### Inside\n> Text\n\n"
+                                 "> start *first\n#tag* end\n";
     static const size_t fragments[] = {1, 2, 3, 7, sizeof(input) - 1};
     mdf_options opts;
     capture cap;
@@ -9901,6 +9916,14 @@ static int test_html_inline_boundaries(void)
                         "HTML quote and inline transitions render");
         fails += expect_contains(cap.out, "Quote</span></span></span>\n<span class=\"mdf-heading\"",
                                  "HTML quote ends before heading");
+        fails += expect_contains(cap.out, "font-style:italic;\">bar</span></span></span>\n<span class=\"mdf-heading\"",
+                                 "HTML interrupted emphasis finishes inside the quote");
+        fails += expect_contains(cap.out, "># title</span>\n\n", "HTML heading starts without quoted text");
+        fails += expect_contains(cap.out, "font-weight:700;\">strong</span></span></span>\n<span class=\"mdf-line\"",
+                                 "HTML quoted heading starts a new line after strong emphasis");
+        fails += expect_contains(cap.out, ">### Inside</span></span></span>\n", "HTML quoted heading stays separate");
+        fails += expect_contains(cap.out, "font-style:italic;\">first #tag</span>",
+                                 "HTML non-heading continuation stays in the span");
         fails += expect_contains(cap.out, ">Required:* this field</span>", "HTML rejected marker stays plain");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">foo_bar</span>",
                                  "HTML nested identifier keeps both styles");

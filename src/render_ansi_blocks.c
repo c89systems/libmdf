@@ -218,9 +218,17 @@ int ansi_handle_pending_quote_block_start(mdf_impl *impl, mdf_sink *sink, const 
             !impl->ansi_pending_space) {
             return 1;
         }
+        if (impl->inline_mode == 5 && !impl->inline_emph_streaming) {
+            /* The separator rejects a dangling attached opener. Recover
+             * it before the separator can move to the next line. */
+            if (ansi_inline_flush_literal(impl, sink) != 0 || ansi_flush_word(impl, sink) != 0) return -1;
+        }
         if (impl->inline_mode == 5) {
-            if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
-            return ansi_inline_emit_streamed_emphasis_char(impl, sink, ' ') == 0 ? 1 : -1;
+            if (ansi_inline_emit_streamed_emphasis_char(impl, sink, ' ') != 0) return -1;
+            /* Like the plain separator below, this can still become a
+             * line break if the resumed quote starts a new block. */
+            if (impl->ansi_pending_space) impl->ansi_pending_space_plain = 1;
+            return 1;
         }
         if (impl->quote_text_open && MDF_ANSI_STYLED(impl)) {
             impl->quote_text_open = 0;
@@ -281,7 +289,12 @@ int ansi_end_blockquote(mdf_impl *impl, mdf_sink *sink)
     int visible_col;
 
     if (ansi_flush_pre_code_if_active(impl, sink) != 0) return -1;
-    if (impl->inline_mode != 5 && ansi_inline_flush_literal(impl, sink) != 0) return -1;
+    /* Quote ends are also issued at soft line breaks. The word is
+     * decided here, even if its emphasis continues on the next line. */
+    if (impl->inline_mode == 5 && (impl->inline_emph_streaming || impl->inline_emph_after_word)) {
+        if (ansi_resolve_emphasis_line_end(impl, sink) != 0) return -1;
+        if (impl->inline_emph_streaming && ansi_emit_space_boundary_word(impl, sink) < 0) return -1;
+    } else if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
     if (ansi_flush_word(impl, sink) != 0) return -1;
     if (impl->quote_depth > 0) {
         impl->quote_depth--;
@@ -394,12 +407,14 @@ int ansi_prepare_for_token(mdf_impl *impl, mdf_sink *sink, const mdf_token *toke
     if (!ansi_token_starts_inline_text(token->type)) {
         if (ansi_resolve_before_block(impl, sink) != 0) return -1;
         /* A heading can interrupt a paragraph without a paragraph-end
-         * token. Its marker must not become part of the preceding URL. */
-        if (token->type == MDF_TOKEN_HEADING_START && impl->in_paragraph &&
-            !impl->quote_open && !impl->pending_quote_end) {
+         * token. It settles any open span even in a lazy quote. Quote
+         * handling owns the line break, never the preceding inline text. */
+        if (token->type == MDF_TOKEN_HEADING_START) {
             if (ansi_inline_flush_literal(impl, sink) != 0 || ansi_flush_word(impl, sink) != 0) return -1;
-            impl->in_paragraph = 0;
-            if (impl->ansi_col > 0) ansi_raise_pending_breaks(impl, 1);
+            if (impl->in_paragraph && !impl->quote_open && !impl->pending_quote_end) {
+                impl->in_paragraph = 0;
+                if (impl->ansi_col > 0) ansi_raise_pending_breaks(impl, 1);
+            }
         }
         if (impl->pending_wrapped_link_fallback &&
             ansi_flush_pending_wrapped_link_fallback(impl, sink) != 0) return -1;

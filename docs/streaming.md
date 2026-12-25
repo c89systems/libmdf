@@ -117,6 +117,11 @@ even after storage fills. The renderer discards excess word bytes until it
 reaches a real boundary. A run of blank lines can also require no output.
 Neither case requires retaining the incoming stream.
 
+A quote's source newline settles the current emphasized word. The style
+can continue across a soft break, including a lazy continuation such as
+`#tag`. A confirmed heading ends the span before its first marker, whether
+the heading continues the quote or interrupts it.
+
 A fence interrupts a quoted paragraph. Only quote markers on the opening
 fence count toward its quote depth. After an unquoted opener, a line
 starting with `>` followed by a space and three backticks is code. An

@@ -127,6 +127,7 @@ enum ansi_url_boundary { ANSI_URL_CONTINUES, ANSI_URL_END, ANSI_URL_ATTACHED_SUF
 static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_url_boundary boundary);
 static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, char c);
 static int ansi_inline_close_streamed_emphasis(mdf_impl *impl, mdf_sink *sink);
+static int ansi_inline_flush_streamed_emphasis_closers(mdf_impl *impl, mdf_sink *sink);
 static int ansi_close_nested_emphasis(mdf_impl *impl, mdf_sink *sink, int skip_extra);
 static int ansi_close_triple_part(mdf_impl *impl, mdf_sink *sink, int count);
 static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink, unsigned long next);
@@ -9231,7 +9232,7 @@ static int ansi_inline_emit_streamed_emphasis_literal_char(mdf_impl *impl, mdf_s
     return ansi_write_visible_char(impl, sink, c);
 }
 
-int ansi_inline_flush_streamed_emphasis_closers(mdf_impl *impl, mdf_sink *sink)
+static int ansi_inline_flush_streamed_emphasis_closers(mdf_impl *impl, mdf_sink *sink)
 {
     while (impl->inline_emph_close_count > 0) {
         if (ansi_inline_emit_streamed_emphasis_char(impl, sink, impl->inline_emph_delim) != 0) {
@@ -10733,14 +10734,20 @@ int ansi_finish_heading_end(mdf_impl *impl, mdf_sink *sink)
     return ansi_write_newline(impl, sink);
 }
 
+int ansi_resolve_emphasis_line_end(mdf_impl *impl, mdf_sink *sink)
+{
+    /* A trailing backslash cannot escape a byte on the next line. */
+    if (impl->ansi_escape_pending) {
+        impl->ansi_escape_pending = 0;
+        if (ansi_process_escaped_char(impl, sink, '\\') != 0) return -1;
+    }
+    return ansi_inline_flush_streamed_emphasis_closers(impl, sink);
+}
+
 static int ansi_handle_token_newline(mdf_impl *impl, mdf_sink *sink)
 {
     if (impl->inline_mode == 5 && !impl->in_pre) {
-        if (impl->ansi_escape_pending) {
-            impl->ansi_escape_pending = 0;
-            if (ansi_process_escaped_char(impl, sink, '\\') != 0) return -1;
-        }
-        if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
+        if (ansi_resolve_emphasis_line_end(impl, sink) != 0) return -1;
         if (ansi_inline_emit_streamed_emphasis_char(impl, sink, ' ') != 0) return -1;
         impl->inline_emph_skip_spaces = 1;
         return 0;
