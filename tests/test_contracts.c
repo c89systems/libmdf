@@ -10009,6 +10009,49 @@ static int test_html_quoted_headings(void)
     return fails;
 }
 
+static int test_html_prefixed_line_endings(void)
+{
+    static const struct {
+        const char *input;
+        const char *end;
+    } cases[] = {
+        {"```text\n> # comment\n```", "# comment</span></span></span>\n</main>"},
+        {"```\n> > ### comment\n```\n", "### comment</span></span></span>\n</main>"},
+        {"```text\n> # comment", "# comment</span></span></span>\n</main>"},
+        {"> quoted", "quoted</span></span></span>\n</main>"},
+        {"- [ ] task\n", "task</span></span></span>\n</main>"},
+        {"- first\n\n  second", "second</span></span></span>\n</main>"},
+        {"> [docs](x)", "docs</span></span></span></a>\n</main>"},
+        {"> [docs](x)\n\nnext", "docs</span></span></span></a>\n\n"}
+    };
+    static const size_t fragments[] = {1, 2, 7};
+    mdf_options opts;
+    capture cap;
+    size_t i;
+    size_t f;
+    int failed;
+
+    mdf_options_init(&opts);
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (opts.boring = 0; opts.boring <= 1; opts.boring++) {
+            for (f = 0; f <= sizeof(fragments) / sizeof(fragments[0]); f++) {
+                mdf_status st;
+
+                st = f == 0 ? render_capture(MDF_FORMAT_HTML, &opts, cases[i].input, strlen(cases[i].input), &cap) :
+                     incremental_capture_format(MDF_FORMAT_HTML, &opts, cases[i].input, fragments[f - 1], &cap);
+                failed = expect(st == MDF_OK && !cap.failed && cap.out &&
+                                count_text(cap.out, "<span ") == count_text(cap.out, "</span>") &&
+                                !strstr(cap.out, "class=\"mdf-heading\"") && strstr(cap.out, cases[i].end),
+                                cases[i].input);
+                capture_free(&cap);
+                if (failed) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int test_html_inline_boundaries(void)
 {
     static const char input[] = "> Quote\n# Heading\nBody\n\nRequired:* this field\n\n"
@@ -12849,6 +12892,7 @@ int main(int argc, char **argv)
     fails += test_html_link_safety_contract();
     fails += test_ansi_nested_emphasis_edge_contract();
     fails += test_html_quoted_headings();
+    fails += test_html_prefixed_line_endings();
     fails += test_html_inline_boundaries();
     fails += test_html_blockquote_nested_emphasis_contract();
     return fails == 0 ? 0 : 1;

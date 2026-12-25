@@ -51,7 +51,7 @@ body{color:rgb(0,0,0);font-family:"JetBrains Mono",monospace;font-size:12pt;line
 <span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(0,0,0);">&gt; </span></span><span class="mdf-content"><span style="color:rgb(0,0,0);">start </span><span style="color:rgb(0,0,0);font-style:italic;">second continued</span><span style="color:rgb(0,0,0);"> end</span></span></span>
 
 <span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(0,0,0);">&gt; </span></span><span class="mdf-content"><span style="color:rgb(0,0,0);">last </span><span style="color:rgb(0,0,0);font-style:italic;">word</span></span></span>
-<span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(0,0,0);">&gt; </span></span><span class="mdf-content"><span style="color:rgb(0,0,0);">**literal**</span>
+<span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(0,0,0);">&gt; </span></span><span class="mdf-content"><span style="color:rgb(0,0,0);">**literal**</span></span></span>
 </main>
 </body>
 </html>

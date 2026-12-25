@@ -3432,13 +3432,13 @@ int main(void)
     out = NULL;
     st = renderer->render_cstr(renderer, "- [ ] task\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "html task list render");
-    fails += expect(strstr(out, "<span class=\"mdf-line\"><span class=\"mdf-prefix\"><span style=\"color:rgb(0,205,205);font-size:12pt;font-weight:700;\">-</span><span style=\"color:rgb(220,220,220);\"> [ ] </span></span><span class=\"mdf-content\"><span style=\"color:rgb(220,220,220);\">task</span>\n</main>") != NULL,
+    fails += expect(strstr(out, "<span class=\"mdf-line\"><span class=\"mdf-prefix\"><span style=\"color:rgb(0,205,205);font-size:12pt;font-weight:700;\">-</span><span style=\"color:rgb(220,220,220);\"> [ ] </span></span><span class=\"mdf-content\"><span style=\"color:rgb(220,220,220);\">task</span></span></span>\n</main>") != NULL,
                     "html task list closes its final wrapper");
     renderer->string_free(renderer, out);
     out = NULL;
     st = renderer->render_cstr(renderer, "- first\n\n  second\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "html indented continuation render");
-    fails += expect(strstr(out, "<span class=\"mdf-line\"><span class=\"mdf-prefix\"><span style=\"color:rgb(220,220,220);\">  </span></span><span class=\"mdf-content\"><span style=\"color:rgb(220,220,220);\">second</span>\n</main>") != NULL,
+    fails += expect(strstr(out, "<span class=\"mdf-line\"><span class=\"mdf-prefix\"><span style=\"color:rgb(220,220,220);\">  </span></span><span class=\"mdf-content\"><span style=\"color:rgb(220,220,220);\">second</span></span></span>\n</main>") != NULL,
                     "html keeps leading-space continuation lines in prefix wrappers");
     renderer->string_free(renderer, out);
     out = NULL;

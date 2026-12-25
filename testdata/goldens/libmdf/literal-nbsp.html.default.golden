@@ -42,7 +42,7 @@ body{color:rgb(220,220,220);font-family:"JetBrains Mono",monospace;font-size:12p
 
 <span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(127,127,127);">&gt;</span><span style="color:rgb(220,220,220);"> </span></span><span class="mdf-content"><span style="color:rgb(220,220,220);">quoted pair tail</span></span></span>
 
-<span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(0,205,205);font-size:12pt;font-weight:700;">-</span><span style="color:rgb(220,220,220);"> </span></span><span class="mdf-content"><span style="color:rgb(220,220,220);">listed pair tail</span>
+<span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(0,205,205);font-size:12pt;font-weight:700;">-</span><span style="color:rgb(220,220,220);"> </span></span><span class="mdf-content"><span style="color:rgb(220,220,220);">listed pair tail</span></span></span>
 </main>
 </body>
 </html>

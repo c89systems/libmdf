@@ -2625,10 +2625,7 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
                            "<span class=\"mdf-line mdf-chart-line\" style=\"display:block;white-space:pre;overflow-wrap:normal;text-align:center;\"><span class=\"mdf-prefix\"></span><span class=\"mdf-content\" style=\"display:inline-block;white-space:pre;overflow-wrap:normal;text-align:left;\">" :
                            "<span class=\"mdf-line mdf-chart-line\" style=\"white-space:pre;overflow-wrap:normal;text-align:left;\"><span class=\"mdf-prefix\"></span><span class=\"mdf-content\" style=\"white-space:pre;overflow-wrap:normal;text-align:left;\">") != 0) return -1;
         if (html_emit_line_range(impl, state, sink, content_start, state->line_plain_len, NULL, 0, 0) != 0) return -1;
-        if (final_line) {
-            return 0;
-        }
-        if (state->chart_kind == MDF_CHART_KIND_TILE) {
+        if (final_line || state->chart_kind == MDF_CHART_KIND_TILE) {
             return mdf_write_cstr(sink, "</span></span>");
         }
         return mdf_write_cstr(sink, "</span></span>\n");
@@ -2669,14 +2666,11 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
         }
         if (html_emit_line_prefix(impl, state, sink, prefix_len) != 0) return -1;
         if (html_emit_line_range(impl, state, sink, prefix_len, state->line_plain_len, NULL, 0, whole_line_link) != 0) return -1;
-        if (whole_line_link) {
-            if (mdf_write_cstr(sink, "</a>") != 0) return -1;
-        }
-        if (final_line) {
-            return 0;
-        }
+        /* The line and content spans are inside any whole-line link.
+         * EOF suppresses only the separator before the next line. */
         if (mdf_write_cstr(sink, "</span></span>") != 0) return -1;
-        if (mdf_write_cstr(sink, "\n") != 0) return -1;
+        if (whole_line_link && mdf_write_cstr(sink, "</a>") != 0) return -1;
+        if (!final_line && mdf_write_cstr(sink, "\n") != 0) return -1;
         return 0;
     }
     if (state->chart_mode) {
@@ -2694,10 +2688,7 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
                            "<span class=\"mdf-line mdf-chart-line\" style=\"display:block;white-space:pre;overflow-wrap:normal;text-align:center;\"><span class=\"mdf-prefix\"></span><span class=\"mdf-content\" style=\"display:inline-block;white-space:pre;overflow-wrap:normal;text-align:left;\">" :
                            "<span class=\"mdf-line mdf-chart-line\" style=\"white-space:pre;overflow-wrap:normal;text-align:left;\"><span class=\"mdf-prefix\"></span><span class=\"mdf-content\" style=\"white-space:pre;overflow-wrap:normal;text-align:left;\">") != 0) return -1;
         if (html_emit_line_range(impl, state, sink, content_start, state->line_plain_len, NULL, 0, 0) != 0) return -1;
-        if (final_line) {
-            return 0;
-        }
-        if (state->chart_kind == MDF_CHART_KIND_TILE) {
+        if (final_line || state->chart_kind == MDF_CHART_KIND_TILE) {
             return mdf_write_cstr(sink, "</span></span>");
         }
         return mdf_write_cstr(sink, "</span></span>\n");

@@ -89,6 +89,21 @@ while read -r name input args; do
   # shellcheck disable=SC2086
   "$RENDER" $args "$ROOT/$input" > "$actual"
   diff -u "$expected" "$actual"
+  # A regenerated snapshot must still close the spans on the final line
+  # of every document and slide.
+  case "$name" in
+    *.html.*|*.deck.*)
+      if ! LC_ALL=C awk -v RS='<' '
+        /^span[ >]/ { depth++ }
+        /^\/span>/ { depth-- }
+        depth < 0 || (depth && /^\/(main|section)>/) { failed = 1 }
+        END { exit (failed || depth != 0) }
+      ' "$actual"; then
+        printf '%s\n' "unbalanced HTML spans: $name" >&2
+        exit 1
+      fi
+      ;;
+  esac
 done < "$TMP/MANIFEST.txt"
 
 for golden in "$GOLDEN_DIR"/*.golden; do
