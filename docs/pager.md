@@ -117,8 +117,11 @@ context anchors the passage when table wrapping changes earlier match counts.
 Source-relative positions disambiguate repeated passages when replay fills a
 different amount of the cache or narrowing pushes the document over the cache
 limit. In text and raw modes, the pager tracks the source and display offsets
-after each tab in cached rows. A resize can then change the number of spaces a
-tab produces without shifting the selection to a neighboring match.
+after each tab in cached rows. Evicting those rows also discards their tab
+positions. A resize can then change the number of spaces a tab produces
+without shifting the selection to a neighboring match. Reflow locates the
+selected byte in the displayed text, even when deciding where its word fits
+takes multiple source reads. The same cache row limit applies during resize.
 Long queries are shortened in the status bar to keep counts visible.
 Searching uses query-sized state and scalar counters, without a file-wide match
 array or an EOF scan merely because a query was entered. Even when a match's

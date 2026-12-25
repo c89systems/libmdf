@@ -3331,6 +3331,146 @@ done:
     return rc;
 }
 
+/* Search from the tail after G has replaced the initial window. The
+ * ordinal is unknown until resize replays the prefix. Both matches share
+ * a row, so restoring the row alone would select the wrong occurrence. */
+static int check_evicted_passage(size_t budget, mdf_pager_format format, size_t chunk,
+                                 const char *before, size_t marks, const char *ending)
+{
+    static const unsigned short widths[] = {81, 71, 80};
+    static const char tab_row[] = "\t\t\t\t\t\t\t\t\t\t\n";
+    static const char matches[] = "find XX find\n";
+    capture data;
+    capture out;
+    struct winsize size;
+    char row[64];
+    size_t i;
+    int master;
+    int rc;
+    pid_t pid;
+    const char *stage;
+
+    memset(&data, 0, sizeof(data));
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_col = 80;
+    size.ws_row = 10;
+    master = -1;
+    pid = -1;
+    rc = -1;
+    stage = "fixture";
+    memset(row, 'x', sizeof(row));
+    row[sizeof(row) - 1] = '\n';
+    if (!before) {
+        /* Each 11-byte line expands to 81 bytes, filling the protected
+         * window. Leave a row for the final 64-byte read to overshoot
+         * without consuming any matches. The second match still aligns
+         * with a discarded tab stop whether that row survives or not. */
+        for (i = 0; i <= budget / 81; i++)
+            if (capture_append(&data, tab_row, sizeof(tab_row) - 1) != 0) goto done;
+        if (capture_append(&data, row, sizeof(row)) != 0) goto done;
+        for (i = 0; i < 25; i++)
+            if (capture_append(&data, matches, sizeof(matches) - 1) != 0) goto done;
+    } else {
+        /* With no accents the row starts at the last byte of a scan
+         * read. Otherwise the pending word starts midway through it. */
+        while (data.len < budget + (marks ? 1536 : 2048))
+            if (capture_append(&data, row, sizeof(row)) != 0) goto done;
+        if (capture_append(&data, before, strlen(before)) != 0) goto done;
+        for (i = 0; i < marks; i++)
+            if (capture_append(&data, "\314\201", 2) != 0) goto done;
+        if (capture_append(&data, ending, strlen(ending)) != 0) goto done;
+    }
+    pid = forkpty(&master, NULL, NULL, &size);
+    if (pid < 0) goto done;
+    if (pid == 0) {
+        pager_source input;
+        mdf_seekable_source source;
+        mdf_options opts;
+        mdf_pager_options cache;
+
+        input.data = data.data;
+        input.len = data.len;
+        input.offset = 0;
+        input.chunk = chunk;
+        source.userdata = &input;
+        source.read = pager_source_read;
+        source.seek = pager_source_seek;
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_OFF;
+        cache.cache_budget = budget;
+        if (budget < 65536) mdf_pager_test_allow_small_cache(1);
+        _exit(mdf_pager_seekable_source("tail.txt", &source, &opts, format, NULL, &cache) == MDF_OK ? 0 : 1);
+    }
+    stage = "end";
+    if (wait_for_redraw(master, &out, "\033[H") != 0 || require_contains(&out, "find") == 0) goto done;
+    clear_capture(&out);
+    if (write_all(master, "G", 1) != 0 || wait_for_redraw(master, &out, "100%") != 0 ||
+        require_contains(&out, "find") != 0) goto done;
+    stage = "select second cached match";
+    clear_capture(&out);
+    if (write_all(master, "/find\r", 6) != 0 || wait_for_redraw(master, &out, "  ?/?") != 0) goto done;
+    clear_capture(&out);
+    if (write_all(master, "n", 1) != 0 || wait_for_redraw(master, &out, "  ?/?") != 0) goto done;
+    for (i = 0; i < sizeof(widths) / sizeof(widths[0]); i++) {
+        stage = "restore second match";
+        size.ws_col = widths[i];
+        clear_capture(&out);
+        if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||
+            wait_for_redraw(master, &out, "/find  ") != 0 ||
+            require_contains(&out, "\033[7mfind\033[27m") != 0) goto done;
+        /* Reflow can fill the screen before EOF when a word moves to
+         * another row. The rank must still be known without a tail scan. */
+        if (require_contains(&out, before ? "  2/2" : "  2/50") != 0 &&
+            (require_contains(&out, "--%") != 0 || require_contains(&out, "  2/?") != 0)) goto done;
+        stage = "navigate restored matches";
+        clear_capture(&out);
+        if (write_all(master, "N", 1) != 0 || wait_for_redraw(master, &out, "  1/") != 0) goto done;
+        clear_capture(&out);
+        if (write_all(master, "n", 1) != 0 || wait_for_redraw(master, &out, "  2/") != 0) goto done;
+    }
+    if (write_all(master, "qq", 2) != 0) goto done;
+    rc = wait_for_exit(pid);
+    pid = -1;
+    if (!terminal_is_cooked(master)) rc = -1;
+done:
+    if (rc != 0) {
+        size_t tail;
+
+        fprintf(stderr, "evicted resize: %s (width=%u format=%d chunk=%lu tabs=%d marks=%lu)\n",
+                stage, (unsigned)size.ws_col, (int)format, (unsigned long)chunk, !before, (unsigned long)marks);
+        tail = out.len > 140 ? 140 : out.len;
+        if (tail) fwrite(out.data + out.len - tail, 1, tail, stderr);
+    }
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    if (master >= 0) close(master);
+    free(data.data);
+    free(out.data);
+    return rc;
+}
+
+static int check_evicted_resize(int compact)
+{
+    size_t budget;
+    int failed;
+
+    budget = compact ? 4096 : 65536;
+    failed = check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 1024, NULL, 0, NULL);
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_RAW, 3, NULL, 0, NULL);
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_RAW, 1024, "xx findfind", 0, " ");
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 1024, "xx findfind", 0, " ");
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 1024, "xx findfind", 1000, " ");
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 509, "xx findfind", 1000, "\t");
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 1, "xx findfind", 1000, "");
+    /* The selected occurrence itself can lie beyond the first read. */
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 7, "xx find", 1000, "find\n");
+    /* A resize to 71 columns moves the whole marked word to a fresh line.
+     * Leave rows below it so both positions are within the viewport. */
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 127, "xx findfind", 1000,
+                                    "01234567890123456789012345678901234567890123456789012345678901\r\ntail\ntail\n");
+    return failed;
+}
+
 static int check_sparse_read_ahead(int compact)
 {
     capture out;
@@ -4714,6 +4854,8 @@ int main(int argc, char **argv)
         return check_resize_cache_expansion(strcmp(argv[2], "--resize-expansion-memory") == 0) == 0 ? 0 : 1;
     if (argc == 3 && (strcmp(argv[2], "--repeated-resize") == 0 || strcmp(argv[2], "--repeated-resize-memory") == 0))
         return check_repeated_resize(strcmp(argv[2], "--repeated-resize-memory") == 0) == 0 ? 0 : 1;
+    if (argc == 3 && (strcmp(argv[2], "--evicted-resize") == 0 || strcmp(argv[2], "--evicted-resize-memory") == 0))
+        return check_evicted_resize(strcmp(argv[2], "--evicted-resize-memory") == 0) == 0 ? 0 : 1;
     if (argc == 3 && (strcmp(argv[2], "--sparse-read-ahead") == 0 || strcmp(argv[2], "--sparse-read-ahead-memory") == 0))
         return check_sparse_read_ahead(strcmp(argv[2], "--sparse-read-ahead-memory") == 0) == 0 ? 0 : 1;
     if (argc == 3 && (strcmp(argv[2], "--resize-ranks") == 0 || strcmp(argv[2], "--resize-ranks-memory") == 0))

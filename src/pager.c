@@ -2849,7 +2849,7 @@ static mdf_status mdf_pager_document_window(mdf_pager_document *doc, uint64_t *t
         view->first_line = view->collect_from = view->next_line + 1;
         view->bytes.len = view->row_start = 0;
         view->bytes.data[0] = '\0';
-        view->soft_wrap_len = view->origin_count = 0;
+        view->soft_wrap_len = view->origin_count = view->tab_count = 0;
         view->full = 0;
     }
     prefetch = doc->content_capacity - doc->prefetch_reserve;
@@ -3062,6 +3062,9 @@ static mdf_status mdf_pager_document_reflow(mdf_pager_document *doc, mdf_pager_a
             doc->view->text_count - anchor->replay_text_offset >= anchor->text_offset &&
             doc->view->text_count - anchor->replay_text_offset - anchor->text_offset >= (anchor->literal ? 1u : 64u) &&
             doc->view->text_count != checked_text_count) {
+            /* Literal positions are exact. Once the target byte is visible,
+             * the final reindex below is sufficient. */
+            if (anchor->literal) break;
             /* Fragmented input can leave the same word undecided for many
              * feeds. Reindex only when visible output actually advances. */
             checked_text_count = doc->view->text_count;
@@ -3070,9 +3073,11 @@ static mdf_status mdf_pager_document_reflow(mdf_pager_document *doc, mdf_pager_a
             if (found < 0) { st = MDF_ERROR_NOMEM; break; }
             if (found) break;
         }
-        /* The original decision was emitted within one input chunk. Do not
-         * scan an arbitrary blank suffix merely to extend its text context. */
-        if (anchor->source_offset != 0 && doc->offset >= anchor->source_offset &&
+        /* Bound Markdown context searches across invisible source text.
+         * A literal row can start near the end of one read and continue
+         * into the next. Its pending word is bounded by the cache, and
+         * only committed text above establishes that we reached the byte. */
+        if (!anchor->literal && anchor->source_offset != 0 && doc->offset >= anchor->source_offset &&
             doc->offset - anchor->source_offset >= 1024) break;
         doc->scanning = doc->offset < anchor->source_offset && anchor->source_offset - doc->offset > 1024;
         st = mdf_pager_document_read(doc, anchor->replayed ? 64 : 0);

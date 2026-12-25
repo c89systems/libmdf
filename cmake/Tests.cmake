@@ -264,7 +264,7 @@ if(LIBMDF_BUILD_TESTS)
       --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect
       --error-exitcode=1 $<TARGET_FILE:test_pager> ${LIBMDF_TEST_CMDF_FILE} --resize-expansion-memory)
     set_tests_properties(memory_pager_resize_expansion PROPERTIES LABELS "memory;pager;forkpty" TIMEOUT 90)
-    foreach(scenario repeated_resize sparse_read_ahead)
+    foreach(scenario repeated_resize evicted_resize sparse_read_ahead)
       string(REPLACE "_" "-" argument "${scenario}")
       add_test(NAME test_pager_${scenario} COMMAND test_pager ${LIBMDF_TEST_CMDF_FILE} --${argument})
       set_tests_properties(test_pager_${scenario} PROPERTIES LABELS "integration;cli;pager;forkpty" TIMEOUT 60)
