@@ -1186,7 +1186,8 @@ static int ansi_sim_emit_styled_source_direct(mdf_impl *impl, mdf_sink *sink, md
 
             adv = ansi_source_marked_rune(impl, source, off, &cp);
             if (adv == 0) break;
-            if (impl->ansi_col >= impl->opts.width) {
+            if (impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
+                !ansi_word_fits_here(impl, utf8_display_width(cp), 0)) {
                 if (ansi_sim_style_switch(impl, sink, active_style, &ansi_sim_empty_style) != 0) return -1;
                 if (ansi_emit_newline(impl, sink) != 0) return -1;
             }
@@ -1449,6 +1450,7 @@ static int ansi_sim_flush_word(mdf_impl *impl, mdf_sink *sink, ansi_sim_word *wo
 {
     int preserve_prefix_line;
     int force_plain_mixed_url_exact;
+    int fit_label;
 
     if (word->atom_count == 0) {
         return 0;
@@ -1458,7 +1460,10 @@ static int ansi_sim_flush_word(mdf_impl *impl, mdf_sink *sink, ansi_sim_word *wo
                                   word->has_url &&
                                   word->has_non_url &&
                                   word->cols == (size_t)impl->opts.width;
-    preserve_prefix_line = impl->opts.width > 0 &&
+    /* With margins, visible label words share the ordinary continuation
+     * width. A printed destination follows the URL layout rules below. */
+    fit_label = !word->has_url && (impl->opts.margin_left || impl->opts.margin_right);
+    preserve_prefix_line = impl->opts.width > 0 && !fit_label &&
                            impl->ansi_col > 0 &&
                            !impl->ansi_pending_space &&
                            !impl->ansi_line_has_space &&
@@ -1491,8 +1496,9 @@ static int ansi_sim_flush_word(mdf_impl *impl, mdf_sink *sink, ansi_sim_word *wo
         /* One contiguous URI decision lets the terminal mark continuation
          * rows as soft wraps, with no inserted newline or indentation. */
         if (ansi_sim_emit_atoms(impl, sink, word, active_style) != 0) return -1;
-    } else if (impl->opts.width > 0 &&
-        (word->cols > (size_t)impl->opts.width || force_plain_mixed_url_exact)) {
+    } else if (force_plain_mixed_url_exact ||
+               (impl->opts.width > 0 && word->cols > (size_t)impl->opts.width) ||
+               (fit_label && ansi_word_needs_split(impl, word->cols))) {
         if (preserve_prefix_line) {
             size_t emitted;
 
