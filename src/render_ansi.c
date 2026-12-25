@@ -10589,6 +10589,17 @@ int ansi_flush_pending_list_marker(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
+/* A continued quote offers a plain space between source lines. A heading
+ * or nested quote starts a block instead. The space after a fresh '>'
+ * belongs to the prefix and must stay there. */
+static int ansi_start_quoted_block(mdf_impl *impl, mdf_sink *sink)
+{
+    if (!impl->quote_open || !impl->ansi_pending_space || !impl->ansi_pending_space_plain) return 0;
+    /* A resumed quote has one implicit level. Count it before nesting. */
+    if (impl->quote_depth == 0) impl->quote_depth = 1;
+    return ansi_emit_newline(impl, sink);
+}
+
 /* The heading marker is a decided structural prefix. It neither spends
  * the first word's budget nor reserves its own hanging indent twice. */
 static int ansi_emit_heading_marker(mdf_impl *impl, mdf_sink *sink, int level)
@@ -12084,6 +12095,7 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
     case MDF_TOKEN_HEADING_START:
         if (ansi_flush_pre_code_if_active(impl, sink) != 0) return -1;
         if (ansi_flush_pending_breaks(impl, sink) != 0) return -1;
+        if (ansi_start_quoted_block(impl, sink) != 0) return -1;
         if (ansi_flush_pending_space(impl, sink) != 0) return -1;
         impl->in_paragraph = 0;
         impl->heading_open = 1;
@@ -12115,6 +12127,7 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
                 return handled < 0 ? -1 : 0;
             }
         }
+        if (ansi_start_quoted_block(impl, sink) != 0) return -1;
         return ansi_begin_blockquote(impl, sink, prior_quote_prefix_indent, was_quote_open);
     case MDF_TOKEN_BLOCKQUOTE_END:
         return ansi_end_blockquote(impl, sink);
