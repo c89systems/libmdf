@@ -531,7 +531,6 @@
 
   1. API options
      initialized by
-     
      mdf_options_in…
      .
   2. CLI validates
@@ -542,7 +541,6 @@
      output remains
      unchanged.
   4.
-     
      MDF_FORMAT_HTM…
      emits deck
      shell, CSS, and

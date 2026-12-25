@@ -3238,7 +3238,6 @@ static int ansi_pending_code_can_move_to_continuation(mdf_impl *impl, int code_c
     size_t text_start;
     size_t i;
     int has_space;
-    int continuation_col;
 
     text_start = impl->ansi_pending_emit_leading_space ? 1 : 0;
     has_space = 0;
@@ -3271,12 +3270,7 @@ static int ansi_pending_code_can_move_to_continuation(mdf_impl *impl, int code_c
         memchr(impl->ansi_pending_emit, '\n', impl->ansi_pending_emit_len) != NULL) {
         return 0;
     }
-    continuation_col = ansi_current_prefix_width(impl);
-    if (impl->ansi_wrap_indent > continuation_col) {
-        continuation_col = impl->ansi_wrap_indent;
-    }
-    return continuation_col + code_cols + 1 <= impl->opts.width ||
-           code_cols + 1 <= impl->opts.width;
+    return code_cols + 1 <= ansi_word_content_limit(impl);
 }
 
 static int ansi_emit_pending_code_with_punct_on_continuation(mdf_impl *impl, mdf_sink *sink, char c, int code_cols)
@@ -3293,7 +3287,7 @@ static int ansi_emit_pending_code_with_punct_on_continuation(mdf_impl *impl, mdf
     emitted_newline = 0;
     impl->ansi_pending_style_reset = 0;
     if (!pending_starts_newline &&
-        impl->ansi_col > ansi_current_prefix_width(impl) &&
+        impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
         impl->ansi_prev_char != ' ') {
         if (ansi_emit_newline(impl, sink) != 0) {
             impl->ansi_pending_style_reset = saved_reset;
@@ -3370,11 +3364,11 @@ static int ansi_emit_pending_code_with_punct(mdf_impl *impl, mdf_sink *sink, cha
     if (impl->ansi_pending_emit_leading_space && code_cols_without_leading_space > 0) {
         code_cols_without_leading_space--;
     }
+    /* The pending row already includes the list prefix, if any.
+     * Reserving it again detaches punctuation after a dropped indent. */
     if (impl->opts.width > 0 &&
         (line_cols + 1 > impl->opts.width ||
-         (impl->ansi_wrap_indent > 0 &&
-          impl->ansi_wrap_indent + code_cols_without_leading_space + 1 > impl->opts.width) ||
-         code_cols_without_leading_space + 1 > impl->opts.width - 2)) {
+         (!impl->list_item_open && code_cols_without_leading_space + 1 > impl->opts.width - 2))) {
         if (MDF_ANSI_STYLED(impl) &&
             ansi_pending_code_can_move_to_continuation(impl, code_cols_without_leading_space)) {
             return ansi_emit_pending_code_with_punct_on_continuation(impl, sink, c, code_cols_without_leading_space);
@@ -4154,8 +4148,12 @@ static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, unsigned long
     if (run <= 0) return 0;
     boundary = mdf_unicode_is_whitespace(next) || inline_emphasis_punctuation(next);
     if (impl->inline_emph_streaming == 2 && !impl->inline_emph_nested_count && impl->inline_emph_close_count > 0) {
-        /* An opening quote or bracket can start the nested payload. */
-        if (mdf_unicode_is_opening_punctuation(next)) boundary = 0;
+        /* In **Use _**[docs](url) an exact closer takes precedence at
+         * '['. Settle the literal marker before the label can emit, even
+         * if the bracket later proves literal. A longer run can still
+         * open a nested link, as in *see _**[docs](url)**_ here*. */
+        if (mdf_unicode_is_opening_punctuation(next) &&
+            !(next == '[' && impl->inline_emph_close_count == impl->inline_emph_count)) boundary = 0;
         return ansi_resolve_empty_nested_run(impl, sink, boundary);
     }
     if (run >= impl->inline_emph_nested_count) return 0;
@@ -4922,7 +4920,7 @@ static int ansi_line_has_only_list_prefix(mdf_impl *impl)
 {
     return impl->list_item_open &&
            impl->ansi_wrap_indent > 0 &&
-           impl->ansi_col + (impl->ansi_pending_space ? 1 : 0) == impl->ansi_wrap_indent;
+           impl->ansi_col + (impl->ansi_pending_space ? 1 : 0) == ansi_current_rendered_prefix_width(impl);
 }
 
 static int ansi_write_inline_code_wrapped(mdf_impl *impl, mdf_sink *sink, const char *text, size_t len)
@@ -4936,8 +4934,9 @@ static int ansi_write_inline_code_wrapped(mdf_impl *impl, mdf_sink *sink, const 
     int style_open;
 
     limit = impl->opts.width > 0 ? impl->opts.width : 0;
-    /* A repeated quote includes the margin already emitted on this row. */
-    prefix_width = impl->quote_open ? ansi_current_rendered_prefix_width(impl) : ansi_pre_prefix_width(impl);
+    /* A hanging indent that fills the line is omitted on continuation.
+     * Only the prefix actually emitted can rule out gaining room by wrapping. */
+    prefix_width = ansi_current_rendered_prefix_width(impl);
     allow_prefix_overflow = limit > 0 && impl->ansi_col > 0 && impl->ansi_col == prefix_width;
     preserve_prefix_line = allow_prefix_overflow && prefix_width > 2 &&
                            len > 0 && (text[0] == '(' || text[0] == '[' || text[0] == '{');
@@ -7788,13 +7787,9 @@ static int ansi_capture_inline_code_wrapped(mdf_impl *impl,
     int rc;
 
     ansi_pending_emit_clear_output(impl);
+    /* Count only committed columns here. The captured bytes include any
+     * margin or continuation prefix still due, including after a resize. */
     impl->ansi_pending_emit_start_col = impl->ansi_col;
-    if (impl->ansi_pending_emit_start_col < ansi_current_prefix_width(impl)) {
-        impl->ansi_pending_emit_start_col = ansi_current_prefix_width(impl);
-    }
-    if (impl->ansi_pending_emit_start_col < impl->ansi_wrap_indent) {
-        impl->ansi_pending_emit_start_col = impl->ansi_wrap_indent;
-    }
     pending.impl = impl;
     pending.oom = 0;
     capture_sink.userdata = &pending;

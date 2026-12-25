@@ -2124,6 +2124,43 @@ static int check_wrap_progress(mdf_options *opts, const char *input, const char 
     return failed;
 }
 
+/* A blank line ends the previous item's hard-break bookkeeping. The next
+ * task must keep the same separator, code and layout as the first one. */
+static int check_repeated_task(mdf_options *opts, const char *task)
+{
+    char input[96];
+    capture single;
+    capture whole;
+    capture fed;
+    size_t len;
+    size_t limit;
+    int failed;
+
+    if (2 * strlen(task) + sizeof("\n\n") > sizeof(input)) return expect(0, "task pair fits");
+    sprintf(input, "%s\n\n%s", task, task);
+    limit = 16 * strlen(input);
+    failed = render_capture_limited(MDF_FORMAT_ANSI, opts, task, strlen(task), limit, &single) != MDF_OK;
+    failed |= render_capture_limited(MDF_FORMAT_ANSI, opts, input, strlen(input), limit, &whole) != MDF_OK;
+    failed |= incremental_capture_limited(MDF_FORMAT_ANSI, opts, input, 1, limit, &fed) != MDF_OK;
+    if (!failed) {
+        failed |= expect_trace_matches_writes(&whole, input);
+        failed |= expect_trace_matches_writes(&fed, input);
+        failed |= expect_capture_writes_equal(&fed, &whole, input);
+        len = single.out ? strlen(single.out) : 0;
+        failed |= !len || !whole.out || strlen(whole.out) != 2 * len + 1 ||
+                  memcmp(whole.out, single.out, len) || whole.out[len] != '\n' ||
+                  strcmp(whole.out + len + 1, single.out);
+    }
+    if (failed)
+        fprintf(stderr, "repeated task: w=%d margins=%d/%d ansi=%d task=%s\nsingle=%s\npair=%s\n",
+                opts->width, opts->margin_left, opts->margin_right, opts->ansi_mode, task,
+                single.out ? single.out : "", whole.out ? whole.out : "");
+    capture_free(&single);
+    capture_free(&whole);
+    capture_free(&fed);
+    return failed;
+}
+
 /* Rendering each side of the interruption separately must give the same
  * bytes as streaming them together, including quote prefixes and resets. */
 static int check_heading_after_quote(mdf_options *opts, const char *quote, int level)
@@ -2207,7 +2244,7 @@ static int test_wrap_progress(void)
         {"***Wait!**” b* next", "Wait!”bnext"},
         {"***2 * 3 = 6***", "2*3=6"}
     };
-    static const int margins[][2] = {{0, 1}, {2, 1}, {0, 0}};
+    static const int margins[][2] = {{0, 1}, {1, 1}, {2, 1}, {0, 0}};
     static const int columns[] = {3, 4, 5, 6, 7, 8, 12, 20, 40, 80, 100, 120};
     mdf_options opts;
     char input[160];
@@ -2228,10 +2265,21 @@ static int test_wrap_progress(void)
 
                 opts.ansi_mode = mode ? MDF_ANSI_ON : MDF_ANSI_OFF;
                 opts.osc8 = mode == 2;
+                if (check_repeated_task(&opts, "- [x] `abc`") ||
+                    check_repeated_task(&opts, "- [x] `abc`.") ||
+                    check_repeated_task(&opts, "- [ ] `界a`") ||
+                    check_repeated_task(&opts, "- [X] abc")) return 1;
+                /* At five or six columns the marker fits, but its hanging
+                 * indent must be omitted. Both code spans then fit intact. */
+                if ((columns[c] == 5 || columns[c] == 6) &&
+                    check_wrap_progress(&opts, "- [x] `abc`\n\n- [x] `abc`.\n\nEND",
+                                        "-[x]abc-[x]abc.END")) return 1;
                 for (level = 1; level <= 6; level++)
                     for (p = 0; p < sizeof(quotes) / sizeof(quotes[0]); p++)
                         if (check_heading_after_quote(&opts, quotes[p], level)) return 1;
-                if (check_wrap_progress(&opts, "*see (**[link](url)**) now*.\n\nEND",
+                if (check_wrap_progress(&opts, "**Use _**[docs](url) next\n\nEND",
+                                        opts.osc8 ? "Use_docsnextEND" : "Use_docs(url)nextEND") ||
+                    check_wrap_progress(&opts, "*see (**[link](url)**) now*.\n\nEND",
                                         opts.osc8 ? "see(link)now.END" : "see(link(url))now.END") ||
                     check_wrap_progress(&opts, "*see [link](url) now*.\n\nEND",
                                         opts.osc8 ? "seelinknow.END" : "seelink(url)now.END")) return 1;
@@ -12035,7 +12083,9 @@ static int test_inline_token_splits(void)
         "**Use _**” now", "**Use _**“wow”**_ end** now", "**Use _**\302\240here",
         "*a **b _** c* end", "*foo _**[abc](url)**_ tail* next",
         "*see (**[link](url)**) now*.", "*see [link](url) now*.", "*see [link](url). now*.",
-        "*see [link](url)hi*.", "*see [link](url) now*)", "**[call](url)**. Next"
+        "*see [link](url)hi*.", "*see [link](url) now*)", "**[call](url)**. Next",
+        "**Use _**[docs](url) next", "__Use *__[docs](url) next", "*Use _*[docs](url) next",
+        "**Use _**[docs] next", "**Use _**[docs", "*a **b _**[docs](url) c* end"
     };
     static const char *const outputs[] = {
         "hello world-test*\n", "hello world-test* next\n", "hello world-test** next\n",
@@ -12055,7 +12105,9 @@ static int test_inline_token_splits(void)
         "Use _” now\n", "Use “wow” end now\n", "Use _\302\240here\n",
         "a b _ c end\n", "foo abc (url) tail next\n",
         "see (link (url)) now.\n", "see link (url) now.\n", "see link (url). now.\n",
-        "see link (url)hi.\n", "see link (url) now)\n", "call (url). Next\n"
+        "see link (url)hi.\n", "see link (url) now)\n", "call (url). Next\n",
+        "Use _docs (url) next\n", "Use *docs (url) next\n", "Use _docs (url) next\n",
+        "Use _[docs] next\n", "Use _[docs\n", "a b _docs (url) c end\n"
     };
     mdf_options opts;
     mdf *r;

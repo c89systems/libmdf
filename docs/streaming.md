@@ -188,6 +188,9 @@ That leaves one column, so `abc` starts a new line at its word boundary.
 Autolinks use the same five columns, so `- [x] <https://a.com>`
 shows `a.com` on the continuation. A resize recalculates the available
 width for a pending link and leaves every prior write intact.
+Inline code uses the same continuation width. At width 8 with one column
+on each side, each occurrence of ``- [x] `abc` `` puts the code on a fresh line
+with just the left margin, even after a blank line between tasks.
 
 A later word cannot turn an earlier decision into a URL. For example, with
 a four-byte limit and spooling disabled, `a.b?one:two` emits `a.b?` on the
@@ -236,6 +239,12 @@ underscore is literal. The renderer emits it in bold and leaves `here`
 plain. In `**Use _**“wow”**_ end** now`, the opening quote starts nested
 text instead. The decision uses the two marker counts and the next
 character, including when its UTF-8 bytes arrive in separate feeds.
+
+In `**Use _**[docs](https://example.com) next`, the pair matches the
+enclosing style exactly. The opening bracket settles the literal underscore
+and closes the style before the label. This decision stands even if the
+bracket later proves literal. A longer run can still open a nested style
+around a link, as in `*see _**[docs](https://example.com)**_ here*`.
 
 Unicode whitespace also permits an opener before punctuation. In
 `*first **(beta)** end* next`, the nonbreaking space (U+00A0) prevents

@@ -531,7 +531,6 @@
 
   [36m1.[0m API options
      initialized by
-     
      [35mmdf_options_in…[0m
      .
   [36m2.[0m CLI validates
@@ -542,7 +541,6 @@
      output remains
      unchanged.
   [36m4.[0m
-     
      [35mMDF_FORMAT_HTM…[0m
      emits deck
      shell, CSS, and

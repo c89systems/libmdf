@@ -183,6 +183,9 @@ int ansi_finish_list_item(mdf_impl *impl, mdf_sink *sink)
     if (ansi_flush_word(impl, sink) != 0) return -1;
     impl->list_item_open = 0;
     impl->list_blank_newline_emitted = 0;
+    /* A hard break suppresses padding only within this item. A following
+     * task owns the separator between its checkbox and its body. */
+    impl->suppress_list_hardbreak_space = 0;
     if (impl->pending_quote_end) {
         if (impl->quote_prefix_indent > 0 && impl->ansi_wrap_indent > 0 && !impl->ansi_wrap_indent_in_quote) {
             impl->pending_list_quote_blank_indent = impl->quote_prefix_indent < 4 ? 4 : impl->quote_prefix_indent;
