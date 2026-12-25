@@ -8235,6 +8235,9 @@ static int ansi_try_attached_word(mdf_impl *impl, mdf_sink *sink, const char *st
     mdf_text_view plain;
     int terminal_url;
 
+    /* A preceding span with a suffix needs its own reset before the
+     * suffix. Use the normal reserved-width flush for that decision. */
+    if (impl->ansi_pending_final_emph_suffix) return 0;
     plain = mdf_text_word(&impl->word);
     columns += ansi_pending_word_columns(impl);
     terminal_url = ansi_terminal_link_wrap(impl) &&
@@ -8744,6 +8747,9 @@ static char ansi_inline_previous(mdf_impl *impl)
             return ansi_word_previous(&impl->emph_word);
         return ansi_word_previous(&impl->word);
     }
+    /* A closed multiword span can still own an unstyled suffix. Its
+     * lexical tail precedes the next delimiter, even after truncation. */
+    if (impl->ansi_pending_final_emph_suffix) return ansi_word_previous(&impl->word);
     return impl->ansi_pending_space && !impl->word.len ? 0 : impl->ansi_prev_char;
 }
 
