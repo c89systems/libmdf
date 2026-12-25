@@ -117,6 +117,13 @@ even after storage fills. The renderer discards excess word bytes until it
 reaches a real boundary. A run of blank lines can also require no output.
 Neither case requires retaining the incoming stream.
 
+A fence interrupts a quoted paragraph. Only quote markers on the opening
+fence count toward its quote depth. After an unquoted opener, a line
+starting with `>` followed by a space and three backticks is code. An
+explicitly quoted fence starts its code on a fresh line. Quoted HTML
+headings keep the quote markers in the prefix column, outside the heading
+text, including at the end of the document.
+
 A fenced code line that fits between the margins after indentation emits as
 a unit. Once it overflows, delimiters resolve individual segments. With five
 content columns, the `f` in `abcdef` immediately commits `abcd…`. The renderer

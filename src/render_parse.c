@@ -5395,6 +5395,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
     int continued_after_blank;
     int indented_list_marker;
     int quoted_list_boundary;
+    int opens_fence;
     int hashes;
     mdf_status st;
 
@@ -5641,7 +5642,11 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
             impl->prev_quote_line_text = 0;
         }
     }
-    if (impl->prev_quote_depth > 0 && ps->quote_depth == 0 && i == 0 && ps->prefix[i] != '>') {
+    /* A fence, like a heading, interrupts lazy paragraph continuation.
+     * Only explicit markers on its opening line can belong to the fence.
+     * Keep the previous depth for prepare_fenced_block_boundary(). */
+    opens_fence = chart_fence_start_matches(impl, ps);
+    if (!opens_fence && impl->prev_quote_depth > 0 && ps->quote_depth == 0 && i == 0 && ps->prefix[i] != '>') {
         if (impl->prev_quote_line_text &&
             (ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
             i + 1 == ps->prefix_len) {
@@ -5758,7 +5763,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
     if (chart_fence_start_is_partial(ps)) {
         return MDF_OK;
     }
-    if (chart_fence_start_matches(impl, ps)) {
+    if (opens_fence) {
         st = prepare_fenced_block_boundary(ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
         /* Only a fence opened inside the list inherits its source indent.

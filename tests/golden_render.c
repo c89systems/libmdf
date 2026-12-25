@@ -119,7 +119,7 @@ static int parse_transition(const char *s, mdf_deck_transition *out)
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--ansi|--html|--deck] [--repeat N] [-w N] [--boring] [--osc8] "
+            "usage: %s [--ansi|--html|--deck] [--external-font] [--repeat N] [-w N] [--boring] [--osc8] "
             "[--margin-left N] [--margin-right N] [--word-buffer N] [--text-tokens] [--slide-numbers] "
             "[-x fade|cross|hard] input.md\n",
             argv0);
@@ -158,6 +158,8 @@ int main(int argc, char **argv)
             format = MDF_FORMAT_ANSI;
         } else if (strcmp(argv[i], "--html") == 0) {
             format = MDF_FORMAT_HTML;
+        } else if (strcmp(argv[i], "--external-font") == 0) {
+            opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
         } else if (strcmp(argv[i], "--deck") == 0) {
             format = MDF_FORMAT_HTML_DECK;
         } else if (strcmp(argv[i], "--repeat") == 0) {

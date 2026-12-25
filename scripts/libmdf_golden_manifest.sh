@@ -113,7 +113,7 @@ emit_fixture mixed-layout tests/golden-fixtures/mixed-layout.md
 emit_fixture container-charts tests/golden-fixtures/container-charts.md
 # Below, at and above the four-column nested quote prefix, then the
 # standard corpus widths. A positive right margin forces hard wrapping.
-for fixture in wrap-boundaries inline-boundaries; do
+for fixture in wrap-boundaries inline-boundaries quote-blocks; do
   for width in 4 5 6 20 40 80 100 120; do
     right=0
     if [ "$width" -lt 20 ]; then right=1; fi
@@ -123,6 +123,9 @@ for fixture in wrap-boundaries inline-boundaries; do
       --ansi --boring -w "$width" --margin-left 0 --margin-right "$right"
   done
 done
+# External fonts keep the exact HTML structure readable in these snapshots.
+emit_case quote-blocks.html.styled testdata/quote-blocks.md --html --external-font
+emit_case quote-blocks.html.boring testdata/quote-blocks.md --html --external-font --boring
 # Long plain URLs: natural terminal continuation at zero right margin, plus
 # a positive-right-margin control. Every case also checks incremental decisions.
 for width in 30 80; do

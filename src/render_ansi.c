@@ -12229,9 +12229,11 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
         if (ansi_flush_word(impl, sink) != 0) return -1;
         if (ansi_flush_pending_breaks(impl, sink) != 0) return -1;
-        /* Finish list text left by a soft newline, or a quote prefix
-         * that leaves no room for even one column of code. */
-        if ((impl->list_item_open && impl->ansi_col > ansi_current_rendered_prefix_width(impl)) ||
+        /* A soft continuation after list or quote text cannot join a
+         * code block to the preceding paragraph. Code lines retain
+         * their own literal markers, so use a plain newline here. */
+        if ((impl->quote_open && impl->ansi_pending_space && impl->ansi_pending_space_plain) ||
+            (impl->list_item_open && impl->ansi_col > ansi_current_rendered_prefix_width(impl)) ||
             (impl->opts.width > 0 && impl->ansi_col && !ansi_pre_code_content_limit(impl))) {
             if (ansi_write_newline(impl, sink) != 0) return -1;
         }

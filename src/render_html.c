@@ -2488,6 +2488,18 @@ int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size
     return 0;
 }
 
+static int html_emit_line_prefix(mdf_impl *impl, html_state *state, mdf_sink *sink, size_t prefix_len)
+{
+    if (mdf_write_cstr(sink, state->chart_mode ? "<span class=\"mdf-line mdf-chart-line\" style=\"white-space:pre;overflow-wrap:normal;\"><span class=\"mdf-prefix\">" : "<span class=\"mdf-line\"><span class=\"mdf-prefix\">") != 0) return -1;
+    if (impl->opts.boring && html_prefix_can_coalesce_boring(impl, state, prefix_len)) {
+        if (mdf_write_cstr(sink, "<span style=\"color:rgb(0,0,0);\">") != 0 ||
+            html_escape(sink, state->line_plain, prefix_len) != 0 ||
+            mdf_write_cstr(sink, "</span>") != 0) return -1;
+    } else if (html_emit_line_range(impl, state, sink, 0, prefix_len, NULL, 1, 0) != 0) return -1;
+    if (mdf_write_cstr(sink, state->chart_mode ? "</span><span class=\"mdf-content\" style=\"white-space:pre;overflow-wrap:normal;\">" : "</span><span class=\"mdf-content\">") != 0) return -1;
+    return 0;
+}
+
 static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, char next_char)
 {
     mdf_impl *impl;
@@ -2495,7 +2507,7 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
     size_t prefix_len;
     size_t heading_marker_len;
     int heading_level;
-    html_segment *base_seg;
+    int quoted;
     html_segment *content_seg;
     size_t i;
     size_t pos;
@@ -2519,8 +2531,8 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
     } else {
         prefix_len = html_line_prefix_len(state->line_plain, state->line_plain_len);
     }
-    heading_level = prefix_len == 0 ? html_heading_level(state->line_plain, state->line_plain_len) : 0;
-    base_seg = state->segment_count > 0 ? &state->segments[0] : NULL;
+    quoted = prefix_len > 0 && html_prefix_has_quote_marker(state->line_plain, prefix_len);
+    heading_level = html_heading_level(state->line_plain + prefix_len, state->line_plain_len - prefix_len);
     content_seg = NULL;
     pos = 0;
     for (i = 0; i < state->segment_count; i++) {
@@ -2530,11 +2542,8 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
         }
         pos += state->segments[i].len;
     }
-    if (prefix_len > 0 &&
-        content_seg != NULL &&
-        html_prefix_has_quote_marker(state->line_plain, prefix_len) &&
-        html_heading_level(state->line_plain + prefix_len, state->line_plain_len - prefix_len) > 0) {
-        int inner_level;
+    if (prefix_len > 0 && !quoted && heading_level > 0 && content_seg != NULL &&
+        html_segment_is_code_block(impl, content_seg) && html_theme_has_code_block_semantics(impl)) {
         const char *inner;
         size_t inner_len;
         html_buf_sink span;
@@ -2542,53 +2551,13 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
 
         inner = state->line_plain + prefix_len;
         inner_len = state->line_plain_len - prefix_len;
-        inner_level = html_heading_level(inner, inner_len);
         memset(&span, 0, sizeof(span));
         span.allocator = &impl->allocator;
         span_sink.userdata = &span;
         span_sink.write = html_buf_sink_write;
         if (html_write_heading_open(impl, state, &span_sink) != 0 ||
             html_write_style(impl, &span_sink, content_seg, 0) != 0 ||
-            html_write_heading_suffix(&span_sink, inner_level) != 0 ||
-            mdf_write_cstr(&span_sink, "\">") != 0 ||
-            mdf_write_all(sink, span.buf, span.len) != 0) {
-            mdf_free_mem(&impl->allocator, span.buf, span.cap);
-            return -1;
-        }
-        mdf_free_mem(&impl->allocator, span.buf, span.cap);
-        heading_marker_len = html_heading_marker_len(inner, inner_len, inner_level);
-        if (heading_marker_len > 0 &&
-            mdf_write_all(sink, inner, heading_marker_len) != 0) return -1;
-        if (html_escape(sink, inner + heading_marker_len, inner_len - heading_marker_len) != 0) return -1;
-        if (!final_line) {
-            if (mdf_write_cstr(sink, "&gt;") != 0) return -1;
-            if (mdf_write_cstr(sink, " ") != 0) return -1;
-        }
-        if (mdf_write_cstr(sink, "</span>") != 0) return -1;
-        if (!final_line && mdf_write_cstr(sink, "\n") != 0) return -1;
-        return 0;
-    }
-    if (prefix_len > 0 &&
-        content_seg != NULL &&
-        html_segment_is_code_block(impl, content_seg) &&
-        html_theme_has_code_block_semantics(impl) &&
-        html_heading_level(state->line_plain + prefix_len, state->line_plain_len - prefix_len) > 0) {
-        int inner_level;
-        const char *inner;
-        size_t inner_len;
-        html_buf_sink span;
-        mdf_sink span_sink;
-
-        inner = state->line_plain + prefix_len;
-        inner_len = state->line_plain_len - prefix_len;
-        inner_level = html_heading_level(inner, inner_len);
-        memset(&span, 0, sizeof(span));
-        span.allocator = &impl->allocator;
-        span_sink.userdata = &span;
-        span_sink.write = html_buf_sink_write;
-        if (html_write_heading_open(impl, state, &span_sink) != 0 ||
-            html_write_style(impl, &span_sink, content_seg, 0) != 0 ||
-            html_write_heading_indent_suffix(&span_sink, inner_level) != 0 ||
+            html_write_heading_indent_suffix(&span_sink, heading_level) != 0 ||
             mdf_write_cstr(&span_sink, "\">") != 0 ||
             mdf_write_all(sink, span.buf, span.len) != 0) {
             mdf_free_mem(&impl->allocator, span.buf, span.cap);
@@ -2603,16 +2572,24 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
         if (!final_line && mdf_write_cstr(sink, "\n") != 0) return -1;
         return 0;
     }
-    if (heading_level > 0 && base_seg != NULL) {
+    /* Keep the quote in the prefix column, even at EOF. Literal code
+     * such as "> # comment" has no heading token and stays preformatted. */
+    if (heading_level > 0 && content_seg != NULL &&
+        (!prefix_len || (quoted && state->line_heading_level > 0))) {
+        const char *heading;
+        size_t len;
         html_buf_sink span;
         mdf_sink span_sink;
 
+        if (quoted && html_emit_line_prefix(impl, state, sink, prefix_len) != 0) return -1;
+        heading = state->line_plain + prefix_len;
+        len = state->line_plain_len - prefix_len;
         memset(&span, 0, sizeof(span));
         span.allocator = &impl->allocator;
         span_sink.userdata = &span;
         span_sink.write = html_buf_sink_write;
         if (html_write_heading_open(impl, state, &span_sink) != 0 ||
-            html_write_style(impl, &span_sink, base_seg, 0) != 0 ||
+            html_write_style(impl, &span_sink, content_seg, 0) != 0 ||
             html_write_heading_suffix(&span_sink, heading_level) != 0 ||
             mdf_write_cstr(&span_sink, "\">") != 0 ||
             mdf_write_all(sink, span.buf, span.len) != 0) {
@@ -2620,13 +2597,11 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
             return -1;
         }
         mdf_free_mem(&impl->allocator, span.buf, span.cap);
-        heading_marker_len = html_heading_marker_len(state->line_plain, state->line_plain_len, heading_level);
-        if (heading_marker_len > 0 &&
-            mdf_write_all(sink, state->line_plain, heading_marker_len) != 0) return -1;
-        if (html_escape(sink,
-                        state->line_plain + heading_marker_len,
-                        state->line_plain_len - heading_marker_len) != 0) return -1;
+        heading_marker_len = html_heading_marker_len(heading, len, heading_level);
+        if (heading_marker_len > 0 && mdf_write_all(sink, heading, heading_marker_len) != 0) return -1;
+        if (html_escape(sink, heading + heading_marker_len, len - heading_marker_len) != 0) return -1;
         if (mdf_write_cstr(sink, "</span>") != 0) return -1;
+        if (quoted && mdf_write_cstr(sink, "</span></span>") != 0) return -1;
         if (!final_line && mdf_write_cstr(sink, "\n") != 0) return -1;
         return 0;
     }
@@ -2692,13 +2667,7 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
         if (whole_line_link && whole_link != NULL) {
             if (html_write_open_link_grouped(impl, sink, whole_link, whole_link_len) != 0) return -1;
         }
-        if (mdf_write_cstr(sink, state->chart_mode ? "<span class=\"mdf-line mdf-chart-line\" style=\"white-space:pre;overflow-wrap:normal;\"><span class=\"mdf-prefix\">" : "<span class=\"mdf-line\"><span class=\"mdf-prefix\">") != 0) return -1;
-        if (impl->opts.boring && html_prefix_can_coalesce_boring(impl, state, prefix_len)) {
-            if (mdf_write_cstr(sink, "<span style=\"color:rgb(0,0,0);\">") != 0 ||
-                html_escape(sink, state->line_plain, prefix_len) != 0 ||
-                mdf_write_cstr(sink, "</span>") != 0) return -1;
-        } else if (html_emit_line_range(impl, state, sink, 0, prefix_len, NULL, 1, 0) != 0) return -1;
-        if (mdf_write_cstr(sink, state->chart_mode ? "</span><span class=\"mdf-content\" style=\"white-space:pre;overflow-wrap:normal;\">" : "</span><span class=\"mdf-content\">") != 0) return -1;
+        if (html_emit_line_prefix(impl, state, sink, prefix_len) != 0) return -1;
         if (html_emit_line_range(impl, state, sink, prefix_len, state->line_plain_len, NULL, 0, whole_line_link) != 0) return -1;
         if (whole_line_link) {
             if (mdf_write_cstr(sink, "</a>") != 0) return -1;

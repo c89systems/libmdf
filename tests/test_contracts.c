@@ -4914,6 +4914,14 @@ static int test_table_filter_after_fence(void)
     } cases[] = {
         {"  ```text\n  | Code |\n  | --- |\n  | Raw |\n  ```\n" TABLE_AFTER_FENCE,
          "  | Code |\n  | --- |\n  | Raw |\n"},
+        {"> text\n```text\n> ```\n**literal**\n```\n" TABLE_AFTER_FENCE,
+         "> ```\n**literal**\n"},
+        {"> > nested\n````\n> > ````\n**literal**\n````\n" TABLE_AFTER_FENCE,
+         "> > ````\n**literal**\n"},
+        {"> text\n  ```\n> ```\n**literal**\n  ```\n" TABLE_AFTER_FENCE,
+         "> ```\n**literal**\n"},
+        {"> text\n> ```text\n> **literal**\n> ```\n" TABLE_AFTER_FENCE,
+         "> text\n> **literal**\n"},
         {"> ```text\n> | Code |\n> | --- |\n> | Raw |\n> ```\n" TABLE_AFTER_FENCE,
          "> | --- |\n> | Raw |\n"},
         {"````markdown\n```text\n| Code |\n| --- |\n| Raw |\n```\n````\n" TABLE_AFTER_FENCE,
@@ -9827,6 +9835,54 @@ static int test_ansi_nested_emphasis_edge_contract(void)
     return fails;
 }
 
+static int test_html_quoted_headings(void)
+{
+    static const char *const quotes[] = {"> ", "> > "};
+    static const size_t fragments[] = {1, 2, 7};
+    mdf_options opts;
+    char input[128];
+    char heading[80];
+    capture cap;
+    int level;
+    int continued;
+    int fails;
+    size_t q;
+    size_t f;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    for (q = 0; q < sizeof(quotes) / sizeof(quotes[0]); q++) {
+        for (level = 1; level <= 6; level++) {
+            const char *hashes;
+
+            hashes = "######" + (6 - level);
+            sprintf(heading, ">%s Inside &amp; more</span></span></span>", hashes);
+            for (continued = 0; continued <= 1; continued++) {
+                sprintf(input, "%sQuoted\n%s%s Inside & more%s%s%s", quotes[q], quotes[q], hashes,
+                        continued ? "\n" : "", continued ? quotes[q] : "", continued ? "Text" : "");
+                for (opts.boring = 0; opts.boring <= 1; opts.boring++) {
+                    for (f = 0; f <= sizeof(fragments) / sizeof(fragments[0]); f++) {
+                        mdf_status st;
+
+                        st = f == 0 ? render_capture(MDF_FORMAT_HTML, &opts, input, strlen(input), &cap) :
+                             incremental_capture_format(MDF_FORMAT_HTML, &opts, input, fragments[f - 1], &cap);
+                        fails += expect(st == MDF_OK && !cap.failed && cap.out &&
+                                        count_text(cap.out, "class=\"mdf-heading\"") == 1 &&
+                                        count_text(cap.out, "class=\"mdf-prefix\"") == (size_t)(2 + continued) &&
+                                        count_text(cap.out, "&gt;") == (q + 1) * (2 + continued) &&
+                                        strstr(cap.out, "class=\"mdf-content\"><span class=\"mdf-heading\"") &&
+                                        strstr(cap.out, heading), input);
+                        capture_free(&cap);
+                        if (fails) return fails;
+                    }
+                }
+            }
+        }
+    }
+    return fails;
+}
+
 static int test_html_inline_boundaries(void)
 {
     static const char input[] = "> Quote\n# Heading\nBody\n\nRequired:* this field\n\n"
@@ -12638,6 +12694,7 @@ int main(int argc, char **argv)
     fails += test_runtime_geometry_next_document_contract();
     fails += test_html_link_safety_contract();
     fails += test_ansi_nested_emphasis_edge_contract();
+    fails += test_html_quoted_headings();
     fails += test_html_inline_boundaries();
     fails += test_html_blockquote_nested_emphasis_contract();
     return fails == 0 ? 0 : 1;

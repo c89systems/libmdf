@@ -310,3 +310,21 @@
  {6, 16, 16, 23, 23}, {"See", " ", "foo_", " ", "now", " ", "end", "\n"}},
 {"__See *unclosed__ after", 80, 1, 0, 0,
  {6, 18, 18}, {"\033[1m\033[1;37mSee", " ", "\033[1m\033[1;37m*unclosed", "\033[0m ", "after", "\n"}},
+/* An unquoted fence interrupts the quote. A short run still opens
+ * inline code in a lazy continuation. Each code line emits at its LF. */
+{"> q\n```\n> ```\n**x**\n```\n**end** ", 80, 1, 0, 0,
+ {3, 3, 4, 4, 8, 8, 14, 14, 14, 20, 20, 20, 27, 32},
+ {"\033[90m>", "\033[0m", " ", "q", "\n", "\n", "\033[32m> ```", "\033[0m", "\n",
+  "\033[32m**x**", "\033[0m", "\n", "\n", "\033[1m\033[1;37mend", "\033[0m", "\n"}},
+{"> > q\n````text\n> > ````\n**x**\n````\nend ", 80, 0, 0, 0,
+ {5, 5, 5, 6, 6, 15, 15, 24, 24, 30, 30, 36, 39},
+ {">", " ", ">", " ", "q", "\n", "\n", "> > ````", "\n", "**x**", "\n", "\n", "end", "\n"}},
+{"> q\n`code` rest", 80, 0, 0, 0,
+ {3, 4, 4, 10, 12}, {">", " ", "q", " ", "code", " ", "rest", "\n"}},
+{"> q\n> ### Inside\n> Text", 80, 0, 0, 0,
+ {3, 4, 4, 10, 10, 10, 10, 17, 17, 20},
+ {">", " ", "q", "\n", "> ", "###", " ", "Inside", "\n", ">", " ", "Text", "\n"}},
+/* An explicit continuation starts the first code row at the fence
+ * newline, without joining the row to q or adding a second prefix. */
+{"> q\n> ```\n> **x**\n> ```\n**end** ", 80, 0, 0, 0,
+ {3, 4, 4, 10, 18, 18, 27, 32}, {">", " ", "q", "\n", "> **x**", "\n", "\n", "end", "\n"}},
