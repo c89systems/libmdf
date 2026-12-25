@@ -3183,8 +3183,19 @@ done:
 
 static int check_repeated_resize(int compact)
 {
-    static const char paragraph[] = "repeated ordinary paragraph text\n\n";
-    static const int widths[] = { 60, 80, 25, 80 };
+    static const struct resize_passage {
+        const char *text;
+        const char *needle;
+        const char *highlight;
+        unsigned short widths[5];
+    } paragraph = {
+        "repeated ordinary paragraph text\n\n", "repeated", "\033[H\033[7mrepeated\033[27m",
+        { 80, 60, 80, 25, 80 }
+    }, words = {
+        /* The first 512-byte read ends inside a word. At 30 and 50
+         * columns different amounts of text await a wrap decision. */
+        "abcd ", "abcd", "\033[7mabcd\033[27m", { 30, 50, 30, 50, 30 }
+    };
     capture out;
     struct winsize size;
     char path[sizeof(LIBMDF_TEST_SCRATCH_DIR) + 64];
@@ -3207,15 +3218,31 @@ static int check_repeated_resize(int compact)
     rc = -1;
     mode = 0;
     stage = "repeated passage fixture";
-    for (mode = 0; mode < 4; mode++) {
+    for (mode = 0; mode < 5; mode++) {
+        const struct resize_passage *passage;
+        int repetitions;
+        size_t chunk;
+        mdf_pager_format format;
+
+        passage = &paragraph;
+        repetitions = compact ? 500 : 5000;
         target = compact ? (mode == 3 ? 51 : 21) : 101;
+        chunk = mode == 2 ? 3 : 509;
+        format = mode == 0 ? MDF_PAGER_FORMAT_TEXT : MDF_PAGER_FORMAT_MARKDOWN;
+        if (mode == 4) {
+            passage = &words;
+            repetitions = 300;
+            target = 111;
+            chunk = 512;
+            format = MDF_PAGER_FORMAT_TEXT;
+        }
         if (snprintf(path, sizeof(path), LIBMDF_TEST_SCRATCH_DIR "/pager-repeated-XXXXXX") >= (int)sizeof(path) ||
             (fd = mkstemp(path)) < 0) goto done;
-        for (i = 0; i < (compact ? 500 : 5000); i++)
-            if (write_all(fd, paragraph, sizeof(paragraph) - 1) != 0) goto done;
+        for (i = 0; i < repetitions; i++)
+            if (write_all(fd, passage->text, strlen(passage->text)) != 0) goto done;
         if (close(fd) != 0) goto done;
         fd = -1;
-        size.ws_col = 80;
+        size.ws_col = passage->widths[0];
         size.ws_row = 10;
         pid = forkpty(&master, NULL, NULL, &size);
         if (pid < 0) goto done;
@@ -3229,7 +3256,7 @@ static int check_repeated_resize(int compact)
             memset(&input, 0, sizeof(input));
             input.file = fopen(path, "rb");
             if (input.file == NULL) _exit(2);
-            input.chunk = mode == 2 ? 3 : 509;
+            input.chunk = chunk;
             source.userdata = &input;
             source.read = numbering_read;
             source.seek = numbering_seek;
@@ -3237,15 +3264,15 @@ static int check_repeated_resize(int compact)
             opts.ansi_mode = MDF_ANSI_OFF;
             cache.cache_budget = mode == 3 ? 1024 : (compact ? 4096 : 65536);
             if (compact || mode == 3) mdf_pager_test_allow_small_cache(1);
-            status = mdf_pager_seekable_source(path, &source, &opts,
-                mode == 0 ? MDF_PAGER_FORMAT_TEXT : MDF_PAGER_FORMAT_MARKDOWN, NULL, &cache);
+            status = mdf_pager_seekable_source(path, &source, &opts, format, NULL, &cache);
             fclose(input.file);
             _exit(status == MDF_OK ? 0 : 1);
         }
         stage = "select a cached repeated occurrence";
-        if (wait_for_redraw(master, &out, "repeated") != 0) goto done;
+        if (wait_for_redraw(master, &out, passage->needle) != 0) goto done;
         clear_capture(&out);
-        if (write_all(master, "/repeated\r", 10) != 0 || wait_for_redraw(master, &out, "  1/") != 0) goto done;
+        snprintf(marker, sizeof(marker), "/%s\r", passage->needle);
+        if (write_all(master, marker, strlen(marker)) != 0 || wait_for_redraw(master, &out, "  1/") != 0) goto done;
         for (i = 2; i <= target; i++) {
             clear_capture(&out);
             snprintf(marker, sizeof(marker), "  %d/", i);
@@ -3253,12 +3280,13 @@ static int check_repeated_resize(int compact)
         }
         for (step = 0; step < 4; step++) {
             stage = "duplicate context retains its source occurrence after resize";
-            size.ws_col = (unsigned short)widths[step];
-            snprintf(marker, sizeof(marker), "  %d/", target);
+            size.ws_col = passage->widths[step + 1];
+            if (passage == &words) snprintf(marker, sizeof(marker), "  %d/%d", target, repetitions);
+            else snprintf(marker, sizeof(marker), "  %d/", target);
             clear_capture(&out);
             if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||
                 wait_for_redraw(master, &out, marker) != 0 ||
-                require_contains(&out, "\033[H\033[7mrepeated\033[27m") != 0) goto done;
+                require_contains(&out, passage->highlight) != 0) goto done;
             stage = "duplicate navigation retains the new selection";
             clear_capture(&out);
             snprintf(marker, sizeof(marker), "  %d/", target + 1);
