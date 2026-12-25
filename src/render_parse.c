@@ -5221,6 +5221,12 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         }
     } else {
         ps->immediate_spaces_len = 0;
+        /* A line ending within the hash run is still lazy quote text. */
+        if (!ps->decided && impl->prev_quote_depth > 0 && !ps->quote_depth &&
+            ps->prefix_len && ps->prefix[0] == '#') {
+            st = emit_quote_prefix_depth(ps, renderer, sink, impl->prev_quote_depth);
+            if (st != MDF_OK) return st;
+        }
         st = flush_prefix(ps, renderer, sink);
         if (st != MDF_OK) return st;
         if (ps->mode == 6) {
@@ -5624,6 +5630,17 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
     } else if (parse_ordered_marker(ps, i, &after_marker, &ordered_number, &ordered_delimiter)) {
         quoted_list_boundary = 1;
     }
+    hashes = 0;
+    while (i + (size_t)hashes < ps->prefix_len && ps->prefix[i + (size_t)hashes] == '#') hashes++;
+    /* A heading interrupts a lazy quote. Wait for the space that
+     * distinguishes it from literal #tags before emitting any prefix. */
+    if (impl->prev_quote_depth > 0 && !ps->quote_depth && !i && hashes > 0 && hashes <= 6) {
+        if ((size_t)hashes == ps->prefix_len) return MDF_OK;
+        if (ps->prefix[hashes] == ' ') {
+            impl->prev_quote_depth = 0;
+            impl->prev_quote_line_text = 0;
+        }
+    }
     if (impl->prev_quote_depth > 0 && ps->quote_depth == 0 && i == 0 && ps->prefix[i] != '>') {
         if (impl->prev_quote_line_text &&
             (ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
@@ -5820,8 +5837,6 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         ps->prefix_len = 0;
         return st;
     }
-    hashes = 0;
-    while (i + (size_t)hashes < ps->prefix_len && ps->prefix[i + (size_t)hashes] == '#') hashes++;
     if (hashes > 0 && hashes <= 6) {
         if (i + (size_t)hashes == ps->prefix_len) {
             return MDF_OK;

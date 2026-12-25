@@ -1,4 +1,4 @@
-# Required golden coverage. ANSI cases need both styles at the given width.
+# Required golden coverage. ANSI cases need both styles at the given width and optional right margin (default 0).
 ansi testdata/centaur-post.md 20
 ansi testdata/frontmatter2.md 20
 ansi testdata/future/linkify.md 100
@@ -11,6 +11,14 @@ ansi testdata/future/reflinks.md 120
 ansi testdata/future/reflinks.md 20
 ansi testdata/future/reflinks.md 40
 ansi testdata/future/reflinks.md 80
+ansi testdata/inline-boundaries.md 4 1
+ansi testdata/inline-boundaries.md 5 1
+ansi testdata/inline-boundaries.md 6 1
+ansi testdata/inline-boundaries.md 20
+ansi testdata/inline-boundaries.md 40
+ansi testdata/inline-boundaries.md 80
+ansi testdata/inline-boundaries.md 100
+ansi testdata/inline-boundaries.md 120
 ansi testdata/parity-regressions/intraword-underscores.md 100
 ansi testdata/parity-regressions/intraword-underscores.md 120
 ansi testdata/parity-regressions/intraword-underscores.md 20
@@ -31,6 +39,9 @@ ansi testdata/table-corpus/escaped-code-pipes.md 120
 ansi testdata/table-corpus/escaped-code-pipes.md 20
 ansi testdata/table-corpus/escaped-code-pipes.md 40
 ansi testdata/table-corpus/escaped-code-pipes.md 80
+ansi testdata/wrap-boundaries.md 4 1
+ansi testdata/wrap-boundaries.md 5 1
+ansi testdata/wrap-boundaries.md 6 1
 ansi testdata/wrap-boundaries.md 20
 ansi testdata/wrap-boundaries.md 40
 ansi testdata/wrap-boundaries.md 80

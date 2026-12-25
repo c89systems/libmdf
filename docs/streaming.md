@@ -195,8 +195,10 @@ paths. The native contract tests cover both the list and manual token cases.
 An attached emphasis opener followed immediately by whitespace stays
 literal. For example, `What?_ Next` keeps both the underscore and the space.
 After a question mark or exclamation mark, the first space resolves
-the word. Other openers such as `hello*` stay undecided while the parser
-holds trailing whitespace across `mdf_flush()`. A marker with content, such
+the word. After a colon, comma or semicolon, the marker already commits
+the preceding word. In `Required:* this field`, the renderer writes
+`Required:` at the star and the literal star at the first space.
+Other openers such as `hello*` stay undecided while the parser holds trailing whitespace across `mdf_flush()`. A marker with content, such
 as `What?_now_`, still styles that content.
 In `*Use:**bold** here*`, the second star after the colon commits `Use:`.
 The following text starts nested strong emphasis. In `*Use:***both*** now*`,
@@ -245,8 +247,11 @@ closer commits `important` in italics and ends the style. A literal
 unmatched marker stays with its own word before the separator.
 
 One underscore between ASCII letters or digits stays literal inside
-double or triple underscore emphasis. In `__snake_case__`, the full identifier is bold. In
-`__hello _world___`, the space before the underscore lets `world`
+double or triple underscore emphasis. In `__snake_case__`, the full identifier is bold.
+In `__See *foo_bar* now__` and `__See *foo__bar* now__`, the identifier
+is bold italic. The renderer keeps at most three possible closing
+underscores until the next character or word boundary settles the run.
+In `__hello _world___`, the space before the underscore lets `world`
 open a nested italic span.
 
 In `*one**two words* next`, the space after `two` commits that word in

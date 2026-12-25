@@ -31,12 +31,15 @@ if [ ! -f "$REQUIRED_CASES" ]; then
   printf '%s\n' "missing required golden cases: $REQUIRED_CASES" >&2
   exit 1
 fi
-while read -r case_kind case_path case_width extra; do
+cut -d ' ' -f 2- "$TMP/MANIFEST.txt" > "$TMP/arguments"
+while read -r case_kind case_path case_width case_right extra; do
   case "$case_kind" in
     ''|'#'*) continue ;;
     ansi)
-      if [ -n "${extra:-}" ] || ! printf '%s\n' "$case_width" | grep -Eq '^[1-9][0-9]*$'; then
-        printf '%s\n' "invalid ANSI golden case: $case_kind $case_path $case_width${extra:+ $extra}" >&2
+      case_right=${case_right:-0}
+      if [ -n "$extra" ] || ! printf '%s\n' "$case_right" | grep -Eq '^[0-9]+$' ||
+         ! printf '%s\n' "$case_width" | grep -Eq '^[1-9][0-9]*$'; then
+        printf '%s\n' "invalid ANSI golden case: $case_kind $case_path $case_width $case_right${extra:+ $extra}" >&2
         exit 1
       fi
       golden_count=$(grep -F -c " $case_path --ansi " "$TMP/MANIFEST.txt" || true)
@@ -44,14 +47,14 @@ while read -r case_kind case_path case_width extra; do
         printf '%s\n' "golden case lacks four ANSI goldens: $case_path" >&2
         exit 1
       fi
-      if ! grep -F " $case_path --ansi -w $case_width --margin-left 0 --margin-right 0" "$TMP/MANIFEST.txt" >/dev/null ||
-         ! grep -F " $case_path --ansi --boring -w $case_width --margin-left 0 --margin-right 0" "$TMP/MANIFEST.txt" >/dev/null; then
-        printf '%s\n' "golden case lacks styled and boring goldens at width $case_width: $case_path" >&2
+      if ! grep -Fx "$case_path --ansi -w $case_width --margin-left 0 --margin-right $case_right" "$TMP/arguments" >/dev/null ||
+         ! grep -Fx "$case_path --ansi --boring -w $case_width --margin-left 0 --margin-right $case_right" "$TMP/arguments" >/dev/null; then
+        printf '%s\n' "golden case lacks styled and boring goldens at width $case_width and right margin $case_right: $case_path" >&2
         exit 1
       fi
       ;;
     html)
-      if [ -n "${case_width:-}" ] || [ -n "${extra:-}" ]; then
+      if [ -n "$case_right" ] || [ -n "${case_width:-}" ] || [ -n "${extra:-}" ]; then
         printf '%s\n' "invalid HTML golden case: $case_kind $case_path${case_width:+ $case_width}${extra:+ $extra}" >&2
         exit 1
       fi

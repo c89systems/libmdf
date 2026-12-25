@@ -99,8 +99,10 @@ The native suite runs every Markdown corpus input through source callbacks
 and incremental feeds, with a flush after each fragment. It covers ANSI at
 20, 40, 80, 100 and 120 columns and HTML in both table modes. The separate
 `wrap_progress` test also exercises content widths down to three columns.
-It limits sink writes per input, checks the visible payload and final word,
-and compares source and bytewise writes with their traces. Isolated PTYs
+It limits sink writes per input, rejects empty quote continuations before
+stripping layout, checks the visible payload and final word, and compares
+source and bytewise writes with their traces. It also checks that all six
+heading levels after a quote render exactly as they do on their own. Isolated PTYs
 exercise OSC8 on, off and auto with supported and unsupported terminal
 profiles. `make test-corpus` adds every ANSI table wire style. It tests every
 built-in theme and boring mode independently of the layout matrix. A separate
@@ -138,8 +140,9 @@ artifact verification rejects missing, stale or unexpected guide files. Use
 against the checked-in snapshots. Regenerate with `make golden-update` or
 `make cmdf-golden-update` only for an intentional behavior change. The coverage list in
 `testdata/goldens/libmdf/REQUIRED_CASES.txt` pins the inputs and widths
-that must retain snapshots. ANSI cases require both styled and plain output
-and run through the incremental sink/trace checks.
+that must retain snapshots. The optional fourth field on ANSI rows pins
+the right margin, which defaults to zero. ANSI cases require both styled
+and plain output and run through the incremental sink/trace checks.
 
 `make build-debug` also creates `build/debug/cmdf.sh`, a development wrapper
 for the generated Lua CLI, local module tree and pinned interpreter. It can run

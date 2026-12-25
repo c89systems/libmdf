@@ -2101,6 +2101,10 @@ static int check_wrap_progress(mdf_options *opts, const char *input, const char 
         plain = whole.out ? strip_ansi(whole.out) : NULL;
         n = 0;
         if (plain) {
+            /* A repeated quote prefix followed by an empty content
+             * column means a continuation wrapped without consuming
+             * input. Check rows before removing the layout bytes. */
+            if (strstr(plain, "> \n")) failed = 1;
             for (i = 0; plain[i]; i++)
                 if (plain[i] != '>' && plain[i] != ' ' && plain[i] != '\n') plain[n++] = plain[i];
             plain[n] = '\0';
@@ -2120,10 +2124,47 @@ static int check_wrap_progress(mdf_options *opts, const char *input, const char 
     return failed;
 }
 
+/* Compare the complete heading and body with the same blocks at the
+ * start of a document. Dropping layout bytes would hide a leaked quote. */
+static int check_heading_after_quote(mdf_options *opts, const char *prefix, int level)
+{
+    capture standalone;
+    capture whole;
+    capture fed;
+    char input[64];
+    const char *heading;
+    size_t limit;
+    size_t len;
+    int failed;
+
+    sprintf(input, "%sq\n%s Heading\nBody", prefix, "######" + (6 - level));
+    heading = strchr(input, '\n') + 1;
+    limit = 16 * strlen(input);
+    failed = render_capture_limited(MDF_FORMAT_ANSI, opts, heading, strlen(heading), limit, &standalone) != MDF_OK;
+    failed |= render_capture_limited(MDF_FORMAT_ANSI, opts, input, strlen(input), limit, &whole) != MDF_OK;
+    failed |= incremental_capture_limited(MDF_FORMAT_ANSI, opts, input, 1, limit, &fed) != MDF_OK;
+    if (!failed) {
+        failed |= expect_trace_matches_writes(&whole, input);
+        failed |= expect_trace_matches_writes(&fed, input);
+        failed |= expect_capture_writes_equal(&fed, &whole, input);
+        len = standalone.out ? strlen(standalone.out) : 0;
+        failed |= !len || !whole.out || strlen(whole.out) <= len ||
+                  whole.out[strlen(whole.out) - len - 1] != '\n' ||
+                  strcmp(whole.out + strlen(whole.out) - len, standalone.out) != 0;
+    }
+    if (failed)
+        fprintf(stderr, "heading after quote: w=%d margins=%d/%d ansi=%d input=%s\n",
+                opts->width, opts->margin_left, opts->margin_right, opts->ansi_mode, input);
+    capture_free(&standalone);
+    capture_free(&whole);
+    capture_free(&fed);
+    return failed;
+}
+
 static int test_wrap_progress(void)
 {
     static const char *const prefixes[] = {
-        "", "> ", "> a\n> > ", "> > > ", "- ", "100. ", "- [x] ", "> - ", "##### ", "> ### "
+        "", "> ", "> > ", "> a\n> > ", "> > > ", "- ", "100. ", "- [x] ", "> - ", "##### ", "> ### "
     };
     static const struct { const char *markdown; const char *payload; } words[] = {
         {"[https://a.com](x)", "https://a.com"},
@@ -2131,6 +2172,15 @@ static int test_wrap_progress(void)
         {"https://a.com", "https://a.com"},
         {"[hello](x)", "hello"}, {"[**hello** there](x)", "hellothere"},
         {"*hello*", "hello"}, {"**a界́b**", "a界́b"}, {"one!two", "one!two"},
+        {"abc", "abc"}, {"[abc](x)", "abc"}, {"a界c", "a界c"},
+        {"__See *foo_bar* now__", "Seefoo_barnow"},
+        {"__See *foo__bar* now__", "Seefoo__barnow"},
+        {"__See *foo____bar__* now__", "Seefoo____bar__now"},
+        {"__See *unclosed__ after", "See*unclosedafter"},
+        {"_See **foo_bar_baz** now_", "Seefoo_bar_baznow"},
+        {"Required:* this field", "Required:*thisfield"},
+        {"Required;__ this field", "Required;__thisfield"},
+        {"Required,**now** please", "Required,nowplease"},
         {"`hello`", NULL}, {"<https://hello.com>", NULL}, {"plain text", "plaintext"},
         {"***Use:**“yes”** now*** end", "Use:“yes”nowend"},
         {"***Use:*«yes»* now*** end", "Use:«yes»nowend"},
@@ -2150,19 +2200,24 @@ static int test_wrap_progress(void)
     int mode;
 
     mdf_options_init(&opts);
-    for (p = 0; p < sizeof(prefixes) / sizeof(prefixes[0]); p++) {
-        for (w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
-            if (strlen(prefixes[p]) + strlen(words[w].markdown) + sizeof("\n\nEND") > sizeof(input))
-                return expect(0, "wrap progress fixture fits");
-            sprintf(input, "%s%s\n\nEND", prefixes[p], words[w].markdown);
-            for (m = 0; m < sizeof(margins) / sizeof(margins[0]); m++) {
-                opts.margin_left = margins[m][0];
-                opts.margin_right = margins[m][1];
-                for (c = 0; c < sizeof(columns) / sizeof(columns[0]); c++) {
-                    opts.width = columns[c] + opts.margin_left + opts.margin_right;
-                    for (mode = 0; mode < 3; mode++) {
-                        opts.ansi_mode = mode ? MDF_ANSI_ON : MDF_ANSI_OFF;
-                        opts.osc8 = mode == 2;
+    for (m = 0; m < sizeof(margins) / sizeof(margins[0]); m++) {
+        opts.margin_left = margins[m][0];
+        opts.margin_right = margins[m][1];
+        for (c = 0; c < sizeof(columns) / sizeof(columns[0]); c++) {
+            opts.width = columns[c] + opts.margin_left + opts.margin_right;
+            for (mode = 0; mode < 3; mode++) {
+                int level;
+
+                opts.ansi_mode = mode ? MDF_ANSI_ON : MDF_ANSI_OFF;
+                opts.osc8 = mode == 2;
+                for (level = 1; level <= 6; level++)
+                    if (check_heading_after_quote(&opts, "> ", level) ||
+                        check_heading_after_quote(&opts, "> > ", level)) return 1;
+                for (p = 0; p < sizeof(prefixes) / sizeof(prefixes[0]); p++) {
+                    for (w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
+                        if (strlen(prefixes[p]) + strlen(words[w].markdown) + sizeof("\n\nEND") > sizeof(input))
+                            return expect(0, "wrap progress fixture fits");
+                        sprintf(input, "%s%s\n\nEND", prefixes[p], words[w].markdown);
                         if (check_wrap_progress(&opts, input, words[w].payload)) return 1;
                     }
                 }
@@ -2711,13 +2766,13 @@ static int test_rejected_styled_schemes(void)
         const char *pending;
         const char *reject;
         const char *rest;
-        const char *writes[4];
+        const char *writes[5];
         size_t count;
     } steps[] = {
         {"What?_", " ", "Next", {"What?_", " ", "Next", "\n"}, 4},
         {"What!__", " ", "Next", {"What!__", " ", "Next", "\n"}, 4},
         {"What?*", " ", "Next", {"What?*", " ", "Next", "\n"}, 4},
-        {"foo:", "*", " end", {"foo:", " ", "end", "\n"}, 4},
+        {"foo:", "*", " end", {"foo:", "*", " ", "end", "\n"}, 5},
         {"foo:", "_", "*end", {"foo:", "*end", "\n"}, 3},
         {"foo:", "/", "**x**", {"foo:", "/x", "\n"}, 3},
         {"foo:", "*", "/x*", {"foo:", "/x", "\n"}, 3}
@@ -9772,6 +9827,35 @@ static int test_ansi_nested_emphasis_edge_contract(void)
     return fails;
 }
 
+static int test_html_inline_boundaries(void)
+{
+    static const char input[] = "> Quote\n# Heading\nBody\n\nRequired:* this field\n\n"
+                                 "__See *foo_bar* now__ next\n";
+    static const size_t fragments[] = {1, 2, 3, 7, sizeof(input) - 1};
+    mdf_options opts;
+    capture cap;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    for (i = 0; i < sizeof(fragments) / sizeof(fragments[0]); i++) {
+        fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, input, fragments[i], &cap) == MDF_OK,
+                        "HTML quote and inline transitions render");
+        fails += expect_contains(cap.out, "Quote</span></span></span>\n<span class=\"mdf-heading\"",
+                                 "HTML quote ends before heading");
+        fails += expect_contains(cap.out, ">Required:* this field</span>", "HTML rejected marker stays plain");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">foo_bar</span>",
+                                 "HTML nested identifier keeps both styles");
+        fails += expect_contains(cap.out, "font-weight:700;\"> now</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> next</span>",
+                                 "HTML enclosing style resumes and closes");
+        capture_free(&cap);
+    }
+    return fails;
+}
+
 static int test_html_blockquote_nested_emphasis_contract(void)
 {
     static const char markdown[] =
@@ -12554,6 +12638,7 @@ int main(int argc, char **argv)
     fails += test_runtime_geometry_next_document_contract();
     fails += test_html_link_safety_contract();
     fails += test_ansi_nested_emphasis_edge_contract();
+    fails += test_html_inline_boundaries();
     fails += test_html_blockquote_nested_emphasis_contract();
     return fails == 0 ? 0 : 1;
 }

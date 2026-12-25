@@ -70,3 +70,8 @@
  {8, 8, 19, 20, 20, 20, 20, 27, 27},
  {"  ", "\033[1m\033[1;37mVisit", " ", "\033[0m", "\n", "  ", "\033[4m\033[1;34mhttps://x\033[0m\033[1m\033[1;37m,",
   " ", "now", "\033[0m", "\n", "  ", "end", "\n"}},
+/* A mandatory prefix can exceed the remaining width. Each continuation
+ * must still advance one character, including the final piece. */
+{"> > abc ", 6, 0, 0, 0,
+ {5, 5, 5, 5, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
+ {"  ", ">", " ", ">", "\n", "  ", "> > ", "a", "\n", "  ", "> > ", "b", "\n", "  ", "> > ", "c", "\n"}},

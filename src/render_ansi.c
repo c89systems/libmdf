@@ -10,6 +10,7 @@
 
 enum { ANSI_URL_HOST = 1, ANSI_URL_TEXT };
 enum { ANSI_INLINE_URL_ENTITY = 14 };
+enum { ANSI_EMPH_LEFT_TEXT, ANSI_EMPH_LEFT_PUNCT, ANSI_EMPH_LEFT_SPACE };
 
 enum ansi_punct_state {
     ANSI_PUNCT_NONE,
@@ -1217,8 +1218,10 @@ static int ansi_sim_emit_styled_source_direct(mdf_impl *impl, mdf_sink *sink, md
         if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
         avail = impl->opts.width - impl->ansi_col;
         if (avail <= 0) {
-            if (ansi_sim_style_switch(impl, sink, active_style, &ansi_sim_empty_style) != 0) return -1;
-            if (ansi_emit_newline(impl, sink) != 0) return -1;
+            if (impl->ansi_col > ansi_current_rendered_prefix_width(impl)) {
+                if (ansi_sim_style_switch(impl, sink, active_style, &ansi_sim_empty_style) != 0) return -1;
+                if (ansi_emit_newline(impl, sink) != 0) return -1;
+            }
             /* A continuation prefix can consume the entire configured width
              * (for example, "1. " at width three).  A further newline would
              * recreate that prefix without consuming input, so force one
@@ -2929,7 +2932,10 @@ static int ansi_emit_styled_source_reset_suffix(mdf_impl *impl, mdf_sink *sink, 
 
 static int ansi_write_word_byte(mdf_impl *impl, mdf_sink *sink, char c)
 {
-    if (!impl->ansi_flushing_word && !impl->in_pre && impl->opts.width > 0 && !utf8_continuation_byte(c) && impl->ansi_col > impl->opts.width) {
+    /* A mandatory quote prefix can already exceed the width. The
+     * final byte of a split word must advance on that same row. */
+    if (!impl->ansi_flushing_word && !impl->in_pre && impl->opts.width > 0 && !utf8_continuation_byte(c) &&
+        impl->ansi_col > impl->opts.width && impl->ansi_col > ansi_current_rendered_prefix_width(impl)) {
         if (ansi_emit_newline(impl, sink) != 0) return -1;
     }
     return ansi_emit_visible_chunk(impl, sink, &c, 1);
@@ -4245,7 +4251,8 @@ enum { ANSI_EMPH_TEXT_SUFFIX = 1, ANSI_EMPH_ESCAPED_MARKER_SUFFIX };
  * both the marker and the separator, as for a dangling opener at EOF. */
 static int ansi_empty_attached_emphasis(const mdf_impl *impl)
 {
-    return impl->inline_mode == 5 && impl->inline_emph_after_word &&
+    return impl->inline_mode == 5 &&
+           (impl->inline_emph_after_word || impl->ansi_emph_left == ANSI_EMPH_LEFT_PUNCT) &&
            !impl->ansi_escape_pending && !impl->inline_emph_streaming &&
            impl->ansi_pending_final_emph_suffix != ANSI_EMPH_ESCAPED_MARKER_SUFFIX;
 }
@@ -4264,12 +4271,13 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
      * label without closing the outer emphasis or waiting for more text. */
     if ((impl->inline_mode == 2 || impl->inline_mode == 11 || impl->inline_mode == 13) &&
         ansi_recover_inline_literal(impl, sink) != 0) return -1;
-    /* A sentence mark or a pending final style resolves at the first
+    /* A punctuated prefix or a pending final style resolves at the first
      * space. Other openers (hello* ) stay unresolved while parsing trailing
      * whitespace, including across mdf_flush(). */
     if ((impl->inline_mode == 6 || impl->inline_mode == 7 ||
          (ansi_empty_attached_emphasis(impl) &&
-          (impl->ansi_pending_final_emph_style || ansi_word_ends_sentence(&impl->word)))) &&
+          (impl->ansi_emph_left == ANSI_EMPH_LEFT_PUNCT ||
+           impl->ansi_pending_final_emph_style || ansi_word_ends_sentence(&impl->word)))) &&
         ansi_inline_flush_literal(impl, sink) != 0) return -1;
     /* The first space rules out a pending nested opener, even while the
      * parser is still deciding what kind of separator the space becomes. */
@@ -4932,7 +4940,8 @@ static int ansi_write_inline_code_wrapped(mdf_impl *impl, mdf_sink *sink, const 
     int style_open;
 
     limit = impl->opts.width > 0 ? impl->opts.width : 0;
-    prefix_width = ansi_pre_prefix_width(impl);
+    /* A repeated quote includes the margin already emitted on this row. */
+    prefix_width = impl->quote_open ? ansi_current_rendered_prefix_width(impl) : ansi_pre_prefix_width(impl);
     allow_prefix_overflow = limit > 0 && impl->ansi_col > 0 && impl->ansi_col == prefix_width;
     preserve_prefix_line = allow_prefix_overflow && prefix_width > 2 &&
                            len > 0 && (text[0] == '(' || text[0] == '[' || text[0] == '{');
@@ -6971,7 +6980,7 @@ static int ansi_emit_plain_url_link_label(mdf_impl *impl, mdf_sink *sink,
     /* OSC8 URI labels emit eagerly, so reserve their first word even when
      * ordinary labels defer their final word for an attached suffix. */
     if (impl->opts.osc8 && impl->opts.width > 0 &&
-        impl->ansi_col > ansi_current_prefix_width(impl) &&
+        impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
         impl->ansi_col + (int)visible_first_word_cols(text, text_len) > impl->opts.width &&
         ansi_emit_newline(impl, sink) != 0) return -1;
     if (text_len > 0 && ansi_ensure_left_margin(impl, sink) != 0) {
@@ -7233,7 +7242,7 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
                 impl->inline_outer_paren_pending = 0;
             }
             if (impl->opts.width > 0 &&
-                impl->ansi_col > ansi_current_prefix_width(impl) &&
+                impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
                 impl->ansi_col + (int)first_word_cols > impl->opts.width &&
                 ansi_emit_newline(impl, sink) != 0) return -1;
         }
@@ -7667,7 +7676,6 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
     return 0;
 }
 
-enum { ANSI_EMPH_LEFT_TEXT, ANSI_EMPH_LEFT_PUNCT, ANSI_EMPH_LEFT_SPACE };
 enum { ANSI_EMPH_AFTER_LINK = 3 };
 
 /* A completed link is one inline item even after its bytes have left
@@ -8908,6 +8916,12 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     return 0;
 }
 
+static int ansi_nested_identifier_candidate(const mdf_impl *impl)
+{
+    return impl->inline_emph_delim == '_' && impl->inline_emph_nested_delim == '*' &&
+           impl->inline_emph_nested_count > 0;
+}
+
 /* A pair inside single emphasis can open strong text. For the first
  * word the second marker already commits its prefix. In later words
  * the pair may still be a surplus closer (*hello world**), so leave
@@ -8918,6 +8932,22 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
 
     marker = impl->inline_emph_delim;
     impl->ansi_emph_marker_pending = 0;
+    /* An underscore inside *foo_bar* is identifier text even when the
+     * enclosing style uses underscores. Only abandon the inner span
+     * once the right neighbour rules out that identifier. */
+    if (ansi_nested_identifier_candidate(impl)) {
+        if ((next < 128 && ascii_is_alnum_char((char)next)) || next == '*' ||
+            impl->inline_emph_close_count >= impl->inline_emph_count) {
+            if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
+            return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
+        }
+        if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
+        if (impl->inline_emph_nested_delim == marker)
+            return ansi_inline_emit_streamed_emphasis_char(impl, sink, marker);
+        if (ansi_inline_handle_streamed_emphasis_delim(impl, sink, 0) != 0) return -1;
+        if (!impl->ansi_emph_marker_pending) return 0;
+        impl->ansi_emph_marker_pending = 0;
+    }
     /* A nonbreaking space belongs to the layout word, but a delimiter
      * following it cannot close emphasis. Keep operators surrounded by
      * spaces literal. A second marker already settles the prefix, even
@@ -9548,6 +9578,11 @@ static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim)
     if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE) impl->ansi_punct_pending = ANSI_PUNCT_NONE;
     impl->inline_mode = 5;
     impl->inline_emph_delim = delim;
+    /* HTML can already have emitted the punctuation at a text-token
+     * boundary. Preserve lexical attachment without charging its bytes
+     * to a new styled word. */
+    impl->ansi_emph_left = !impl->ansi_pending_space && ansi_word_punctuation(impl->ansi_prev_char) ?
+                           ANSI_EMPH_LEFT_PUNCT : ANSI_EMPH_LEFT_TEXT;
     impl->inline_emph_count = 1;
     impl->inline_emph_close_count = 0;
     mdf_word_clear(&impl->emph_word);
@@ -9761,12 +9796,17 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
     int after_link;
     int consumed;
     int literal_underscore;
+    int after_punctuation;
 
     for (i = 0; i < len; i++) {
         c = src[i];
 process_inline_input:
         after_link = impl->inline_emph_streaming == ANSI_EMPH_AFTER_LINK;
         if (after_link) impl->inline_emph_streaming = 2;
+        /* A punctuation decision can emit the prefix here. Its marker
+         * still touches that prefix even after word storage is empty. */
+        after_punctuation = impl->ansi_punct_pending == ANSI_PUNCT_QUOTE_ASCII ||
+                            impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_COLON;
         consumed = ansi_resolve_pending_punctuation(impl, sink, c, 0);
         if (consumed < 0) return -1;
         if (consumed) continue;
@@ -9965,6 +10005,7 @@ reprocess_inline_char:
                     if (ansi_flush_word(impl, sink) != 0) return -1;
                 }
                 ansi_begin_inline_emphasis(impl, c);
+                if (after_punctuation) impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
             } else if (c == '&') {
                 ansi_begin_inline_entity(impl);
             } else if (c == '<') {
@@ -10094,6 +10135,14 @@ reprocess_inline_char:
                 break;
             }
             if (impl->ansi_emph_marker_pending) {
+                /* In __See *foo__bar* now__ the right neighbour of the
+                 * whole run decides. Keep only a possible closer (at most
+                 * three markers including the pending one). */
+                if (c == '_' && impl->ansi_emph_marker_pending == '_' && ansi_nested_identifier_candidate(impl)) {
+                    if (impl->inline_emph_close_count < 2) impl->inline_emph_close_count++;
+                    else if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
+                    break;
+                }
                 if (impl->ansi_emph_marker_pending == impl->inline_emph_delim &&
                     (impl->ansi_emph_left == ANSI_EMPH_LEFT_SPACE ||
                      (impl->inline_emph_count == 1 && (impl->ansi_emph_left == ANSI_EMPH_LEFT_PUNCT ||
@@ -10346,6 +10395,10 @@ ansi_case5_content:
                     }
                     break;
                 } else if (c == impl->inline_emph_delim) {
+                    if (c == '_' && ascii_is_alnum_char(ansi_inline_previous(impl))) {
+                        impl->ansi_emph_marker_pending = c;
+                        break;
+                    }
                     if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
                     if (c == impl->inline_emph_nested_delim) goto ansi_case5_reprocess;
                     if (ansi_inline_handle_streamed_emphasis_delim(impl, sink, after_link) != 0) return -1;
@@ -12145,6 +12198,9 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         prior_quote_prefix_indent = impl->quote_prefix_indent;
         was_quote_open = impl->quote_open;
         if (impl->pending_quote_paragraph_separator) {
+            /* The paragraph break defers the prefix, but each explicit
+             * marker still contributes one level to that prefix. */
+            impl->quote_depth++;
             impl->pending_quote_paragraph_separator = 2;
             impl->quote_open = 1;
             impl->quote_wrap_active = 1;
