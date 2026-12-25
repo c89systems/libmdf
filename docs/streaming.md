@@ -210,6 +210,9 @@ quote in `_word__”` makes the same decision. For an ambiguous pair the
 renderer retains at most three incomplete UTF-8 bytes between feeds and
 classifies the next character as soon as its final byte arrives. A pair
 after punctuation can still open nested text as in `*Use:**(bold)** now*`.
+In `***Use:**“yes”** now***`, the opening quote after the colon and
+stars confirms the nested span. A closing quote at the same position
+instead confirms a partial closer.
 Unicode whitespace also permits an opener before punctuation. In
 `*first **(beta)** end* next`, the nonbreaking space (U+00A0) prevents
 the stars from closing the outer italics. The second star commits
