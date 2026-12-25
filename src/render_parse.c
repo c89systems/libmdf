@@ -4436,6 +4436,8 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
              * the original token boundaries regardless of feed size. */
             batch = render->word_memory_limit;
             if (batch > render->emit_cap) batch = render->emit_cap;
+            /* Caller-supplied storage may exceed the per-write limit. */
+            if (batch > render->emit_max_cap) batch = render->emit_max_cap;
         }
     }
     for (i = 0; i < n; i++) {

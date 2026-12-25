@@ -12111,6 +12111,47 @@ static int test_token_escape_finish(mdf_format format)
     return fails;
 }
 
+static int test_html_text_emission_limit(void)
+{
+    static const size_t fragments[] = {1, 512, 515, 1500};
+    char storage[2048];
+    char input[1501];
+    mdf_options opts;
+    capture current;
+    capture reference;
+    size_t i;
+    int fails;
+
+    memset(input, 'a', sizeof(input) - 1);
+    input[sizeof(input) - 1] = '\0';
+    mdf_options_init(&opts);
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    opts.emission_buffer.data = storage;
+    opts.emission_buffer.cap = sizeof(storage);
+    opts.emission_buffer.fixed = 1;
+    opts.emission_buffer.max_cap = 512;
+    fails = 0;
+    for (i = 0; i < sizeof(fragments) / sizeof(fragments[0]); i++) {
+        mdf_status st;
+        size_t j;
+
+        st = incremental_capture_format(MDF_FORMAT_HTML, &opts, input, fragments[i], &current);
+        fails += expect(st == MDF_OK && !current.failed, "HTML text respects the configured emission limit");
+        fails += expect(current.out && strstr(current.out, input), "HTML emits every letter across bounded batches");
+        for (j = 0; j < current.write_count; j++) {
+            fails += expect(current.writes[j].len <= opts.emission_buffer.max_cap, "HTML write fits emission limit");
+        }
+        if (!i) reference = current;
+        else {
+            fails += expect(reference.out && current.out && reference.out_len == current.out_len &&
+                            !memcmp(reference.out, current.out, current.out_len), "HTML emission limit is feed independent");
+            capture_free(&current);
+        }
+    }
+    capture_free(&reference);
+    return fails;
+}
+
 static int test_html_text_fragments(int truncate)
 {
     static const char input[] = "abcdefghijk next\n";
@@ -12261,6 +12302,7 @@ int main(int argc, char **argv)
         fails += test_token_escape_finish(MDF_FORMAT_ANSI);
         fails += test_token_escape_finish(MDF_FORMAT_HTML);
         fails += test_html_text_fragments(0) + test_html_text_fragments(1);
+        fails += test_html_text_emission_limit();
         fails += test_spooled_literal_html_contract();
         fails += test_escape_allocator_contract();
         fails += test_adaptive_table_contract();
@@ -12341,6 +12383,7 @@ int main(int argc, char **argv)
     fails += test_token_escape_finish(MDF_FORMAT_ANSI);
     fails += test_token_escape_finish(MDF_FORMAT_HTML);
     fails += test_html_text_fragments(0) + test_html_text_fragments(1);
+    fails += test_html_text_emission_limit();
     fails += test_spooled_literal_html_contract();
     fails += test_escape_allocator_contract();
     fails += test_unicode_width_stream_contract();
