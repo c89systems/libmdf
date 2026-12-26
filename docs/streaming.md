@@ -304,10 +304,13 @@ Inside emphasis, an entity-shaped suffix such as `&amp;` stays literal.
 Its terminating semicolon does not start a nested style.
 After an earlier word has streamed, the space or end of input in
 `*hello world**` confirms the longer closing run.
-Inside triple emphasis, markers between spaces are literal. In
-`***2 * 3 = 6***`, the space after the operator commits the literal star
-and the entire expression stays bold and italic. A marker immediately
-after text can close one style, as in `***A* b**`.
+Markers between spaces are literal inside emphasis. In `*2 * 3 = 6* rest`,
+the first space commits `2` and the second commits the literal star.
+The entire expression stays italic. The same rule applies in bold and
+triple emphasis. A marker immediately after text can close one style,
+as in `***A* b**`. In `***abc**(def)* rest` the opening parenthesis confirms
+the end of bold. The full-width parenthesis in `***abc**（def）* rest`
+makes the same decision as soon as its last UTF-8 byte arrives.
 Plain text ends the run. In `*hello world*-test* next`, the first space
 after `-test*` commits `world-test*` and leaves the separator for `next`.
 The existing escape recovery for a malformed mixed run still treats a

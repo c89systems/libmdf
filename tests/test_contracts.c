@@ -2241,7 +2241,14 @@ static int test_wrap_progress(void)
         {"***Use:*«yes»* now*** end", "Use:«yes»nowend"},
         {"***例：**「はい」** 次*** end", "例：「はい」次end"},
         {"***Use:**（yes）** now*** end", "Use:（yes）nowend"},
+        {"***Use:**(yes)** now*** end", "Use:(yes)nowend"},
+        {"***abc**(def)* rest", "abc(def)rest"},
+        {"***abc*(def)** rest", "abc(def)rest"},
+        {"***abc**（def）* rest", "abc（def）rest"},
         {"***Wait!**” b* next", "Wait!”bnext"},
+        {"*2 * 3 = 6* rest", "2*3=6rest"},
+        {"_a _ b_ rest", "a_brest"},
+        {"*one two ** three* rest", "onetwo**threerest"},
         {"***2 * 3 = 6***", "2*3=6"}
     };
     static const int margins[][2] = {{0, 1}, {1, 1}, {2, 1}, {0, 0}};
@@ -9109,9 +9116,10 @@ static int test_ansi_nested_emphasis_edge_contract(void)
     opts.ansi_mode = MDF_ANSI_ON;
     opts.boring = 1;
     st = render_capture(MDF_FORMAT_ANSI, &opts, "*foo * bar* baz*\n", 1, &cap);
-    fails += expect(st == MDF_OK && cap.failed == 0, "ansi whitespace same-marker nested span render succeeds");
-    fails += expect_trace_matches_writes(&cap, "ansi whitespace same-marker nested span writes match traces");
-    fails += expect_output_equals(&cap, "foo  bar baz\n", "ansi whitespace same-marker nested span preserves spaces");
+    fails += expect(st == MDF_OK && cap.failed == 0, "ansi literal operator render succeeds");
+    fails += expect_trace_matches_writes(&cap, "ansi literal operator writes match traces");
+    fails += expect_output_equals(&cap, "foo * bar baz*\n",
+                                  "the isolated star is literal, bar closes italics and the final star is unmatched");
     capture_free(&cap);
 
     mdf_options_init(&opts);
@@ -10120,7 +10128,8 @@ static int test_html_blockquote_nested_emphasis_contract(void)
                         "***2 * 3 = 6***\n\n*Use:***both*** now*\n\n**Note:***important*** text**\n\n"
                         "_Note:_important_, please_\n\n*foo.*`code` end\n\n*foo.*<https://bar> end\n\n"
                         "*a **b _c_ d**, e* f\n\n*a **b ***c*** d** e* f\n\n"
-                        "__See _src/*.c_, next__ Done\n", 1, &cap);
+                        "__See _src/*.c_, next__ Done\n\n*2 * 3 = 6* plain\n\n"
+                        "***abc**(def)* plain\n\n***abc*(ghi)** plain\n", 1, &cap);
     fails += expect(st == MDF_OK && !cap.failed, "HTML adjacent nested styles render");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">bold</span>", "HTML inner strong");
     fails += expect_contains(cap.out, "font-style:italic;\"> here</span>", "HTML outer emphasis resumes");
@@ -10128,6 +10137,12 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     fails += expect_contains(cap.out, "font-weight:700;\">.</span>", "HTML punctuation belongs to outer style");
     fails += expect_contains(cap.out, "\"> Done</span>", "HTML outer style closes before Done");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">2 * 3 = 6</span>", "HTML literal operator");
+    fails += expect_contains(cap.out, "color:rgb(59,156,255);font-style:italic;\">2 * 3 = 6</span>",
+                             "HTML operator keeps italics");
+    fails += expect_contains(cap.out, "font-style:italic;\">(def)</span>", "HTML pair closes bold before parentheses");
+    fails += expect_contains(cap.out, "font-weight:700;\">(ghi)</span>", "HTML single marker closes italics");
+    fails += expect(count_text(cap.out, "color:rgb(220,220,220);\"> plain</span>") == 3,
+                    "HTML restores plain text after each complete span");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">both</span>", "HTML nested triple");
     fails += expect_contains(cap.out, "font-style:italic;\"> now</span>", "HTML resumes italic after triple");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">important</span>", "HTML triple inside strong");
@@ -12184,7 +12199,10 @@ static int test_inline_token_splits(void)
         "*see (**[link](url)**) now*.", "*see [link](url) now*.", "*see [link](url). now*.",
         "*see [link](url)hi*.", "*see [link](url) now*)", "**[call](url)**. Next",
         "**Use _**[docs](url) next", "__Use *__[docs](url) next", "*Use _*[docs](url) next",
-        "**Use _**[docs] next", "**Use _**[docs", "*a **b _**[docs](url) c* end"
+        "**Use _**[docs] next", "**Use _**[docs", "*a **b _**[docs](url) c* end",
+        "*2 * 3 = 6* rest", "_a _ b_ rest", "*one two * three* rest",
+        "***abc**(def)* rest", "***abc*(def)** rest", "***abc**（def）* rest",
+        "***abc**{def}* rest", "***abc**[def]* rest", "***Use:**(yes)** now*** end"
     };
     static const char *const outputs[] = {
         "hello world-test*\n", "hello world-test* next\n", "hello world-test** next\n",
@@ -12206,7 +12224,10 @@ static int test_inline_token_splits(void)
         "see (link (url)) now.\n", "see link (url) now.\n", "see link (url). now.\n",
         "see link (url)hi.\n", "see link (url) now)\n", "call (url). Next\n",
         "Use _docs (url) next\n", "Use *docs (url) next\n", "Use _docs (url) next\n",
-        "Use _[docs] next\n", "Use _[docs\n", "a b _docs (url) c end\n"
+        "Use _[docs] next\n", "Use _[docs\n", "a b _docs (url) c end\n",
+        "2 * 3 = 6 rest\n", "a _ b rest\n", "one two * three rest\n",
+        "abc(def) rest\n", "abc(def) rest\n", "abc（def） rest\n",
+        "abc{def} rest\n", "abc[def] rest\n", "Use:(yes) now end\n"
     };
     mdf_options opts;
     mdf *r;
