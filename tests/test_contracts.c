@@ -2242,6 +2242,10 @@ static int test_wrap_progress(void)
         {"***例：**「はい」** 次*** end", "例：「はい」次end"},
         {"***Use:**（yes）** now*** end", "Use:（yes）nowend"},
         {"***Use:**(yes)** now*** end", "Use:(yes)nowend"},
+        {"***see (**$10**) last*** end", "see($10)lastend"},
+        {"***see (*$10*) last*** end", "see($10)lastend"},
+        {"***see （**$10**） last*** end", "see（$10）lastend"},
+        {"___see {__#42__} last___ end", "see{#42}lastend"},
         {"***abc**(def)* rest", "abc(def)rest"},
         {"***abc*(def)** rest", "abc(def)rest"},
         {"***abc**（def）* rest", "abc（def）rest"},
@@ -10181,7 +10185,8 @@ static int test_html_blockquote_nested_emphasis_contract(void)
                         "_Note:_important_, please_\n\n*foo.*`code` end\n\n*foo.*<https://bar> end\n\n"
                         "*a **b _c_ d**, e* f\n\n*a **b ***c*** d** e* f\n\n"
                         "__See _src/*.c_, next__ Done\n\n*2 * 3 = 6* plain\n\n"
-                        "***abc**(def)* plain\n\n***abc*(ghi)** plain\n", 1, &cap);
+                        "***abc**(def)* plain\n\n***abc*(ghi)** plain\n\n"
+                        "***see (**$10**) last*** end\n\n***see (**<https://a.com>**) last*** end\n", 1, &cap);
     fails += expect(st == MDF_OK && !cap.failed, "HTML adjacent nested styles render");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">bold</span>", "HTML inner strong");
     fails += expect_contains(cap.out, "font-style:italic;\"> here</span>", "HTML outer emphasis resumes");
@@ -10193,6 +10198,12 @@ static int test_html_blockquote_nested_emphasis_contract(void)
                              "HTML operator keeps italics");
     fails += expect_contains(cap.out, "font-style:italic;\">(def)</span>", "HTML pair closes bold before parentheses");
     fails += expect_contains(cap.out, "font-weight:700;\">(ghi)</span>", "HTML single marker closes italics");
+    fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">see ($10) last</span>",
+                             "HTML retains the outer style around currency");
+    fails += expect_contains(cap.out, "href=\"https://a.com\"", "HTML keeps the nested autolink active");
+    fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">) last</span>",
+                             "HTML restores the outer style after the autolink");
+    fails += expect_not_contains(cap.out, "last***", "HTML consumes both outer closing runs");
     fails += expect(count_text(cap.out, "color:rgb(220,220,220);\"> plain</span>") == 3,
                     "HTML restores plain text after each complete span");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">both</span>", "HTML nested triple");
@@ -12254,7 +12265,10 @@ static int test_inline_token_splits(void)
         "**Use _**[docs] next", "**Use _**[docs", "*a **b _**[docs](url) c* end",
         "*2 * 3 = 6* rest", "_a _ b_ rest", "*one two * three* rest",
         "***abc**(def)* rest", "***abc*(def)** rest", "***abc**（def）* rest",
-        "***abc**{def}* rest", "***abc**[def]* rest", "***Use:**(yes)** now*** end"
+        "***abc**{def}* rest", "***abc**[def]* rest", "***Use:**(yes)** now*** end",
+        "***see (**$10**) last*** end", "***see (*$10*) last*** end",
+        "***see （**$10**） last*** end", "___see {__#42__} last___ end",
+        "***see (**<https://a.com>**) last*** end", "***see (*<https://a.com>*) last*** end"
     };
     static const char *const outputs[] = {
         "hello world-test*\n", "hello world-test* next\n", "hello world-test** next\n",
@@ -12279,7 +12293,10 @@ static int test_inline_token_splits(void)
         "Use _[docs] next\n", "Use _[docs\n", "a b _docs (url) c end\n",
         "2 * 3 = 6 rest\n", "a _ b rest\n", "one two * three rest\n",
         "abc(def) rest\n", "abc(def) rest\n", "abc（def） rest\n",
-        "abc{def} rest\n", "abc[def] rest\n", "Use:(yes) now end\n"
+        "abc{def} rest\n", "abc[def] rest\n", "Use:(yes) now end\n",
+        "see ($10) last end\n", "see ($10) last end\n",
+        "see （$10） last end\n", "see {#42} last end\n",
+        "see (https://a.com) last end\n", "see (https://a.com) last end\n"
     };
     mdf_options opts;
     mdf *r;

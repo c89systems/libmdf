@@ -8862,10 +8862,13 @@ static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink, unsigned long
         return 0;
     }
     if (impl->inline_emph_close_count >= 3) return 0;
-    /* Punctuation on both sides permits either direction. An opening
-     * quote or bracket after a colon starts a nested span, while a
-     * closing quote after a sentence mark still ends the inner style. */
-    if (inline_emphasis_punctuation(previous) && mdf_unicode_is_opening_punctuation(next))
+    /* With punctuation on both sides, an opening bracket or quote on
+     * either side favours nesting, as in ***see (**$10**) last***.
+     * Whitespace cannot start the payload. After ordinary text the
+     * same run still closes one style, as in ***abc**(def)*. */
+    if (inline_emphasis_punctuation(previous) &&
+        (mdf_unicode_is_opening_punctuation(next) ||
+         (mdf_unicode_is_opening_punctuation(previous) && !mdf_unicode_is_whitespace(next))))
         return ansi_start_nested_run(impl, sink);
     return ansi_close_triple_part(impl, sink, impl->inline_emph_close_count);
 }

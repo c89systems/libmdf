@@ -233,6 +233,11 @@ after punctuation can still open nested text as in `*Use:**(bold)** now*`.
 In `***Use:**“yes”** now***`, the opening quote after the colon and
 stars confirms the nested span. A closing quote at the same position
 instead confirms a partial closer.
+An opening bracket on the left also permits nesting before punctuation.
+In `***see (**$10**) last*** end`, the dollar sign confirms the inner
+opener. The same decision happens at `<` in
+`***see (**<https://a.com>**) last*** end`. The outer style lasts through
+`last` in both cases.
 
 In `**Use _** here`, the space after the closing pair confirms that the
 underscore is literal. The renderer emits it in bold and leaves `here`
