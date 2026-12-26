@@ -122,6 +122,9 @@ positions. A resize can then change the number of spaces a tab produces
 without shifting the selection to a neighboring match. Reflow locates the
 selected byte in the displayed text, even when deciding where its word fits
 takes multiple source reads. The same cache row limit applies during resize.
+If a read ends at a carriage return, the next byte distinguishes CRLF
+from a standalone return. The latter occupies two display bytes (`^M`)
+when locating the top row and the selected match.
 Long queries are shortened in the status bar to keep counts visible.
 Searching uses query-sized state and scalar counters, without a file-wide match
 array or an EOF scan merely because a query was entered. Even when a match's

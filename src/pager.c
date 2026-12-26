@@ -2643,7 +2643,7 @@ static uint64_t mdf_pager_literal_offset(const mdf_pager_document *doc)
     return doc->offset - doc->fragment.len - doc->pending_len;
 }
 
-static void mdf_pager_document_mark_anchors(mdf_pager_document *doc)
+static void mdf_pager_document_mark_anchors(mdf_pager_document *doc, const char *next)
 {
     size_t i;
 
@@ -2652,9 +2652,19 @@ static void mdf_pager_document_mark_anchors(mdf_pager_document *doc)
 
         anchor = doc->anchors[i];
         if (anchor != NULL && !anchor->replayed && doc->offset == anchor->source_offset) {
+            size_t pending;
+
             /* At the new width a different word prefix may be pending.
              * Its separator counts as one byte whether it wraps or not. */
-            anchor->replay_text_offset = doc->view->text_count + doc->word_text_len;
+            pending = doc->word_text_len;
+            /* A read ending at the anchor can split CRLF. Wait for the
+             * next byte to distinguish a literal ^M from a suppressed CR.
+             * At EOF document_text commits the last unit before marking. */
+            if (doc->pending_len == 1 && doc->pending[0] == '\r') {
+                if (!next) continue;
+                if (*next != '\n') pending += mdf_pager_literal_width('\r', '\r');
+            }
+            anchor->replay_text_offset = doc->view->text_count + pending;
             anchor->replayed = 1;
         }
     }
@@ -2684,7 +2694,6 @@ static mdf_status mdf_pager_document_read(mdf_pager_document *doc, size_t max_by
     if (max_bytes != 0 && cap > max_bytes) cap = max_bytes;
     /* Replay the exact source fence before comparing duplicate text. Splitting
      * a transport read preserves renderer decisions and needs no input copy. */
-    mdf_pager_document_mark_anchors(doc);
     for (i = 0; i < 2; i++) {
         mdf_pager_anchor *anchor;
 
@@ -2698,6 +2707,7 @@ static mdf_status mdf_pager_document_read(mdf_pager_document *doc, size_t max_by
         len = 1;
     } else len = doc->source_eof ? 0 : doc->source->read(doc->source->userdata, chunk, cap, &err);
     if (err != 0 || len > cap) return MDF_ERROR_IO;
+    mdf_pager_document_mark_anchors(doc, len ? chunk : NULL);
     doc->view->input_offset = doc->markdown ? doc->offset : mdf_pager_literal_offset(doc);
     doc->view->input_text_offset = doc->view->text_count;
     doc->offset += len;
@@ -2716,7 +2726,7 @@ static mdf_status mdf_pager_document_read(mdf_pager_document *doc, size_t max_by
         }
     } else if (mdf_pager_document_text(doc, chunk, len, len == 0) != 0)
         return doc->view->row_too_large ? MDF_ERROR_TERMINAL_SIZE : MDF_ERROR_NOMEM;
-    mdf_pager_document_mark_anchors(doc);
+    mdf_pager_document_mark_anchors(doc, NULL);
     if (len == 0) {
         doc->source_eof = 1;
         doc->eof = 1;

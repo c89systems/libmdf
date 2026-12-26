@@ -3181,6 +3181,108 @@ done:
     return rc;
 }
 
+static pid_t start_resize_passage(int *master, struct winsize *size, const char *data, size_t len,
+                                  size_t chunk, mdf_pager_format format, size_t budget)
+{
+    pid_t pid;
+
+    pid = forkpty(master, NULL, NULL, size);
+    if (pid == 0) {
+        pager_source input;
+        mdf_seekable_source source;
+        mdf_options opts;
+        mdf_pager_options cache;
+
+        input.data = data;
+        input.len = len;
+        input.offset = 0;
+        input.chunk = chunk;
+        source.userdata = &input;
+        source.read = pager_source_read;
+        source.seek = pager_source_seek;
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_OFF;
+        cache.cache_budget = budget;
+        if (budget < 65536) mdf_pager_test_allow_small_cache(1);
+        _exit(mdf_pager_seekable_source("tail.txt", &source, &opts, format, NULL, &cache) == MDF_OK ? 0 : 1);
+    }
+    return pid;
+}
+
+/* Reflow can end a read just after CR even if the original read went
+ * further. Check the first visible row and the selected match separately. */
+static int check_cr_resize(void)
+{
+    static const struct {
+        unsigned short width;
+        size_t chunk;
+        const char *separator;
+        int split_word;
+    } cases[] = {
+        {40, 512, "\r ", 0}, {40, 1, "\r ", 0}, {80, 77, "\r ", 0}, {24, 7, "\r ", 1},
+        {40, 37, "\r\n", 0}, {80, 1, "\r\n", 1}, {40, 512, "^M ", 0}
+    };
+    static const char tail[] = "bee bee\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
+    struct winsize size;
+    capture out;
+    char data[160];
+    size_t i;
+    int master;
+    pid_t pid;
+    const char *stage;
+
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_row = 6;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int expect_caret;
+
+        size.ws_col = cases[i].width;
+        memset(data, 'a', size.ws_col - 4);
+        /* Leave a pending word as well as a pending control byte. */
+        if (cases[i].split_word) data[3] = ' ';
+        strcpy(data + size.ws_col - 4, cases[i].separator);
+        strcat(data, tail);
+        expect_caret = strcmp(cases[i].separator, "\r\n") != 0;
+        master = -1;
+        stage = "initial caret notation";
+        pid = start_resize_passage(&master, &size, data, strlen(data), cases[i].chunk, MDF_PAGER_FORMAT_TEXT, 65536);
+        if (pid < 0 || wait_for_redraw(master, &out, "bee bee") != 0) goto fail;
+        if (capture_range_contains(&out, "^M", out.frame_start, out.frame_end) != expect_caret) goto fail;
+        stage = "scroll to wrapped word";
+        clear_capture(&out);
+        if (write_all(master, "j", 1) != 0 || wait_for_redraw(master, &out, "\033[Hbee bee") != 0) goto fail;
+        stage = "preserve top row";
+        size.ws_col++;
+        clear_capture(&out);
+        if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||
+            wait_for_redraw(master, &out, "bee bee") != 0 || require_contains(&out, "\033[Hbee bee") != 0) goto fail;
+        stage = "select second match";
+        clear_capture(&out);
+        if (write_all(master, "/bee\rn", 6) != 0 || wait_for_redraw(master, &out, "  2/") != 0) goto fail;
+        stage = "preserve second match";
+        size.ws_col--;
+        clear_capture(&out);
+        if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||
+            wait_for_redraw(master, &out, "  2/") != 0 || require_contains(&out, "\033[7mbee\033[27m") != 0) goto fail;
+        stage = "quit";
+        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid) != 0) goto fail;
+        pid = -1;
+        if (!terminal_is_cooked(master)) goto fail;
+        close(master);
+        clear_capture(&out);
+    }
+    free(out.data);
+    return 0;
+fail:
+    fprintf(stderr, "CR resize case %lu: %s\n", (unsigned long)i, stage);
+    if (out.len) fwrite(out.data, 1, out.len, stderr);
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    if (master >= 0) close(master);
+    free(out.data);
+    return -1;
+}
+
 static int check_repeated_resize(int compact)
 {
     static const struct resize_passage {
@@ -3212,6 +3314,7 @@ static int check_repeated_resize(int compact)
     pid_t pid;
     const char *stage;
 
+    if (check_cr_resize() != 0) return -1;
     memset(&out, 0, sizeof(out));
     memset(&size, 0, sizeof(size));
     path[0] = '\0';
@@ -3381,27 +3484,8 @@ static int check_evicted_passage(size_t budget, mdf_pager_format format, size_t 
             if (capture_append(&data, "\314\201", 2) != 0) goto done;
         if (capture_append(&data, ending, strlen(ending)) != 0) goto done;
     }
-    pid = forkpty(&master, NULL, NULL, &size);
+    pid = start_resize_passage(&master, &size, data.data, data.len, chunk, format, budget);
     if (pid < 0) goto done;
-    if (pid == 0) {
-        pager_source input;
-        mdf_seekable_source source;
-        mdf_options opts;
-        mdf_pager_options cache;
-
-        input.data = data.data;
-        input.len = data.len;
-        input.offset = 0;
-        input.chunk = chunk;
-        source.userdata = &input;
-        source.read = pager_source_read;
-        source.seek = pager_source_seek;
-        mdf_options_init(&opts);
-        opts.ansi_mode = MDF_ANSI_OFF;
-        cache.cache_budget = budget;
-        if (budget < 65536) mdf_pager_test_allow_small_cache(1);
-        _exit(mdf_pager_seekable_source("tail.txt", &source, &opts, format, NULL, &cache) == MDF_OK ? 0 : 1);
-    }
     stage = "end";
     if (wait_for_redraw(master, &out, "\033[H") != 0 || require_contains(&out, "find") == 0) goto done;
     clear_capture(&out);
