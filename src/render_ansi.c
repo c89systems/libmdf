@@ -3499,14 +3499,12 @@ static int ansi_emit_fallback_punctuation(mdf_impl *impl, mdf_sink *sink, char c
             ansi_emit_newline(impl, sink) != 0) return -1;
     }
     if (!ansi_pending_link_is(impl, ANSI_LINK_FALLBACK))
-        return ansi_emit_visible_chunk(impl, sink, &c, 1);
+        return ansi_emit_visible_source(impl, sink, mdf_text_memory(&c, 1), 1);
     if (ansi_pending_emit_append_attached(impl, &c, 1) != 0) {
         mdf_impl_mark_oom(impl);
         return -1;
     }
-    impl->ansi_col++;
-    impl->ansi_prev_char = c;
-    impl->ansi_line_has_space = 1;
+    ansi_update_url_output_state(impl, &c, 1);
     return ansi_flush_pending_fallback_emit(impl, sink);
 }
 

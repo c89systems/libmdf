@@ -6124,6 +6124,29 @@ static int test_fallback_link_punctuation_contract(void)
     return fails;
 }
 
+static int check_link_layout(mdf_options *opts, const char *input, const char *expected)
+{
+    capture whole;
+    capture fed;
+    char *plain;
+    int failed;
+
+    failed = render_capture(MDF_FORMAT_ANSI, opts, input, strlen(input), &whole) != MDF_OK;
+    failed |= incremental_capture(opts, input, 1, &fed) != MDF_OK;
+    plain = whole.out ? strip_ansi(whole.out) : NULL;
+    failed |= !plain || strcmp(plain, expected);
+    failed |= expect_trace_matches_writes(&whole, input);
+    failed |= expect_trace_matches_writes(&fed, input);
+    failed |= expect_capture_writes_equal(&fed, &whole, input);
+    if (failed)
+        fprintf(stderr, "link punctuation: w=%d ansi=%d input=%s\nexpected=%sactual=%s\n",
+                opts->width, opts->ansi_mode, input, expected, plain ? plain : "");
+    free(plain);
+    capture_free(&whole);
+    capture_free(&fed);
+    return failed;
+}
+
 /* A visible destination can use the last column. A delayed closer may
  * commit it before the punctuation, but must give the same layout as a
  * plain link. Exercise both sides of each wrap threshold. */
@@ -6133,16 +6156,12 @@ static int test_link_punctuation_margins(void)
     static const int columns[] = {7, 8, 9, 13, 14, 20, 40, 80, 100, 120};
     static const char punctuation[] = ".)";
     mdf_options opts;
-    capture whole;
-    capture fed;
     char input[64];
     char expected[64];
-    char *plain;
     size_t i;
     size_t j;
     size_t k;
     int mode;
-    int failed;
 
     mdf_options_init(&opts);
     opts.margin_left = 1;
@@ -6159,20 +6178,53 @@ static int test_link_punctuation_margins(void)
                 for (mode = 0; mode < 3; mode++) {
                     opts.ansi_mode = mode ? MDF_ANSI_ON : MDF_ANSI_OFF;
                     opts.boring = mode == 1;
-                    failed = render_capture(MDF_FORMAT_ANSI, &opts, input, strlen(input), &whole) != MDF_OK;
-                    failed |= incremental_capture(&opts, input, 1, &fed) != MDF_OK;
-                    plain = whole.out ? strip_ansi(whole.out) : NULL;
-                    failed |= !plain || strcmp(plain, expected);
-                    failed |= expect_trace_matches_writes(&whole, input);
-                    failed |= expect_trace_matches_writes(&fed, input);
-                    failed |= expect_capture_writes_equal(&fed, &whole, input);
-                    if (failed)
-                        fprintf(stderr, "link punctuation: w=%d mode=%d input=%s\nexpected=%sactual=%s\n",
-                                opts.width, mode, input, expected, plain ? plain : "");
-                    free(plain);
-                    capture_free(&whole);
-                    capture_free(&fed);
-                    if (failed) return 1;
+                    if (check_link_layout(&opts, input, expected)) return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* Fill the terminal exactly through the closing parenthesis, then
+ * gradually make room for the punctuation, separator and following word. */
+static int test_fallback_terminal_edge(void)
+{
+    static const char *const markers[] = {"", "**", "__"};
+    static const int columns[] = {17, 20, 40, 80, 100, 120};
+    mdf_options opts;
+    char input[160];
+    char expected[160];
+    char url[128];
+    const char *pad;
+    size_t i;
+    size_t j;
+    int extra;
+    int mode;
+
+    mdf_options_init(&opts);
+    opts.osc8 = 0;
+    opts.margin_right = 0;
+    for (i = 0; i < sizeof(columns) / sizeof(columns[0]); i++) {
+        strcpy(url, "https://a.com/");
+        memset(url + strlen(url), 'a', sizeof(url) - strlen(url));
+        url[columns[i] - 4] = '\0'; /* x (URL) */
+        for (j = 0; j < sizeof(markers) / sizeof(markers[0]); j++) {
+            for (extra = 0; extra <= 4; extra++) {
+                for (mode = 0; mode < 4; mode++) {
+                    char punct;
+
+                    opts.ansi_mode = mode & 1 ? MDF_ANSI_ON : MDF_ANSI_OFF;
+                    opts.margin_left = mode & 2;
+                    pad = opts.margin_left ? "  " : "";
+                    punct = mode & 2 ? ')' : '.';
+                    opts.width = columns[i] + opts.margin_left + extra;
+                    sprintf(input, "%s[x](%s)%s%c Hi", markers[j], url, markers[j], punct);
+                    if (extra == 0 || extra == 4)
+                        sprintf(expected, "%sx (%s)%c Hi\n", pad, url, punct);
+                    else
+                        sprintf(expected, "%sx (%s)%c\n%sHi\n", pad, url, punct, pad);
+                    if (check_link_layout(&opts, input, expected)) return 1;
                 }
             }
         }
@@ -12865,6 +12917,7 @@ int main(int argc, char **argv)
     fails += test_runtime_width_autolink_contract();
     fails += test_fallback_link_punctuation_contract();
     fails += test_link_punctuation_margins();
+    fails += test_fallback_terminal_edge();
     fails += test_long_link_margin_contract();
     fails += test_terminal_wrapped_links_contract();
     fails += test_scheme_relative_url_cursor_contract();

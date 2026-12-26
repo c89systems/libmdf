@@ -477,6 +477,10 @@ even when that host byte was discarded.
 
 Set `width` to the terminal's physical column count so subsequent words wrap
 from the actual cursor, including delayed wrapping at an exact right edge.
+For example, with OSC8 off and zero margins, `**[x](https://a.com)**. Hi`
+fills 17 columns through the closing parenthesis. At width 17 the terminal
+wraps the period onto the next row, leaving room there for ` Hi`. At width
+18 the period fills the first row and the renderer starts `Hi` on a new line.
 A positive right margin retains hard URL wrapping. OSC8 remains optional and
 off by default in the library.
 
