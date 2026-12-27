@@ -10,7 +10,7 @@
 
 enum { ANSI_URL_HOST = 1, ANSI_URL_TEXT };
 enum { ANSI_INLINE_URL_ENTITY = 14 };
-enum { ANSI_EMPH_LEFT_TEXT, ANSI_EMPH_LEFT_PUNCT, ANSI_EMPH_LEFT_SPACE };
+enum { ANSI_EMPH_LEFT_TEXT, ANSI_EMPH_LEFT_PUNCT, ANSI_EMPH_LEFT_SPACE, ANSI_EMPH_LEFT_ALNUM };
 
 enum ansi_punct_state {
     ANSI_PUNCT_NONE,
@@ -8933,6 +8933,17 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
 
     marker = impl->inline_emph_delim;
     impl->ansi_emph_marker_pending = 0;
+    /* In _foo__bar__baz_ the second underscore can already commit
+     * foo. Its right neighbour decides whether the pair belongs to the
+     * identifier. Later words hold the same pair as a possible closer. */
+    if (marker == '_' && impl->inline_emph_count == 1 && !impl->inline_emph_nested_count &&
+        impl->ansi_emph_left == ANSI_EMPH_LEFT_ALNUM && next < 128 && ascii_is_alnum_char((char)next) &&
+        (impl->inline_emph_close_count || impl->inline_emph_nested_delim == marker)) {
+        impl->inline_emph_close_count = 0;
+        ansi_clear_nested_emphasis(impl);
+        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker) != 0) return -1;
+        return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
+    }
     /* An underscore inside *foo_bar* is identifier text even when the
      * enclosing style uses underscores. Only abandon the inner span
      * once the right neighbour rules out that identifier. */
@@ -9357,6 +9368,9 @@ static int ansi_emphasis_needs_lookahead(mdf_impl *impl, int after_link)
     if (ansi_emphasis_payload(impl)->entity_state != MDF_WORD_ENTITY_END) {
         prev = ansi_emphasis_previous_codepoint(impl);
         if (mdf_unicode_is_whitespace(prev)) impl->ansi_emph_left = ANSI_EMPH_LEFT_SPACE;
+        else if (impl->inline_emph_count == 1 && impl->inline_emph_delim == '_' &&
+                 prev < 128 && ascii_is_alnum_char((char)prev))
+            impl->ansi_emph_left = ANSI_EMPH_LEFT_ALNUM;
         else if (impl->inline_emph_count == 1 && inline_emphasis_punctuation(prev))
             impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
     }

@@ -2223,6 +2223,8 @@ static int test_wrap_progress(void)
         {"([hello](a))", "(hello"}, {"([a界́bc](a))", "(a界́bc"},
         {"*hello*", "hello"}, {"**a界́b**", "a界́b"}, {"one!two", "one!two"},
         {"abc", "abc"}, {"[abc](x)", "abc"}, {"a界c", "a界c"},
+        {"_foo__bar__baz_ next", "foo__bar__baznext"},
+        {"_see x1__y2__z_ next", "seex1__y2__znext"},
         {"__See *foo_bar* now__", "Seefoo_barnow"},
         {"__See *foo__bar* now__", "Seefoo__barnow"},
         {"__See *foo____bar__* now__", "Seefoo____bar__now"},
