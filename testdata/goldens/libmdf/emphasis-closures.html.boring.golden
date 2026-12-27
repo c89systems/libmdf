@@ -49,6 +49,14 @@ body{color:rgb(0,0,0);font-family:"JetBrains Mono",monospace;font-size:12pt;line
 <span style="color:rgb(0,0,0);font-style:italic;">see </span><a href="url"><span style="color:rgb(0,0,0);font-weight:700;font-style:italic;text-decoration:underline;">link</span></a><span style="color:rgb(0,0,0);font-style:italic;"> now</span><span style="color:rgb(0,0,0);">.</span>
 
 <a href="url"><span style="color:rgb(0,0,0);font-weight:700;text-decoration:underline;">call</span></a><span style="color:rgb(0,0,0);">. Next</span>
+
+<span style="color:rgb(0,0,0);font-weight:700;">Note:</span><span style="color:rgb(0,0,0);font-weight:700;font-style:italic;">both</span><span style="color:rgb(0,0,0);font-weight:700;"> text</span><span style="color:rgb(0,0,0);"> end</span>
+
+<span style="color:rgb(0,0,0);font-weight:700;">Note:bold</span><span style="color:rgb(0,0,0);"> end</span>
+
+<span style="color:rgb(0,0,0);font-weight:700;">See (</span><span style="color:rgb(0,0,0);">Note:</span><span style="color:rgb(0,0,0);font-weight:700;"> read this) carefully</span><span style="color:rgb(0,0,0);"> now</span>
+
+<span style="color:rgb(0,0,0);font-weight:700;">See （</span><span style="color:rgb(0,0,0);">Note:</span><span style="color:rgb(0,0,0);font-weight:700;"> read） now</span><span style="color:rgb(0,0,0);"> end</span>
 </main>
 </body>
 </html>

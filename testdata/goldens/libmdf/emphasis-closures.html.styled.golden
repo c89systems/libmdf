@@ -49,6 +49,14 @@ body{color:rgb(220,220,220);font-family:"JetBrains Mono",monospace;font-size:12p
 <span style="color:rgb(59,156,255);font-style:italic;">see </span><a href="url"><span style="color:rgb(59,156,255);font-weight:700;font-style:italic;text-decoration:underline;">link</span></a><span style="color:rgb(59,156,255);font-style:italic;"> now</span><span style="color:rgb(220,220,220);">.</span>
 
 <a href="url"><span style="color:rgb(59,156,255);font-weight:700;text-decoration:underline;">call</span></a><span style="color:rgb(220,220,220);">. Next</span>
+
+<span style="color:rgb(229,229,229);font-weight:700;">Note:</span><span style="color:rgb(205,0,205);font-weight:700;font-style:italic;">both</span><span style="color:rgb(229,229,229);font-weight:700;"> text</span><span style="color:rgb(220,220,220);"> end</span>
+
+<span style="color:rgb(229,229,229);font-weight:700;">Note:bold</span><span style="color:rgb(220,220,220);"> end</span>
+
+<span style="color:rgb(229,229,229);font-weight:700;">See (</span><span style="color:rgb(220,220,220);">Note:</span><span style="color:rgb(229,229,229);font-weight:700;"> read this) carefully</span><span style="color:rgb(220,220,220);"> now</span>
+
+<span style="color:rgb(229,229,229);font-weight:700;">See （</span><span style="color:rgb(220,220,220);">Note:</span><span style="color:rgb(229,229,229);font-weight:700;"> read） now</span><span style="color:rgb(220,220,220);"> end</span>
 </main>
 </body>
 </html>

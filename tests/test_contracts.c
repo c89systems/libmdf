@@ -2230,6 +2230,12 @@ static int test_wrap_progress(void)
         {"*Use _* here", "Use_here"}, {"***Use _*** here", "Use_here"},
         {"**Use __**. Next", "Use__.Next"}, {"**Use _**” next", "Use_”next"},
         {"**Use _**wow**_ end** now", "Usewowendnow"},
+        {"**Note:****bold** end", "Note:boldend"},
+        {"__See Note：____bold__ end", "SeeNote：boldend"},
+        {"**Note:***both*** text** end", "Note:bothtextend"},
+        {"**See (**Note:** read this) carefully** now", "See(Note:readthis)carefullynow"},
+        {"__See {__Note:__ read} now__ end", "See{Note:read}nowend"},
+        {"**See （**Note:** read） now** end", "See（Note:read）nowend"},
         {"**Use _**“wow”**_ end** now", "Use“wow”endnow"},
         {"*a **b _** c* end", "ab_cend"},
         {"_See **foo_bar_baz** now_", "Seefoo_bar_baznow"},
@@ -2396,6 +2402,11 @@ static int test_punctuation_and_attached_wrapping(void)
          {"\033[1m\033[1;37mNote:", "\033[0m\033[1m\033[3m\033[1;35mimportant",
           "\033[0m\033[1m\033[1;37m ", "text", "\033[0m", "\n"}},
         {"**Note:** more", 80, 4, {"\033[1m\033[1;37mNote:", "\033[0m ", "more", "\n"}},
+        {"**Note:****bold** end", 80, 5,
+         {"\033[1m\033[1;37mNote:", "\033[0m\033[1m\033[1;37mbold", "\033[0m ", "end", "\n"}},
+        {"**See (**Note:** read this) carefully** now", 80, 13,
+         {"\033[1m\033[1;37mSee", " ", "(", "\033[0mNote:", "\033[1m\033[1;37m ", "read",
+          " ", "this)", " ", "carefully", "\033[0m ", "now", "\n"}},
         {"**Note:**", 80, 3, {"\033[1m\033[1;37mNote:", "\033[0m", "\n"}},
         {"**Note:**!", 80, 2, {"\033[1m\033[1;37mNote:\033[0m!", "\n"}},
         {"See _word__. Plain after.", 80, 9,
@@ -2791,7 +2802,8 @@ static int test_interrupted_inline_decisions(void)
         "//localhost/path?file=test", "p/th?", "//localhost/path?file=test&am",
         "a*b*cdefgh*ij*&am", "a*b*cdefgh**", "https://x*y*/z(", "*a **b _c", "*a **b _c_",
         "*a __b ***", "*p foo__bar__", "*one**two words*", "*[link](url)", "*[link](url)*",
-        "_see https://x/a*b*c\302", "*[x](url)**text*", "**Note:***important*\342\200", "__snake_"
+        "_see https://x/a*b*c\302", "*[x](url)**text*", "**Note:***important*\342\200", "__snake_",
+        "**Note:***", "**Note:****", "**See (**"
     };
     static const char *const writes[] = {"next", "\n"};
     mdf_options opts;
@@ -4037,6 +4049,7 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "_c_suffix", "csuffix");
     fails += test_styled_word_limits(opts, "___abc_123_def___", "abc_123_def");
     fails += test_styled_word_limits(opts, "**Note:***important*", "Note:important");
+    fails += test_styled_word_limits(opts, "**Note:****bold**", "Note:bold");
     fails += test_styled_word_limits(opts, "a**_ab_**", "aab");
     fails += test_styled_word_limits(opts, "a**_ab_**cdefg", "aabcdefg");
     fails += test_styled_word_limits(opts, "a**_ab**", "a_ab");
@@ -7328,7 +7341,7 @@ static int test_punctuation_token_boundaries(void)
     static const struct {
         const char *text;
         size_t limit;
-        const char *writes[11];
+        const char *writes[13];
         size_t count;
         size_t decision;
         size_t decided_writes;
@@ -7347,6 +7360,12 @@ static int test_punctuation_token_boundaries(void)
         {"*one**two words* next", 80, {"one", "two", " ", "words", " ", "next", "\n"}, 7, 6, 1},
         {"*[x](url)**text* after", 80, {"x", " ", "(url)", "text", " ", "after", "\n"}, 7, 9, 2},
         {"**Note:***important* text", 80, {"Note:", "important", " ", "text", "\n"}, 5, 10, 1},
+        {"**Note:****bold** end", 80, {"Note:", "bold", " ", "end", "\n"}, 5, 10, 1},
+        {"__Note:____bold__ end", 7, {"Note:", "bo", " ", "end", "\n"}, 5, 10, 1},
+        {"**See (**Note:** read this) carefully** now", 80,
+         {"See", " ", "(", "Note:", " ", "read", " ", "this)", " ", "carefully", " ", "now", "\n"}, 13, 6, 1},
+        {"**See abc(**Note:** read) now** end", 3,
+         {"See", " ", "abc", " ", "rea", " ", "now", " ", "end", "\n"}, 10, 6, 1},
         {"**Note:***important*” text", 80, {"Note:", "important”", " ", "text", "\n"}, 5, 10, 1},
         {"__snake_case__ now plain", 80, {"snake_case", " ", "now", " ", "plain", "\n"}, 6, 15, 1},
         {"__hello _world___ next", 80, {"hello", " ", "world", " ", "next", "\n"}, 6, 8, 1},
@@ -10195,6 +10214,8 @@ static int test_html_inline_boundaries(void)
 {
     static const char input[] = "> Quote\n# Heading\nBody\n\nRequired:* this field\n\n"
                                  "__See *foo_bar* now__ next\n\n"
+                                 "**Note:****bold** end\n\n"
+                                 "**See (**Note:** read this) carefully** now\n\n"
                                  "> foo *bar\n# title\nbody\n\n"
                                  "> prior **strong\n> ### Inside\n> Text\n\n"
                                  "> start *first\n#tag* end\n";
@@ -10226,6 +10247,14 @@ static int test_html_inline_boundaries(void)
         fails += expect_contains(cap.out, "font-weight:700;\"> now</span>"
                                  "<span style=\"color:rgb(220,220,220);\"> next</span>",
                                  "HTML enclosing style resumes and closes");
+        fails += expect_contains(cap.out, "font-weight:700;\">Note:bold</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> end</span>",
+                                 "HTML adjacent strong spans end before plain text");
+        fails += expect_contains(cap.out, "font-weight:700;\">See (</span>"
+                                 "<span style=\"color:rgb(220,220,220);\">Note:</span>"
+                                 "<span style=\"color:rgb(229,229,229);font-weight:700;\"> read this) carefully</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> now</span>",
+                                 "HTML nested strong suspends and restores the enclosing style");
         capture_free(&cap);
     }
     return fails;
@@ -10537,6 +10566,10 @@ static int test_inline_layout_decisions(void)
          {"Use:", "both", " ", "now", "\n"}, 0, 1, 5},
         {"**Note:**", "*", "important*** text**", 80, 0, 0, 0,
          {"Note:", "important", " ", "text", "\n"}, 0, 1, 5},
+        {"**Note:**", "*", "*bold** end", 80, 0, 0, 0,
+         {"Note:", "bold", " ", "end", "\n"}, 0, 1, 5},
+        {"**See (**", "N", "ote:** carefully)** end", 80, 0, 0, 0,
+         {"See", " ", "(", "Note:", " ", "carefully)", " ", "end", "\n"}, 1, 3, 9},
         {"**[call](url)**", "s", ".", 80, 0, 0, 0,
          {"call", " ", "(url)", "s.", "\n"}, 2, 3, 5},
         {"**[call](url)**", ".", " Next", 80, 0, 0, 0,

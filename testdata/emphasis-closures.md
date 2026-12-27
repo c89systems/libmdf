@@ -15,3 +15,11 @@ __Use *__ here
 *see [link](url) now*.
 
 **[call](url)**. Next
+
+**Note:***both*** text** end
+
+**Note:****bold** end
+
+**See (**Note:** read this) carefully** now
+
+__See （__Note:__ read） now__ end

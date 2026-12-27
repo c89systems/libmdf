@@ -9332,6 +9332,16 @@ static int ansi_emphasis_needs_lookahead(mdf_impl *impl, int after_link)
     return impl->inline_emph_count == 1 || impl->ansi_emph_left == ANSI_EMPH_LEFT_SPACE;
 }
 
+/* The left context is unchanged until the run resolves. Use it both
+ * when the run reaches the enclosing length and when its payload starts.
+ * The lexical tail survives truncation and includes Unicode brackets. */
+static int ansi_emphasis_run_after_opener(mdf_impl *impl)
+{
+    if (!ansi_emphasis_has_content(impl))
+        return impl->inline_emph_streaming >= 2 && impl->ansi_pending_space;
+    return mdf_unicode_is_opening_punctuation(ansi_emphasis_previous_codepoint(impl));
+}
+
 static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink, int after_link)
 {
     if (impl->inline_emph_close_count < 0) {
@@ -9350,13 +9360,10 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
          * still start a nested run. Let the next byte settle the run
          * before closing the outer style. */
         if (impl->inline_emph_close_count == impl->inline_emph_count &&
-            !(impl->inline_emph_streaming >= 2 &&
-              impl->ansi_pending_space &&
-              impl->word.len == 0) &&
-            !ansi_word_is_opening_punct_only(impl, ansi_emphasis_payload(impl))) {
-            /* In **Note:***important*** text** one more marker extends
-             * the pair into a nested opener. Any other byte or boundary
-             * confirms the strong closer. No payload needs to be copied. */
+            !ansi_emphasis_run_after_opener(impl)) {
+            /* In **Note:***important*** text** one more marker commits
+             * Note: but leaves the run open for a fourth marker. Any
+             * non-marker here confirms the strong closer. */
             if (impl->inline_emph_count == 2 && !impl->inline_emph_nested_delim &&
                 inline_emphasis_punctuation(ansi_emphasis_previous_codepoint(impl))) {
                 impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
@@ -10333,10 +10340,22 @@ ansi_case5_reprocess:
                     else if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
                     break;
                 }
-                if (c == impl->inline_emph_nested_delim &&
-                    impl->inline_emph_nested_close_count < 3) {
-                    impl->inline_emph_nested_close_count++;
-                    break;
+                if (c == impl->inline_emph_nested_delim) {
+                    if (impl->inline_emph_nested_close_count < 3) {
+                        impl->inline_emph_nested_close_count++;
+                        break;
+                    }
+                    /* The third marker in **Note:****bold** already
+                     * committed Note:. The fourth splits the pending
+                     * run into two pairs before any nested text starts. */
+                    if (impl->inline_emph_count == 2 && c == impl->inline_emph_delim &&
+                        !impl->inline_emph_parent_count && impl->ansi_emph_left == ANSI_EMPH_LEFT_PUNCT) {
+                        ansi_clear_nested_emphasis(impl);
+                        if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
+                        ansi_begin_inline_emphasis(impl, c);
+                        impl->inline_emph_count = 2;
+                        break;
+                    }
                 }
                 if (impl->inline_emph_after_word && impl->inline_emph_streaming < 2) {
                     if (!impl->inline_emph_streaming &&
@@ -10390,7 +10409,7 @@ ansi_case5_content:
 
                 run = impl->inline_emph_close_count;
                 if (run == impl->inline_emph_count &&
-                    !(impl->inline_emph_streaming >= 2 && impl->ansi_pending_space && !impl->word.len)) {
+                    (!ansi_emphasis_run_after_opener(impl) || c == ' ' || c == '\t' || c == '\n')) {
                     if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
                     goto process_inline_input;
                 }

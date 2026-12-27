@@ -219,9 +219,15 @@ In `*Use:**bold** here*`, the second star after the colon commits `Use:`.
 The following text starts nested strong emphasis. In `*Use:***both*** now*`,
 the third star extends the nested opener after punctuation. The word
 `both` is bold and italic, and `now` resumes italics. In
-`**Note:***important*** text**`, the pair after the colon can still close
-the strong span until the third star confirms the nested opener. The word
-`text` resumes bold. In `*one***two**`, the third star instead establishes
+`**Note:***important*** text**`, the third star commits `Note:`. The
+letter that follows starts nested bold italics, and `text` resumes bold.
+In `**Note:****bold** end`, the fourth star splits the run into adjacent
+strong spans. Both spans share the word budget. Only the marker count
+remains undecided after `Note:` reaches the sink.
+In `**See (**Note:** read this) carefully** now`, the opening parenthesis
+allows the next pair to open a nested span. The first letter of `Note:`
+settles that decision. The inner span suspends bold, `read` resumes it,
+and `now` is plain. In `*one***two**`, the third star instead establishes
 an adjacent strong span. In `*first one***two** next`, the third star
 after `one` settles that word in italics. The adjacent bold `two` shares
 the same word budget. In `_word__.`, the period confirms the first
