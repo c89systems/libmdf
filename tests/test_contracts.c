@@ -3694,7 +3694,7 @@ static int test_unclosed_url_label(void)
     return fails;
 }
 
-static int test_text_before_terminal_url(void)
+static int test_text_around_terminal_url(void)
 {
     static const struct {
         const char *input;
@@ -3702,6 +3702,14 @@ static int test_text_before_terminal_url(void)
         const char *rows[12];
         size_t count;
     } cases[] = {
+        {"WWW.x\342\200\203abcdefghijklmnopqrst", 11,
+         {"  ", "WWW.x\342\200\203abc", "\n", "  ", "defghijkl", "\n", "  ", "mnopqrst"}, 8},
+        {"WWW.x\302\240abcdefghijklmnopqrst", 10,
+         {"  ", "WWW.x\302\240ab", "\n", "  ", "cdefghij", "\n", "  ", "klmnopqr", "\n", "  ", "st"}, 11},
+        {"www.x\342\200\203abcd\302\240https://example.com", 10,
+         {"  ", "www.x\342\200\203ab", "\n", "  ", "cd\302\240https://example.com"}, 5},
+        {"ftp://x\342\200\203界界界界界", 12,
+         {"  ", "ftp://x\342\200\203界", "\n", "  ", "界界界界"}, 5},
         {"abcdefghijklmnop\342\200\203https://a.com", 8,
          {"  ", "abcdef", "\n", "  ", "ghijkl", "\n", "  ", "mnop\342\200\203https://a.com"}, 8},
         {"abcdefghijklmnop\302\240www.example.org\302\240z", 10,
@@ -10825,6 +10833,18 @@ static int test_inline_layout_decisions(void)
         const char *writes[12];
         size_t initial, resolved, total;
     } cases[] = {
+        {"WWW.x\342\200\203abcdefghijklmnopqrst", " ", "", 10, 1, 0, 0,
+         {" ", "WWW.x\342\200\203abc", "\n", " ", "defghijkl", "\n", " ", "mnopqrst", "\n"}, 0, 8, 9},
+        {"www.x\342\200\203*abcdefghijkl\342\200\203https://a.com*", " ", "", 10, 1, 0, 0,
+         {" ", "www.x\342\200\203abc", "\n", " ", "defghijkl", "\n", " ", "\342\200\203https://a.com", "\n"}, 0, 8, 9},
+        {"*WWW.x*\342\200\203abcdefghijk", " ", "", 10, 1, 0, 1,
+         {" ", "\033[3m\033[34mWWW.x\033[0m\342\200\203abc", "\n", " ", "defghijk", "\n"}, 0, 5, 6},
+        {"*WWW.x\342\200\203abcdefghijk*", " ", "", 10, 1, 0, 1,
+         {" ", "\033[3m\033[34mWWW.x\342\200\203abc", "\033[0m", "\n", " ",
+          "\033[3m\033[34mdefghijk\033[0m", "\n"}, 0, 6, 7},
+        {"WWW.x\342\200\203*abcdefghijk*", " ", "", 10, 1, 0, 1,
+         {" ", "WWW.x\342\200\203\033[3m\033[34mabc", "\033[0m", "\n", " ",
+          "\033[3m\033[34mdefghijk", "\033[0m", "\n"}, 0, 6, 8},
         {"*abcdefghi\342\200\203https://a.com*", " ", "", 8, 2, 0, 1,
          {"  ", "\033[3m\033[34mabcdef", "\033[0m", "\n", "  ",
           "\033[3m\033[34mghi\342\200\203https://a.com\033[0m", "\n"}, 0, 6, 7},
@@ -12373,6 +12393,42 @@ static int test_literal_nbsp_stream_contract(void)
     return fails;
 }
 
+static int test_inline_code_ellipsis_width(void)
+{
+    static const char *const code[] = {"ab…", "ab界…", "ab界…", "ab界界…", "ab界界界"};
+    const char *input = "**a `ab界界界`**。 end";
+    mdf_options opts;
+    int styled;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.margin_left = 1;
+    opts.margin_right = 1;
+    for (styled = 0; styled <= 1; styled++) {
+        opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        for (opts.width = 6; opts.width <= 10; opts.width++) {
+            capture whole;
+            capture fed;
+            char expected[64];
+            char *visible;
+
+            sprintf(expected, " a\n %s\n 。%send\n", code[opts.width - 6], opts.width < 8 ? "\n " : " ");
+            fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, input, 4096, &whole) == MDF_OK, input);
+            fails += expect(incremental_capture(&opts, input, 1, &fed) == MDF_OK, input);
+            visible = whole.out ? strip_ansi(whole.out) : NULL;
+            fails += expect(visible && !strcmp(visible, expected), expected);
+            free(visible);
+            fails += expect_capture_writes_equal(&fed, &whole, input);
+            fails += expect_trace_matches_writes(&whole, input);
+            fails += expect_trace_matches_writes(&fed, input);
+            capture_free(&whole);
+            capture_free(&fed);
+        }
+    }
+    return fails;
+}
+
 static int test_unicode_width_stream_contract(void)
 {
     static const char *const inputs[] = {
@@ -13367,7 +13423,7 @@ int main(int argc, char **argv)
     }
     fails += test_markup_after_emphasis();
     fails += test_unclosed_url_label();
-    fails += test_text_before_terminal_url();
+    fails += test_text_around_terminal_url();
     fails += test_url_markers();
     fails += test_url_transitions();
     fails += test_styled_url_boundaries();
@@ -13401,6 +13457,7 @@ int main(int argc, char **argv)
     fails += test_html_text_emission_limit();
     fails += test_spooled_literal_html_contract();
     fails += test_escape_allocator_contract();
+    fails += test_inline_code_ellipsis_width();
     fails += test_unicode_width_stream_contract();
     fails += test_margin_contract();
     fails += test_table_contract();

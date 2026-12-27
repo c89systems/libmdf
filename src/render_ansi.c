@@ -450,11 +450,27 @@ static int ansi_word_contains_url(const mdf_word_storage *word)
     return word->emitted_url || mdf_word_layout_url_prefix(word, word->len);
 }
 
-static size_t ansi_source_url_prefix(mdf_impl *impl, mdf_text_view text)
+static size_t ansi_piece_url_prefix(mdf_impl *impl, mdf_text_view text)
 {
     const mdf_text_piece *piece;
     char head[sizeof(piece->word->head)];
     size_t n;
+
+    piece = &text.parts[0];
+    n = piece->len;
+    if (n < 2) return 0;
+    if (piece->data != NULL)
+        return mdf_word_url_prefix((const unsigned char *)piece->data + piece->offset, n);
+    /* A wrapped continuation can start on the last byte of a file cache
+     * window. Read only the bounded prefix of this same visible slice. */
+    if (n > sizeof(head)) n = sizeof(head);
+    if (mdf_word_copy(impl, piece->word, piece->offset, head, n) != 0) return 0;
+    return mdf_word_url_prefix((const unsigned char *)head, n);
+}
+
+static size_t ansi_source_url_prefix(mdf_impl *impl, mdf_text_view text)
+{
+    const mdf_text_piece *piece;
 
     piece = &text.parts[0];
     if (piece->word) {
@@ -466,15 +482,7 @@ static size_t ansi_source_url_prefix(mdf_impl *impl, mdf_text_view text)
         prefix = mdf_word_layout_url_prefix(piece->word, piece->offset + piece->len);
         if (!prefix || !piece->offset) return prefix;
     }
-    n = piece->len;
-    if (n < 2) return 0;
-    if (piece->data != NULL)
-        return mdf_word_url_prefix((const unsigned char *)piece->data + piece->offset, n);
-    /* A wrapped continuation can start on the last byte of a file cache
-     * window. Read only the bounded prefix of this same visible slice. */
-    if (n > sizeof(head)) n = sizeof(head);
-    if (mdf_word_copy(impl, piece->word, piece->offset, head, n) != 0) return 0;
-    return mdf_word_url_prefix((const unsigned char *)head, n);
+    return ansi_piece_url_prefix(impl, text);
 }
 
 static int ansi_source_is_url_like(mdf_impl *impl, mdf_text_view text)
@@ -635,28 +643,6 @@ static int ansi_url_first_chunk_limit(mdf_impl *impl, int limit)
     return remaining > 0 && remaining < limit ? remaining : limit;
 }
 
-/* Unicode whitespace restarts URL recognition within a single layout
- * word. Hard-wrap complete rows of ordinary text before the address.
- * Keep the last piece joined to the URL and charge the word only once. */
-static int ansi_wrap_before_url(mdf_impl *impl, mdf_sink *sink, mdf_text_view *text,
-                                const char *style, size_t lead)
-{
-    while (lead && impl->opts.width > 0) {
-        size_t split;
-        int limit;
-
-        limit = ansi_url_first_chunk_limit(impl, ansi_word_content_limit(impl));
-        split = ansi_source_rune_split(impl, mdf_text_slice(*text, 0, lead), limit);
-        if (!split || split == lead) break;
-        if (ansi_emit_text(impl, sink, mdf_text_slice(*text, 0, split), style, 0) != 0) return -1;
-        if (style && *style && MDF_ANSI_STYLED(impl)) impl->ansi_pending_style_reset = 1;
-        if (ansi_emit_newline(impl, sink) != 0) return -1;
-        *text = mdf_text_slice(*text, split, text->len - split);
-        lead -= split;
-    }
-    return 0;
-}
-
 static size_t ansi_url_lead(mdf_text_view text)
 {
     const mdf_word_storage *word;
@@ -669,11 +655,7 @@ static size_t ansi_url_lead(mdf_text_view text)
     return start - text.parts[0].offset;
 }
 
-static int ansi_emit_terminal_word(mdf_impl *impl, mdf_sink *sink, mdf_text_view text, const char *style)
-{
-    if (ansi_wrap_before_url(impl, sink, &text, style, ansi_url_lead(text)) != 0) return -1;
-    return ansi_emit_text(impl, sink, text, style, 1);
-}
+static int ansi_emit_terminal_word(mdf_impl *impl, mdf_sink *sink, mdf_text_view text, const char *style);
 
 static int ansi_write_split_source_full_width(mdf_impl *impl, mdf_sink *sink, mdf_text_view text)
 {
@@ -2950,19 +2932,15 @@ int ansi_emit_styled_prefix(mdf_impl *impl, mdf_sink *sink, const char *style)
 
 /* The parser has already decided the style boundary. Keep the same
  * text, reset, suffix order for ordinary words and terminal URLs. */
-static int ansi_emit_styled_source_reset_suffix(mdf_impl *impl, mdf_sink *sink, const char *style,
-                                              mdf_text_view text,
-                                              mdf_text_view suffix)
+static int ansi_emit_reset_chunk(mdf_impl *impl, mdf_sink *sink, const char *style,
+                                 mdf_text_view text, mdf_text_view suffix, int terminal_url)
 {
     size_t style_len;
     size_t prefix_reset_len;
     size_t reset_len;
     const char *quote_text;
     size_t quote_text_len;
-    int terminal_url;
 
-    terminal_url = ansi_terminal_link_wrap(impl) && ansi_source_is_url_like(impl, text);
-    if (terminal_url && ansi_wrap_before_url(impl, sink, &text, style, ansi_url_lead(text)) != 0) return -1;
     style_len = (style == NULL || !MDF_ANSI_STYLED(impl)) ? 0 : strlen(style);
     prefix_reset_len = style_len && impl->quote_text_open ? 4 : 0;
     reset_len = MDF_ANSI_STYLED(impl) ? 4 : 0;
@@ -2999,6 +2977,109 @@ static int ansi_emit_styled_source_reset_suffix(mdf_impl *impl, mdf_sink *sink, 
         ansi_update_visible_source_state(impl, suffix);
     }
     return 0;
+}
+
+/* A layout word may contain several addresses separated by Unicode
+ * spaces. A hard break is only possible in ordinary text. Scan up to
+ * that break, keeping the terminal's cursor through the address. */
+static size_t ansi_terminal_row_bytes(mdf_impl *impl, mdf_text_view text, size_t lead, int address)
+{
+    size_t off;
+    int col;
+
+    col = impl->ansi_col + ansi_left_margin_due(impl);
+    if (lead) {
+        size_t split;
+        int limit;
+
+        limit = ansi_url_first_chunk_limit(impl, ansi_word_content_limit(impl));
+        split = ansi_source_rune_split(impl, mdf_text_slice(text, 0, lead), limit);
+        if (split && split < lead) return split;
+    }
+    if (address && !text.parts[1].len && text.parts[0].word &&
+        !text.parts[0].word->previous_url && !text.parts[0].word->emitted_url) return text.len;
+    if (lead) col += (int)ansi_source_columns(impl, mdf_text_slice(text, 0, lead));
+    off = lead;
+    while (off < text.len) {
+        unsigned long cp;
+        size_t adv;
+        int width;
+
+        adv = ansi_source_marked_rune(impl, text, off, &cp);
+        if (!adv) break;
+        width = (int)utf8_display_width(cp);
+        if (width && col + width > impl->opts.width) {
+            if (!address && off) return off;
+            col = 0;
+        }
+        col += width;
+        off += adv;
+        /* With no continuation prefix to restore, a nonbreaking suffix
+         * stays joined under terminal wrap. &nbsp; is a visible space. */
+        if (address && (cp == ' ' || cp == 0xa0 || cp == 0x202f) &&
+            !impl->opts.margin_left && !ansi_continuation_prefix_width(impl)) continue;
+        if (mdf_unicode_is_whitespace(cp) || cp == 0x85 || cp == 0x2028 || cp == 0x2029)
+            address = ansi_piece_url_prefix(impl, mdf_text_slice(text, off, text.len - off)) != 0;
+    }
+    return text.len;
+}
+
+enum ansi_terminal_style { ANSI_TERMINAL_UNIFORM, ANSI_TERMINAL_RESET, ANSI_TERMINAL_ATTACH };
+
+/* Split views, never the underlying word. A style change inside a row
+ * stays in the same sink write, even when the next row needs a margin. */
+static int ansi_emit_terminal_rows(mdf_impl *impl, mdf_sink *sink, mdf_text_view first,
+                                   const char *style, mdf_text_view second, enum ansi_terminal_style change)
+{
+    mdf_text_view word;
+    size_t lead;
+    int address;
+
+    address = 1;
+    if (mdf_text_join(&word, first, second) != 0) return -1;
+    lead = change == ANSI_TERMINAL_ATTACH && !ansi_word_contains_url(&impl->word) ?
+           first.len + ansi_url_lead(second) : ansi_url_lead(first);
+    while (word.len) {
+        size_t split;
+        const char *row_style;
+
+        split = ansi_terminal_row_bytes(impl, word, lead, address);
+        row_style = change == ANSI_TERMINAL_ATTACH ? NULL : style;
+        if (change != ANSI_TERMINAL_UNIFORM && split >= first.len) {
+            mdf_text_view tail;
+
+            tail = mdf_text_slice(second, 0, split - first.len);
+            if (change == ANSI_TERMINAL_RESET) {
+                if (ansi_emit_reset_chunk(impl, sink, style, first, tail, 1) != 0) return -1;
+                style = NULL;
+            } else if (ansi_emit_attached_sources(impl, sink, first, style, tail, 1) != 0) return -1;
+            change = ANSI_TERMINAL_UNIFORM;
+            row_style = style;
+        } else {
+            if (ansi_emit_text(impl, sink, mdf_text_slice(word, 0, split), row_style, split > lead) != 0) return -1;
+            if (change != ANSI_TERMINAL_UNIFORM) first = mdf_text_slice(first, split, first.len - split);
+        }
+        if (split == word.len) break;
+        if (row_style && *row_style && MDF_ANSI_STYLED(impl)) impl->ansi_pending_style_reset = 1;
+        if (ansi_emit_newline(impl, sink) != 0) return -1;
+        word = mdf_text_slice(word, split, word.len - split);
+        address = split < lead;
+        lead = address ? lead - split : 0;
+    }
+    return 0;
+}
+
+static int ansi_emit_terminal_word(mdf_impl *impl, mdf_sink *sink, mdf_text_view text, const char *style)
+{
+    return ansi_emit_terminal_rows(impl, sink, text, style, mdf_text_memory(NULL, 0), ANSI_TERMINAL_UNIFORM);
+}
+
+static int ansi_emit_styled_source_reset_suffix(mdf_impl *impl, mdf_sink *sink, const char *style,
+                                               mdf_text_view text, mdf_text_view suffix)
+{
+    if (ansi_terminal_link_wrap(impl) && ansi_source_is_url_like(impl, text))
+        return ansi_emit_terminal_rows(impl, sink, text, style, suffix, ANSI_TERMINAL_RESET);
+    return ansi_emit_reset_chunk(impl, sink, style, text, suffix, 0);
 }
 
 static int ansi_write_word_byte(mdf_impl *impl, mdf_sink *sink, char c)
@@ -5343,14 +5424,15 @@ static int ansi_write_source_code_segment_with_prefix(mdf_impl *impl, mdf_sink *
     }
     off = 0;
     emitted = 0;
-    while (off < source.len && emitted < effective_limit - 1) {
+    while (off < source.len) {
         unsigned long cp;
         size_t adv;
 
         adv = ansi_source_decode(impl, source, off, &cp);
         if (adv == 0) break;
-        if (ansi_write_code_rune_utf8(impl, sink, cp) != 0) return -1;
         emitted += (int)utf8_display_width(cp);
+        if (emitted >= effective_limit) break;
+        if (ansi_write_code_rune_utf8(impl, sink, cp) != 0) return -1;
         off += adv;
     }
     return ansi_write_code_rune_utf8(impl, sink, 0x2026UL);
@@ -8260,11 +8342,10 @@ static int ansi_try_attached_word(mdf_impl *impl, mdf_sink *sink, const char *st
          * style reaching this decision encloses the following text. */
         ansi_clear_final_emphasis(impl);
         if (ansi_flush_space_before_url(impl, sink, columns, plain, text) != 0) return -1;
-        lead = ansi_word_contains_url(&impl->word) ? ansi_url_lead(plain) : plain.len;
-        if (ansi_wrap_before_url(impl, sink, &plain, NULL, lead) != 0) return -1;
-    } else if (ansi_flush_pending_space_only_for(impl, sink, columns) != 0) return -1;
-    if (ansi_emit_attached_sources(impl, sink, plain, style, text, terminal_url) != 0) return -1;
-    if (!terminal_url) {
+        if (ansi_emit_terminal_rows(impl, sink, plain, style, text, ANSI_TERMINAL_ATTACH) != 0) return -1;
+    } else {
+        if (ansi_flush_pending_space_only_for(impl, sink, columns) != 0 ||
+            ansi_emit_attached_sources(impl, sink, plain, style, text, 0) != 0) return -1;
         ansi_update_visible_source_state(impl, plain);
         ansi_update_visible_source_state(impl, text);
     }
