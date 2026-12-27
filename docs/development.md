@@ -33,6 +33,11 @@ Bootlin collections; Darwin cross builds use the prepared osxcross SDK and pinne
 host MIG helper. `CPKT_TOOLCHAIN_CACHE` and `CPKT_DEPENDENCY_CACHE` overrides use
 this checkout's owned `build/` or `.cache/` paths, or the declared global cpkt cache
 (default `~/.cache/cpkt`, with separate `toolchains/` and `deps/` directories).
+An explicit `-DCPKT_DEPENDENCY_CACHE:PATH=...` persists across configurations.
+With that setting empty, each configure checks the `CPKT_DEPENDENCY_CACHE`
+environment variable, then `XDG_CACHE_HOME`, then `HOME`. To clear a stored
+path, including a default saved by an earlier build, configure the same
+preset with `-UCPKT_DEPENDENCY_CACHE`.
 When `XDG_CACHE_HOME` or `HOME` selects a cache in this checkout, the same
 local ownership and symlink checks apply. An external alias into the checkout
 cannot serve as a shared cache. This also applies to individual shared

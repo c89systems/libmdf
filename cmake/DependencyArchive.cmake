@@ -46,7 +46,9 @@ function(libmdf_dependency_archive name url digest output)
   if(NOT IS_ABSOLUTE "${cache}")
     message(FATAL_ERROR "CPKT_DEPENDENCY_CACHE must be an absolute path: ${cache}")
   endif()
-  set(CPKT_DEPENDENCY_CACHE "${cache}" CACHE PATH "Verified dependency archive cache")
+  # Cache only the explicit override. Inferred paths follow the environment
+  # on each configure and must agree with the current ownership check.
+  set(CPKT_DEPENDENCY_CACHE "" CACHE PATH "Override the verified dependency archive cache")
   set(archive_dir "${cache}/archives/sha256/${digest}")
   set(archive "${archive_dir}/${name}")
   set(lock "${cache}/locks/${digest}.lock")
