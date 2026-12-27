@@ -129,7 +129,8 @@ explicitly quoted fence starts its code on a fresh line. Quoted HTML
 headings keep the quote markers in the prefix column, outside the heading
 text, including at the end of the document. A heading link has one HTML
 anchor across changes of label style. Adjacent links remain separate even
-when they share a destination.
+when they share a destination. Lists and quotes also preserve each link's
+identity. A literal `>` in a label stays inside its anchor.
 
 A fenced code line that fits between the margins after indentation emits as
 a unit. Once it overflows, delimiters resolve individual segments. With five

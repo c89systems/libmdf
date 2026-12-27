@@ -10305,6 +10305,10 @@ static int test_html_heading_links(void)
         {"[foo **bold** bar](url) after", "<a href=\"url\">", "bar</span></a> after", 1, NULL, 1},
         {"[foo **bold** bar](url)[again](url)", "<a href=\"url\">", ">again</span></a>", 2, "bar</span></a><a href=\"url\">", 1},
         {"[one](url)[two](url)", "<a href=\"url\">", ">two</span></a>", 2, ">one</span></a><a href=\"url\">", 0},
+        {"[a](x) [>](url) world", "<a href=\"x\">", ">&gt;</span></a> world", 2,
+         ">a</span></a> <a href=\"url\">", 0},
+        {"[a](x) [>more](url) world", "<a href=\"x\">", ">&gt;more</span></a> world", 2,
+         ">a</span></a> <a href=\"url\">", 0},
         {"Before [café & tea](docs?a=1&b=2) *italics* [界](next)",
          "Before <a href=\"docs?a=1&amp;b=2\">", ">界</span></a>", 2,
          ">café &amp; tea</span></a> italics <a href=\"next\">", 0}
@@ -10328,7 +10332,8 @@ static int test_html_heading_links(void)
                 for (continued = 0; continued <= 1; continued++) {
                     sprintf(input, "%ssentence\n%s%s %s%s%s%s", quotes[q], quotes[q], hashes, cases[i].body,
                             continued ? "\n" : "", continued ? quotes[q] : "", continued ? "Text" : "");
-                    if (check_html_heading_links(input, start, end, cases[i].links, q * (2 + continued),
+                    if (check_html_heading_links(input, start, end, cases[i].links,
+                                                 q * (2 + continued) + count_text(cases[i].body, ">"),
                                                  cases[i].middle, cases[i].styled)) return 1;
                 }
             }
@@ -10350,6 +10355,12 @@ static int test_html_prefixed_line_endings(void)
         {"- [ ] task\n", "task</span></span></span>\n</main>"},
         {"- first\n\n  second", "second</span></span></span>\n</main>"},
         {"> [docs](x)", "docs</span></span></span></a>\n</main>"},
+        {"> [a](x)[b](x)", ">a</span></a><a href=\"x\">"},
+        {"- [a](x)[b](x)", ">a</span></a><a href=\"x\">"},
+        {"> > [a](x)[b](x)", ">a</span></a><a href=\"x\">"},
+        {"1. [a](x)[b](y)", ">a</span></a><a href=\"y\">"},
+        {"> [foo **bold** bar](x) after", "bar</span></a>"},
+        {"- [foo **bold** bar](x)[b](x)", "bar</span></a><a href=\"x\">"},
         {"> [docs](x)\n\nnext", "docs</span></span></span></a>\n\n"}
     };
     static const size_t fragments[] = {1, 2, 7};
@@ -10370,6 +10381,8 @@ static int test_html_prefixed_line_endings(void)
                      incremental_capture_format(MDF_FORMAT_HTML, &opts, cases[i].input, fragments[f - 1], &cap);
                 failed = expect(st == MDF_OK && !cap.failed && cap.out &&
                                 count_text(cap.out, "<span ") == count_text(cap.out, "</span>") &&
+                                count_text(cap.out, "<a href=") == count_text(cases[i].input, "](") &&
+                                count_text(cap.out, "</a>") == count_text(cases[i].input, "](") &&
                                 !strstr(cap.out, "class=\"mdf-heading\"") && strstr(cap.out, cases[i].end),
                                 cases[i].input);
                 capture_free(&cap);

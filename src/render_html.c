@@ -1580,16 +1580,13 @@ static int html_emit_plain_segment_table(mdf_impl *impl, mdf_sink *sink, const c
     return 0;
 }
 
-int html_emit_segment_slice(mdf_impl *impl, mdf_sink *sink, const html_segment *seg, size_t off, size_t len, const html_segment *base_style, int list_marker, int suppress_link, int render_cells)
+static int html_emit_segment_slice(mdf_impl *impl, mdf_sink *sink, const html_segment *seg, size_t off, size_t len, const html_segment *base_style, int list_marker, int render_cells)
 {
     int use_wrapper;
 
     /* As in streamed headings, the heading span supplies the entire
      * text style except for linked segments. */
     use_wrapper = base_style == NULL || list_marker || seg->link_len > 0;
-    if (!suppress_link && seg->link_len > 0) {
-        if (html_write_open_link_grouped(impl, sink, seg->link, seg->link_len) != 0) return -1;
-    }
     if (use_wrapper) {
         html_buf_sink span;
         mdf_sink span_sink;
@@ -1616,9 +1613,6 @@ int html_emit_segment_slice(mdf_impl *impl, mdf_sink *sink, const html_segment *
                                  render_cells) != 0) return -1;
     if (use_wrapper) {
         if (mdf_write_cstr(sink, "</span>") != 0) return -1;
-    }
-    if (!suppress_link && seg->link_len > 0) {
-        if (mdf_write_cstr(sink, "</a>") != 0) return -1;
     }
     return 0;
 }
@@ -2105,7 +2099,7 @@ int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size
     size_t i;
     size_t off;
     size_t pos;
-    size_t heading_link = 0;
+    size_t active_link = 0;
     int skip_leading_space;
     int skip_quote_marker;
     int skip_segment;
@@ -2161,10 +2155,10 @@ int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size
             skip_leading_space = 0;
         }
         off = slice_end - slice_start;
-        /* A buffered heading has one outer style. Its linked slices
-         * change their inner spans without splitting the anchor. */
-        if (base_style && !suppress_link &&
-            html_select_link(impl, sink, &heading_link, seg->link_id, seg->link, seg->link_len) != 0) return -1;
+        /* Styles belong to slices. The anchor spans all slices of one
+         * link, including on list and quote lines with multiple links. */
+        if (!suppress_link &&
+            html_select_link(impl, sink, &active_link, seg->link_id, seg->link, seg->link_len) != 0) return -1;
         if (!prefix_mode &&
             impl->opts.boring &&
             off > 0 &&
@@ -2187,46 +2181,9 @@ int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size
                 continue;
             }
         }
-        if (!prefix_mode &&
-            impl->opts.boring &&
-            off > 0 &&
-            i + 1 < state->segment_count &&
-            state->segments[i + 1].len > 0 &&
-            state->segments[i + 1].text[0] == '>') {
-            size_t j;
-            int all_spaces;
-
-            all_spaces = 1;
-            for (j = 0; j < off; j++) {
-                if (seg->text[slice_start + j] != ' ' && seg->text[slice_start + j] != '\t') {
-                    all_spaces = 0;
-                    break;
-                }
-            }
-            if (all_spaces) {
-                html_buf_sink span;
-                mdf_sink span_sink;
-
-                memset(&span, 0, sizeof(span));
-                span.allocator = &impl->allocator;
-                span_sink.userdata = &span;
-                span_sink.write = html_buf_sink_write;
-                if (mdf_write_cstr(&span_sink, "<span style=\"") != 0 ||
-                    html_write_style(impl, &span_sink, seg, 0) != 0 ||
-                    mdf_write_cstr(&span_sink, "\">") != 0 ||
-                    html_escape(&span_sink, seg->text + slice_start, off) != 0 ||
-                    mdf_write_cstr(&span_sink, "&gt;</span>") != 0 ||
-                    mdf_write_all(sink, span.buf, span.len) != 0) {
-                    mdf_free_mem(&impl->allocator, span.buf, span.cap);
-                    return -1;
-                }
-                mdf_free_mem(&impl->allocator, span.buf, span.cap);
-                skip_quote_marker = 1;
-                pos = seg_end;
-                continue;
-            }
-        }
-        if (prefix_mode &&
+        /* Only the prefix can supply a quote marker. A '>' in the
+         * content range is literal text, possibly a link label. */
+        if (prefix_mode && seg_end < end &&
             impl->opts.boring &&
             off >= 2 &&
             seg->text[slice_start] == '>' &&
@@ -2255,7 +2212,7 @@ int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size
             pos = seg_end;
             continue;
         }
-        if (prefix_mode &&
+        if (prefix_mode && seg_end < end &&
             impl->opts.boring &&
             off > 0 &&
             i + 1 < state->segment_count) {
@@ -2318,7 +2275,7 @@ int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size
                 continue;
             }
         }
-        if (prefix_mode &&
+        if (prefix_mode && seg_end < end &&
             impl->opts.boring &&
             off > 0 &&
             i + 2 < state->segment_count &&
@@ -2359,7 +2316,7 @@ int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size
                 continue;
             }
         }
-        if (prefix_mode &&
+        if (prefix_mode && seg_end < end &&
             impl->opts.boring &&
             off > 0 &&
             i + 1 < state->segment_count &&
@@ -2402,7 +2359,7 @@ int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size
                 continue;
             }
         }
-        if (prefix_mode &&
+        if (prefix_mode && seg_end < end &&
             impl->opts.boring &&
             off == 1 &&
             seg->text[slice_start] == '>' &&
@@ -2435,13 +2392,12 @@ int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size
                                     off,
                                     base_style,
                                     prefix_mode && html_is_list_marker_text(seg->text + slice_start, off),
-                                    suppress_link || heading_link,
                                     state->chart_mode) != 0) {
             return -1;
         }
         pos = seg_end;
     }
-    if (heading_link && mdf_write_cstr(sink, "</a>") != 0) return -1;
+    if (active_link && mdf_write_cstr(sink, "</a>") != 0) return -1;
     return 0;
 }
 
@@ -2468,9 +2424,7 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
     html_segment *content_seg;
     size_t i;
     size_t pos;
-    const char *whole_link;
-    size_t whole_link_len;
-    int whole_line_link;
+    const html_segment *whole_link;
 
     impl = (mdf_impl *)self->impl;
     (void)next_char;
@@ -2589,45 +2543,30 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
         return mdf_write_cstr(sink, "</span></span>\n");
     }
     if (prefix_len > 0) {
-        whole_line_link = 0;
+        /* The prefix belongs inside the anchor only when a single
+         * link covers the whole content. Equal targets can be distinct. */
         whole_link = NULL;
-        whole_link_len = 0;
         pos = 0;
         for (i = 0; i < state->segment_count; i++) {
-            html_segment *seg;
-            size_t seg_end;
+            const html_segment *seg;
 
             seg = &state->segments[i];
-            seg_end = pos + seg->len;
-            if (seg_end <= prefix_len) {
-                pos = seg_end;
-                continue;
-            }
-            if (seg->link_len == 0) {
-                whole_line_link = 0;
+            pos += seg->len;
+            if (pos <= prefix_len) continue;
+            if (!seg->link_id || (whole_link && whole_link->link_id != seg->link_id)) {
                 whole_link = NULL;
                 break;
             }
-            if (whole_link == NULL) {
-                whole_link = seg->link;
-                whole_link_len = seg->link_len;
-                whole_line_link = 1;
-            } else if (seg->link_len != whole_link_len || memcmp(seg->link, whole_link, whole_link_len) != 0) {
-                whole_line_link = 0;
-                whole_link = NULL;
-                break;
-            }
-            pos = seg_end;
+            whole_link = seg;
         }
-        if (whole_line_link && whole_link != NULL) {
-            if (html_write_open_link_grouped(impl, sink, whole_link, whole_link_len) != 0) return -1;
-        }
+        if (whole_link && html_write_open_link_grouped(impl, sink, whole_link->link, whole_link->link_len) != 0)
+            return -1;
         if (html_emit_line_prefix(impl, state, sink, prefix_len) != 0) return -1;
-        if (html_emit_line_range(impl, state, sink, prefix_len, state->line_plain_len, NULL, 0, whole_line_link) != 0) return -1;
+        if (html_emit_line_range(impl, state, sink, prefix_len, state->line_plain_len, NULL, 0, whole_link != NULL) != 0) return -1;
         /* The line and content spans are inside any whole-line link.
          * EOF suppresses only the separator before the next line. */
         if (mdf_write_cstr(sink, "</span></span>") != 0) return -1;
-        if (whole_line_link && mdf_write_cstr(sink, "</a>") != 0) return -1;
+        if (whole_link && mdf_write_cstr(sink, "</a>") != 0) return -1;
         if (!final_line && mdf_write_cstr(sink, "\n") != 0) return -1;
         return 0;
     }

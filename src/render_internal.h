@@ -175,7 +175,6 @@ void ansi_reset_line_output_state(mdf_impl *impl);
 size_t html_line_prefix_len(const char *s, size_t len);
 int html_start(mdf_renderer *self, mdf_sink *sink);
 int html_write_style(mdf_impl *impl, mdf_sink *sink, const html_segment *seg, int list_marker);
-int html_emit_segment_slice(mdf_impl *impl, mdf_sink *sink, const html_segment *seg, size_t off, size_t len, const html_segment *base_style, int list_marker, int suppress_link, int render_cells);
 int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size_t start, size_t end, const html_segment *base_style, int prefix_mode, int suppress_link);
 int html_buf_sink_write(void *userdata, const char *src, size_t len);
 int html_write_open_link_grouped(mdf_impl *impl, mdf_sink *sink, const char *link, size_t link_len);
