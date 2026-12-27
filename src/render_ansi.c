@@ -5688,8 +5688,40 @@ static int ansi_restore_emphasis_text(mdf_impl *impl, mdf_sink *sink, const char
     return 0;
 }
 
+/* A rejected code span can contain the enclosing emphasis closer.
+ * Only pass tick-free slices back to the inline parser, so the undecided
+ * input is consumed in place without reopening its own storage. */
+static int ansi_restore_emphasis_code(mdf_impl *impl, mdf_sink *sink)
+{
+    size_t i;
+    size_t start;
+    size_t len;
+    size_t ticks;
+
+    len = impl->inline_code_len;
+    ticks = impl->inline_code_pending_ticks;
+    impl->inline_mode = 5;
+    impl->inline_emph_streaming = 2;
+    if (!impl->ansi_active_inline_style && !impl->ansi_pending_inline_style &&
+        ansi_resume_outer_style(impl, NULL) != 0) return -1;
+    if (ansi_write_backticks(impl, sink, impl->inline_code_delim_len) != 0) return -1;
+    impl->inline_code_len = 0;
+    impl->inline_code_delim_len = 0;
+    impl->inline_code_pending_ticks = 0;
+    start = 0;
+    for (i = 0; i <= len; i++) {
+        if (i < len && impl->inline_code[i] != '`') continue;
+        if (i > start && ansi_process_text(impl, sink, impl->inline_code + start, i - start, 0) != 0) return -1;
+        if (i < len && ansi_process_escaped_char(impl, sink, '`') != 0) return -1;
+        start = i + 1;
+    }
+    return ansi_write_backticks(impl, sink, ticks);
+}
+
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
 {
+    if (impl->inline_emph_streaming == ANSI_EMPH_IN_CODE &&
+        ansi_restore_emphasis_code(impl, sink) != 0) return -1;
     /* At a block boundary even an unclosed label belongs to the URL.
      * Return its undecided bytes (including a trailing escape) first.
      * They can end in an entity, punctuation or a closing style run. */
@@ -5720,7 +5752,7 @@ static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
         if (ansi_write_backticks(impl, sink, impl->inline_code_delim_len) != 0) return -1;
         if (impl->inline_code_len > 0 && ansi_write_visible(impl, sink, impl->inline_code, impl->inline_code_len) != 0) return -1;
         if (ansi_write_backticks(impl, sink, impl->inline_code_pending_ticks) != 0) return -1;
-        impl->inline_mode = impl->inline_emph_streaming == ANSI_EMPH_IN_CODE ? 5 : 0;
+        impl->inline_mode = 0;
         impl->inline_code_len = 0;
         impl->inline_code_delim_len = 0;
         impl->inline_code_pending_ticks = 0;
@@ -6908,6 +6940,11 @@ static int inline_emphasis_punctuation(unsigned long cp)
 static int inline_emphasis_boundary(unsigned long cp)
 {
     return mdf_unicode_is_whitespace(cp) || inline_emphasis_punctuation(cp);
+}
+
+static int inline_identifier_char(unsigned long cp)
+{
+    return cp < 128 ? ascii_is_alnum_char((char)cp) : !inline_emphasis_boundary(cp);
 }
 
 static int inline_emphasis_can_open(const char *text, size_t text_len, size_t offset, size_t delim_len)
@@ -9048,7 +9085,7 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
      * enclosing style uses underscores. Only abandon the inner span
      * once the right neighbour rules out that identifier. */
     if (ansi_nested_identifier_candidate(impl)) {
-        if ((next < 128 && ascii_is_alnum_char((char)next)) || next == '*' ||
+        if (inline_identifier_char(next) || next == '*' ||
             impl->inline_emph_close_count >= impl->inline_emph_count) {
             if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
             return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
@@ -9133,7 +9170,7 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
         /* Both underscores are identifier bytes, or the first closes
          * italics and the parent gets the second (e.g. _world___). */
         impl->ansi_emph_marker_pending = 0;
-        if (next < 128 && ascii_is_alnum_char((char)next))
+        if (inline_identifier_char(next))
             return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
         /* With a different parent delimiter the existing surplus-run
          * rule consumes both underscores in *foo _bar__ baz*. */
@@ -9241,6 +9278,11 @@ static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink)
     len = impl->ansi_emph_utf8_len;
     impl->ansi_emph_utf8_len = 0;
     if (utf8_decode_codepoint(impl->ansi_emph_utf8, len, &cp) != len) cp = 0xfffd;
+    if (ansi_empty_attached_emphasis(impl)) {
+        if (!mdf_unicode_is_whitespace(cp)) return ansi_restore_emphasis_text(impl, sink, impl->ansi_emph_utf8, len);
+        if (ansi_recover_inline_literal(impl, sink) != 0) return -1;
+        return ansi_write_visible(impl, sink, impl->ansi_emph_utf8, len);
+    }
     if (impl->inline_emph_close_count && ansi_emphasis_in_url(impl) && ansi_url_closer_count(impl)) {
         int attached;
 
@@ -9263,6 +9305,10 @@ static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink)
         if (ansi_resolve_emph_marker(impl, sink, cp) != 0) return -1;
     } else if (impl->inline_emph_nested_close_count > 0) {
         if (ansi_resolve_nested_run(impl, sink, cp) != 0) return -1;
+    } else if (impl->inline_emph_close_count == 1 && impl->inline_emph_delim == '_' &&
+               inline_identifier_char(cp) && inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
+        impl->inline_emph_close_count = 0;
+        if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '_') != 0) return -1;
     } else if (inline_emphasis_boundary(cp)) {
         if (ansi_resolve_triple_run(impl, sink, cp) != 0) return -1;
     } else if (ansi_start_nested_run(impl, sink) != 0) return -1;
@@ -9514,7 +9560,7 @@ static int ansi_emphasis_needs_lookahead(mdf_impl *impl, int after_item)
         prev = ansi_emphasis_previous_codepoint(impl);
         if (mdf_unicode_is_whitespace(prev)) impl->ansi_emph_left = ANSI_EMPH_LEFT_SPACE;
         else if (impl->inline_emph_count == 1 && impl->inline_emph_delim == '_' &&
-                 prev < 128 && ascii_is_alnum_char((char)prev))
+                 inline_identifier_char(prev))
             impl->ansi_emph_left = ANSI_EMPH_LEFT_ALNUM;
         else if (impl->inline_emph_count == 1 && inline_emphasis_punctuation(prev))
             impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
@@ -10137,6 +10183,7 @@ reprocess_inline_char:
                     if (ansi_flush_word(impl, sink) != 0) return -1;
                     ansi_begin_inline_emphasis(impl, c);
                     impl->inline_emph_parenthesized = 1;
+                    impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
                     break;
                 }
                 impl->inline_outer_paren_candidate = 0;
@@ -10328,14 +10375,14 @@ reprocess_inline_char:
                     ansi_finish_emph_utf8(impl, sink) != 0) return -1;
                 break;
             }
-            /* A marker between spaces stays literal. Otherwise the
-             * deciding character can itself start the parent's closer
-             * in *a **b _** c* or extend the new opener. */
+            /* An opener and an intraword underscore both depend on
+             * the complete character to their right. */
+            if ((impl->ansi_emph_marker_pending || ansi_empty_attached_emphasis(impl)) &&
+                utf8_expected_len((unsigned char)c) > 1) {
+                impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
+                break;
+            }
             if (impl->ansi_emph_marker_pending && ansi_nested_opener_context(impl) != ANSI_EMPH_LEFT_TEXT) {
-                if (utf8_expected_len((unsigned char)c) > 1) {
-                    impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
-                    break;
-                }
                 if (ansi_resolve_emph_marker(impl, sink, (unsigned char)c) != 0) return -1;
             }
             if (impl->ansi_emph_marker_pending) {
@@ -10347,13 +10394,6 @@ reprocess_inline_char:
                 if (c == '_' && impl->ansi_emph_marker_pending == '_' && ansi_nested_identifier_candidate(impl)) {
                     if (impl->inline_emph_close_count < 2) impl->inline_emph_close_count++;
                     else if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
-                    break;
-                }
-                if (impl->ansi_emph_marker_pending == impl->inline_emph_delim &&
-                    (impl->ansi_emph_left == ANSI_EMPH_LEFT_SPACE || impl->ansi_emph_left == ANSI_EMPH_LEFT_PUNCT ||
-                     (impl->inline_emph_count == 1 && (impl->inline_emph_close_count || impl->inline_emph_nested_delim))) &&
-                    utf8_expected_len((unsigned char)c) > 1) {
-                    impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
                     break;
                 }
                 /* In **[call](url)**. this byte closes the span and
@@ -10558,12 +10598,15 @@ ansi_case5_reprocess:
 ansi_case5_content:
             /* In __snake_case__ a single underscore is too short to
              * close the span and cannot open one between identifier
-             * characters. In __hello _world___ it follows a space.
+             * characters. After identifier text inside strong emphasis,
+             * no UTF-8 neighbour can extend the run or make it an opener.
+             * In __hello _world___ it follows a space.
              * A complete closer (_c_suffix) keeps its suffix rule. */
             if (impl->inline_emph_close_count == 1 && impl->inline_emph_count > 1 &&
                 impl->inline_emph_delim == '_' && !impl->inline_emph_nested_delim &&
-                ascii_is_alnum_char(c) && ansi_emphasis_has_content(impl) &&
-                ascii_is_alnum_char(ansi_inline_previous(impl))) {
+                (ascii_is_alnum_char(c) || (impl->inline_emph_count == 2 && (unsigned char)c >= 0x80)) &&
+                ansi_emphasis_has_content(impl) &&
+                inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
                 impl->inline_emph_close_count = 0;
                 if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '_') != 0) return -1;
             }
@@ -10605,7 +10648,7 @@ ansi_case5_content:
                     break;
                 } else if (c == '_' && impl->inline_emph_nested_delim == '_' &&
                            impl->inline_emph_nested_count == 1 && impl->inline_emph_nested_close_count == 1 &&
-                           ascii_is_alnum_char(ansi_inline_previous(impl))) {
+                           inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
                     /* Commit the known prefix at the second underscore
                      * but keep both markers pending until the next byte. */
                     if (ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
@@ -10631,7 +10674,7 @@ ansi_case5_content:
                     }
                     break;
                 } else if (c == impl->inline_emph_delim) {
-                    if (c == '_' && ascii_is_alnum_char(ansi_inline_previous(impl))) {
+                    if (c == '_' && inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
                         impl->ansi_emph_marker_pending = c;
                         break;
                     }
@@ -10669,7 +10712,7 @@ ansi_case5_content:
                     impl->inline_emph_nested_close_count = 1;
                     break;
                 }
-                if (c == '_' && ascii_is_alnum_char(ansi_inline_previous(impl))) {
+                if (c == '_' && inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
                     impl->ansi_emph_marker_pending = c;
                     break;
                 }

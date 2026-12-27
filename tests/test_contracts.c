@@ -2250,6 +2250,13 @@ static int test_wrap_progress(void)
         {"*see `x`**bold** and more* next", "seexboldandmorenext"},
         {"*foo _`x` baz* next", "fooxbaznext"},
         {"*foo _`x` baz_ end* next", "fooxbazendnext"},
+        {"**Use the ` character** then continue", "Usethe`characterthencontinue"},
+        {"*Use ``incomplete` ticks* end", "Use``incomplete`ticksend"},
+        {"__See *foo_β* now__ end", "Seefoo_βnowend"},
+        {"__See *β_中* now__ end", "Seeβ_中nowend"},
+        {"**f**(_ name: Int) after", "f(_name:Int)after"},
+        {"**f**(* args) after", "f(*args)after"},
+        {"**f**(_β_) after", "f(β)after"},
         {"_foo _bar*baz* end", "foobarbazend"},
         {"_foo __bar*baz* end", "foobarbazend"},
         {"**Use _see (**this**) now_ end** ok", "Usesee(this)nowendok"},
@@ -10461,6 +10468,9 @@ static int test_html_prefixed_line_endings(void)
 
 static int test_html_inline_boundaries(void)
 {
+    static const char recovery[] = "__See *foo_β* now__ end\n\n"
+                                 "**Use the ` character** then continue\n\n"
+                                 "**f**(_ name: Int) after\n\n";
     static const char input[] = "> Quote\n# Heading\nBody\n\nRequired:* this field\n\n"
                                  "__See *foo_bar* now__ next\n\n"
                                  "**Note:****bold** end\n\n"
@@ -10542,6 +10552,19 @@ static int test_html_inline_boundaries(void)
                                  "<span style=\"color:rgb(59,156,255);font-style:italic;\"> e</span>"
                                  "<span style=\"color:rgb(220,220,220);\"> f</span>",
                                  "HTML keeps the multiplication marker in the enclosing style");
+        capture_free(&cap);
+
+        fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, recovery, fragments[i], &cap) == MDF_OK,
+                        "HTML delimiter recovery renders");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">foo_β</span>"
+                                 "<span style=\"color:rgb(229,229,229);font-weight:700;\"> now</span>",
+                                 "HTML Unicode identifier keeps the enclosing style");
+        fails += expect_contains(cap.out, "font-weight:700;\">Use the ` character</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> then continue</span>",
+                                 "an unmatched backtick does not hide a strong closer");
+        fails += expect_contains(cap.out, "font-weight:700;\">f</span>"
+                                 "<span style=\"color:rgb(220,220,220);\">(_ name: Int) after</span>",
+                                 "a literal parameter marker starts no style");
         capture_free(&cap);
     }
     return fails;
@@ -12709,73 +12732,101 @@ static int test_rejected_emphasis_syntax(void)
 
 static int test_inline_token_splits(void)
 {
-    static const char *const inputs[] = {
-        "*hello world*-test*", "*hello world*-test* next", "*hello world*-test** next",
-        "*hello world**", "*hello world** next",
-        "a**_foo bar_** next", "a**_ab_** next", "a**__ab__** next",
-        ":**[foo]é**", ":**[foo]bar**", "**[foo]**", "**[foo] there**",
-        "**_ required**", "__* required__", "**a_ required**",
-        "**[foo bar]尾**", "**<foo é**", "**a__ required**", "**a_**(bcdef)",
-        "[a\\:b](https://example.com)", "**[a\\:b](https://example.com)**",
-        "[a\\!b\\?c](https://example.com)", "**[a\\!b\\?c](https://example.com)**",
-        "[a\\q](https://example.com)", "[a\\", "**[a\\",
-        "[escaped \\*stars\\*](https://example.com)",
-        "**[escaped \\*stars\\*](https://example.com)**",
-        "[a\\]b](https://example.com)", "**[a\\]b](https://example.com)**",
-        "[a\\\\b](https://example.com)",
-        "**Use _** here", "__Use *__ here", "***Use _***", "**Use __**. Next",
-        "**Use _**” now", "**Use _**“wow”**_ end** now", "**Use _**\302\240here",
-        "*a **b _** c* end", "*foo _**[abc](url)**_ tail* next",
-        "*see (**[link](url)**) now*.", "*see [link](url) now*.", "*see [link](url). now*.",
-        "*see [link](url)hi*.", "*see [link](url) now*)", "**[call](url)**. Next",
-        "**Use _**[docs](url) next", "__Use *__[docs](url) next", "*Use _*[docs](url) next",
-        "**Use _**[docs] next", "**Use _**[docs", "*a **b _**[docs](url) c* end",
-        "*2 * 3 = 6* rest", "_a _ b_ rest", "*one two * three* rest",
-        "*a **b\302\240***c*** d** e* f", "_a __b\342\200\257___界___ d__ e_ f",
-        "*a **2 *\302\2403** e* f", "_a __2 _\343\200\2003__ e_ f",
-        "*a **2\302\240*\302\2403** e* f", "*a **2 * 3** e* f",
-        "*a **b ***界*** d** e* f", "*a **2 **\342\200\2113** e* f",
-        "*a **b\302\240_** c* end", "*a **b\302\240_界_ c** d* end",
-        "*a **b\302\240***😀*** d** e* f", "*a **2\302\240* 3** e* f",
-        "***abc**(def)* rest", "***abc*(def)** rest", "***abc**（def）* rest",
-        "***abc**{def}* rest", "***abc**[def]* rest", "***Use:**(yes)** now*** end",
-        "***see (**$10**) last*** end", "***see (*$10*) last*** end",
-        "***see （**$10**） last*** end", "___see {__#42__} last___ end",
-        "***see (**<https://a.com>**) last*** end", "***see (*<https://a.com>*) last*** end"
-    };
-    static const char *const outputs[] = {
-        "hello world-test*\n", "hello world-test* next\n", "hello world-test** next\n",
-        "hello world\n", "hello world next\n",
-        "afoo bar next\n", "aab next\n", "a_ab_ next\n",
-        ":[foo]é\n", ":[foo]bar\n", "[foo]\n", "[foo] there\n",
-        "_ required\n", "* required\n", "a_ required\n",
-        "[foo bar]尾\n", "<foo é\n", "a__ required\n", "a_(bcdef)\n",
-        "a:b (https://example.com)\n", "a:b (https://example.com)\n",
-        "a!b?c (https://example.com)\n", "a!b?c (https://example.com)\n",
-        "a\\q (https://example.com)\n", "[a\\\n", "[a\\\n",
-        "escaped \\*stars\\* (https://example.com)\n",
-        "escaped \\*stars\\* (https://example.com)\n",
-        "a]b (https://example.com)\n", "a]b (https://example.com)\n",
-        "a\\b (https://example.com)\n",
-        "Use _ here\n", "Use * here\n", "Use _\n", "Use __. Next\n",
-        "Use _” now\n", "Use “wow” end now\n", "Use _\302\240here\n",
-        "a b _ c end\n", "foo abc (url) tail next\n",
-        "see (link (url)) now.\n", "see link (url) now.\n", "see link (url). now.\n",
-        "see link (url)hi.\n", "see link (url) now)\n", "call (url). Next\n",
-        "Use _docs (url) next\n", "Use *docs (url) next\n", "Use _docs (url) next\n",
-        "Use _[docs] next\n", "Use _[docs\n", "a b _docs (url) c end\n",
-        "2 * 3 = 6 rest\n", "a _ b rest\n", "one two * three rest\n",
-        "a b\302\240c d e f\n", "a b\342\200\257界 d e f\n",
-        "a 2 *\302\2403 e f\n", "a 2 _\343\200\2003 e f\n",
-        "a 2\302\240*\302\2403 e f\n", "a 2 * 3 e f\n",
-        "a b 界 d e f\n", "a 2 **\342\200\2113 e f\n",
-        "a b\302\240_ c end\n", "a b\302\240界 c d end\n",
-        "a b\302\240😀 d e f\n", "a 2\302\240* 3 e f\n",
-        "abc(def) rest\n", "abc(def) rest\n", "abc（def） rest\n",
-        "abc{def} rest\n", "abc[def] rest\n", "Use:(yes) now end\n",
-        "see ($10) last end\n", "see ($10) last end\n",
-        "see （$10） last end\n", "see {#42} last end\n",
-        "see (https://a.com) last end\n", "see (https://a.com) last end\n"
+    static const struct {
+        const char *input;
+        const char *output;
+    } cases[] = {
+        {"**Use the ` character** then continue", "Use the ` character then continue\n"},
+        {"*Use ``incomplete` ticks* end", "Use ``incomplete` ticks end\n"},
+        {"__See *foo_β* now__ end", "See foo_β now end\n"},
+        {"__See *β_中* now__ end", "See β_中 now end\n"},
+        {"__foo_β__ now", "foo_β now\n"},
+        {"__中_β__ now", "中_β now\n"},
+        {"__foo_。__ now", "foo_。 now\n"},
+        {"__foo_\302\240bar__ now", "foo_\302\240bar now\n"},
+        {"__See _“hi”___ end", "See “hi” end\n"},
+        {"**f**(_ name: Int) after", "f(_ name: Int) after\n"},
+        {"**f**(_\302\240name) after", "f(_\302\240name) after\n"},
+        {"**f**(_β_) after", "f(β) after\n"},
+        {"*hello world*-test*", "hello world-test*\n"},
+        {"*hello world*-test* next", "hello world-test* next\n"},
+        {"*hello world*-test** next", "hello world-test** next\n"},
+        {"*hello world**", "hello world\n"},
+        {"*hello world** next", "hello world next\n"},
+        {"a**_foo bar_** next", "afoo bar next\n"},
+        {"a**_ab_** next", "aab next\n"},
+        {"a**__ab__** next", "a_ab_ next\n"},
+        {":**[foo]é**", ":[foo]é\n"},
+        {":**[foo]bar**", ":[foo]bar\n"},
+        {"**[foo]**", "[foo]\n"},
+        {"**[foo] there**", "[foo] there\n"},
+        {"**_ required**", "_ required\n"},
+        {"__* required__", "* required\n"},
+        {"**a_ required**", "a_ required\n"},
+        {"**[foo bar]尾**", "[foo bar]尾\n"},
+        {"**<foo é**", "<foo é\n"},
+        {"**a__ required**", "a__ required\n"},
+        {"**a_**(bcdef)", "a_(bcdef)\n"},
+        {"[a\\:b](https://example.com)", "a:b (https://example.com)\n"},
+        {"**[a\\:b](https://example.com)**", "a:b (https://example.com)\n"},
+        {"[a\\!b\\?c](https://example.com)", "a!b?c (https://example.com)\n"},
+        {"**[a\\!b\\?c](https://example.com)**", "a!b?c (https://example.com)\n"},
+        {"[a\\q](https://example.com)", "a\\q (https://example.com)\n"},
+        {"[a\\", "[a\\\n"},
+        {"**[a\\", "[a\\\n"},
+        {"[escaped \\*stars\\*](https://example.com)", "escaped \\*stars\\* (https://example.com)\n"},
+        {"**[escaped \\*stars\\*](https://example.com)**", "escaped \\*stars\\* (https://example.com)\n"},
+        {"[a\\]b](https://example.com)", "a]b (https://example.com)\n"},
+        {"**[a\\]b](https://example.com)**", "a]b (https://example.com)\n"},
+        {"[a\\\\b](https://example.com)", "a\\b (https://example.com)\n"},
+        {"**Use _** here", "Use _ here\n"},
+        {"__Use *__ here", "Use * here\n"},
+        {"***Use _***", "Use _\n"},
+        {"**Use __**. Next", "Use __. Next\n"},
+        {"**Use _**” now", "Use _” now\n"},
+        {"**Use _**“wow”**_ end** now", "Use “wow” end now\n"},
+        {"**Use _**\302\240here", "Use _\302\240here\n"},
+        {"*a **b _** c* end", "a b _ c end\n"},
+        {"*foo _**[abc](url)**_ tail* next", "foo abc (url) tail next\n"},
+        {"*see (**[link](url)**) now*.", "see (link (url)) now.\n"},
+        {"*see [link](url) now*.", "see link (url) now.\n"},
+        {"*see [link](url). now*.", "see link (url). now.\n"},
+        {"*see [link](url)hi*.", "see link (url)hi.\n"},
+        {"*see [link](url) now*)", "see link (url) now)\n"},
+        {"**[call](url)**. Next", "call (url). Next\n"},
+        {"**Use _**[docs](url) next", "Use _docs (url) next\n"},
+        {"__Use *__[docs](url) next", "Use *docs (url) next\n"},
+        {"*Use _*[docs](url) next", "Use _docs (url) next\n"},
+        {"**Use _**[docs] next", "Use _[docs] next\n"},
+        {"**Use _**[docs", "Use _[docs\n"},
+        {"*a **b _**[docs](url) c* end", "a b _docs (url) c end\n"},
+        {"*2 * 3 = 6* rest", "2 * 3 = 6 rest\n"},
+        {"_a _ b_ rest", "a _ b rest\n"},
+        {"*one two * three* rest", "one two * three rest\n"},
+        {"*a **b\302\240***c*** d** e* f", "a b\302\240c d e f\n"},
+        {"_a __b\342\200\257___界___ d__ e_ f", "a b\342\200\257界 d e f\n"},
+        {"*a **2 *\302\2403** e* f", "a 2 *\302\2403 e f\n"},
+        {"_a __2 _\343\200\2003__ e_ f", "a 2 _\343\200\2003 e f\n"},
+        {"*a **2\302\240*\302\2403** e* f", "a 2\302\240*\302\2403 e f\n"},
+        {"*a **2 * 3** e* f", "a 2 * 3 e f\n"},
+        {"*a **b ***界*** d** e* f", "a b 界 d e f\n"},
+        {"*a **2 **\342\200\2113** e* f", "a 2 **\342\200\2113 e f\n"},
+        {"*a **b\302\240_** c* end", "a b\302\240_ c end\n"},
+        {"*a **b\302\240_界_ c** d* end", "a b\302\240界 c d end\n"},
+        {"*a **b\302\240***😀*** d** e* f", "a b\302\240😀 d e f\n"},
+        {"*a **2\302\240* 3** e* f", "a 2\302\240* 3 e f\n"},
+        {"***abc**(def)* rest", "abc(def) rest\n"},
+        {"***abc*(def)** rest", "abc(def) rest\n"},
+        {"***abc**（def）* rest", "abc（def） rest\n"},
+        {"***abc**{def}* rest", "abc{def} rest\n"},
+        {"***abc**[def]* rest", "abc[def] rest\n"},
+        {"***Use:**(yes)** now*** end", "Use:(yes) now end\n"},
+        {"***see (**$10**) last*** end", "see ($10) last end\n"},
+        {"***see (*$10*) last*** end", "see ($10) last end\n"},
+        {"***see （**$10**） last*** end", "see （$10） last end\n"},
+        {"___see {__#42__} last___ end", "see {#42} last end\n"},
+        {"***see (**<https://a.com>**) last*** end", "see (https://a.com) last end\n"},
+        {"***see (*<https://a.com>*) last*** end", "see (https://a.com) last end\n"}
     };
     mdf_options opts;
     mdf *r;
@@ -12794,10 +12845,10 @@ static int test_inline_token_splits(void)
     int fails;
 
     fails = 0;
-    for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         for (styled = 0; styled < 2; styled++) {
             memset(&reference, 0, sizeof(reference));
-            length = strlen(inputs[i]);
+            length = strlen(cases[i].input);
             /* Whole TEXT, byte TEXT, and every two-token split, including
              * immediately after each backslash. These exercise inline modes
              * directly instead of relying on the source parser's token cuts. */
@@ -12817,7 +12868,7 @@ static int test_inline_token_splits(void)
                 token.type = MDF_TOKEN_TEXT;
                 for (offset = 0; st == MDF_OK && offset < length; offset += count) {
                     count = split == 0 ? length : split == length ? 1 : offset == 0 ? split : length - offset;
-                    token.text = inputs[i] + offset;
+                    token.text = cases[i].input + offset;
                     token.len = count;
                     st = r->write_token(r, &token);
                 }
@@ -12825,15 +12876,15 @@ static int test_inline_token_splits(void)
                 fails += expect(st == MDF_OK && cap.out != NULL, "inline tokens render successfully");
                 fails += expect_trace_matches_writes(&cap, "inline sink writes match traces");
                 plain = cap.out == NULL ? NULL : strip_ansi(cap.out);
-                if (plain == NULL || strcmp(plain, outputs[i]) != 0)
+                if (plain == NULL || strcmp(plain, cases[i].output) != 0)
                     fprintf(stderr, "inline token case=%lu split=%lu styled=%d output=%s\n",
                             (unsigned long)i, (unsigned long)split, styled, plain == NULL ? "(none)" : plain);
-                fails += expect(plain != NULL && strcmp(plain, outputs[i]) == 0,
+                fails += expect(plain != NULL && strcmp(plain, cases[i].output) == 0,
                                 "fragmentation preserves literal labels, escapes and emphasis");
                 free(plain);
                 if (split == 0) reference = cap;
                 else {
-                    fails += expect_capture_writes_equal(&cap, &reference, inputs[i]);
+                    fails += expect_capture_writes_equal(&cap, &reference, cases[i].input);
                     capture_free(&cap);
                 }
                 if (r != NULL) r->destroy(r);
