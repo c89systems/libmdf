@@ -24,6 +24,7 @@ for target in "${release_targets[@]}"; do
     printf '%s\n' "$report" >&2
     exit 1
   fi
+  "$root/scripts/check_darwin_sdk.sh" "$(sed -n 's/^sysroot=//p' <<<"$report")"
   mkdir -p -- "$workspace"
   "$root/scripts/with_target_env.sh" "$target" "$resolver" smoke "$target" "$workspace" "${MACOSX_DEPLOYMENT_TARGET:-}"
 done

@@ -95,7 +95,10 @@ artifacts.
 Darwin cross builds select the newest complete prepared `arm64-apple-darwin25.x`
 collection and its SDK. Override `OSXCROSS_ROOT` or `CPKT_OSXCROSS_HOST` to select a
 prepared collection. Set `OSXCROSS_SDKROOT` to an absolute, versioned path to select a
-specific prepared macOS SDK. An unusable explicit override fails discovery.
+specific prepared macOS SDK. Before smoke testing or configuring a build,
+libmdf rejects a missing override directory or a different SDK reported by
+the compiler wrapper. Parent directory aliases are accepted, but the SDK's
+versioned directory name must match.
 When Darwin is selected, `make package` checks discovery and compiles, links and
 inspects an ARM64 Mach-O smoke executable before building or staging binary
 artifacts. Links use the real osxcross linker through `--ld-path`.
