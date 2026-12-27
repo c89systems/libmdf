@@ -2252,6 +2252,9 @@ static int test_wrap_progress(void)
         {"*foo _`x` baz_ end* next", "fooxbazendnext"},
         {"_foo _bar*baz* end", "foobarbazend"},
         {"_foo __bar*baz* end", "foobarbazend"},
+        {"**Use _see (**this**) now_ end** ok", "Usesee(this)nowendok"},
+        {"**Use _see （**this**） now_ end** ok", "Usesee（this）nowendok"},
+        {"__Use *see {__this__} now* end__ ok", "Usesee{this}nowendok"},
         {"__See：__重要__, please__ end", "See：重要,pleaseend"},
         {"__See Note：____bold__ end", "SeeNote：boldend"},
         {"**Note:***both*** text** end", "Note:bothtextend"},
@@ -5139,6 +5142,10 @@ static int test_table_filter_after_fence(void)
          "> ```\n**literal**\n"},
         {"> text\n> ```text\n> **literal**\n> ```\n" TABLE_AFTER_FENCE,
          "> text\n> **literal**\n"},
+        {"> ```\n> alpha\n  ```\n> **literal**\n> ```\n" TABLE_AFTER_FENCE,
+         "**literal**\n"},
+        {"> > ```text\n```\n> ```\n> > **literal**\n> > ```\n" TABLE_AFTER_FENCE,
+         "**literal**\n"},
         {"> ```text\n> | Code |\n> | --- |\n> | Raw |\n> ```\n" TABLE_AFTER_FENCE,
          "> | --- |\n> | Raw |\n"},
         {"````markdown\n```text\n| Code |\n| --- |\n| Raw |\n```\n````\n" TABLE_AFTER_FENCE,
@@ -10237,23 +10244,47 @@ static int test_ansi_nested_emphasis_edge_contract(void)
     return fails;
 }
 
+static int check_html_quoted_heading(const char *input, const char *heading, size_t prefixes, size_t quotes)
+{
+    static const size_t fragments[] = {0, 1, 2, 7};
+    mdf_options opts;
+    capture cap;
+    size_t f;
+
+    mdf_options_init(&opts);
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    for (opts.boring = 0; opts.boring <= 1; opts.boring++) {
+        for (f = 0; f < sizeof(fragments) / sizeof(fragments[0]); f++) {
+            mdf_status st;
+            int failed;
+
+            st = fragments[f] ? incremental_capture_format(MDF_FORMAT_HTML, &opts, input, fragments[f], &cap) :
+                 render_capture(MDF_FORMAT_HTML, &opts, input, strlen(input), &cap);
+            failed = expect(st == MDF_OK && !cap.failed && cap.out &&
+                            count_text(cap.out, "class=\"mdf-heading\"") == 1 &&
+                            count_text(cap.out, "class=\"mdf-prefix\"") == prefixes &&
+                            count_text(cap.out, "&gt;") == quotes &&
+                            strstr(cap.out, "class=\"mdf-content\"><span class=\"mdf-heading\"") &&
+                            strstr(cap.out, heading), input);
+            capture_free(&cap);
+            if (failed) return failed;
+        }
+    }
+    return 0;
+}
+
 static int test_html_quoted_headings(void)
 {
     static const char *const quotes[] = {"> ", "> > "};
-    static const size_t fragments[] = {1, 2, 7};
-    mdf_options opts;
+    static const char *const lists[] = {"- item\n", "- item\n\n", "1. item\n\n", "- [x] item\n\n"};
     char input[128];
     char heading[80];
-    capture cap;
+    char tail[16];
     int level;
     int continued;
-    int fails;
     size_t q;
-    size_t f;
+    size_t l;
 
-    fails = 0;
-    mdf_options_init(&opts);
-    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
     for (q = 0; q < sizeof(quotes) / sizeof(quotes[0]); q++) {
         for (level = 1; level <= 6; level++) {
             const char *hashes;
@@ -10261,28 +10292,18 @@ static int test_html_quoted_headings(void)
             hashes = "######" + (6 - level);
             sprintf(heading, ">%s Inside &amp; more</span></span></span>", hashes);
             for (continued = 0; continued <= 1; continued++) {
-                sprintf(input, "%sQuoted\n%s%s Inside & more%s%s%s", quotes[q], quotes[q], hashes,
-                        continued ? "\n" : "", continued ? quotes[q] : "", continued ? "Text" : "");
-                for (opts.boring = 0; opts.boring <= 1; opts.boring++) {
-                    for (f = 0; f <= sizeof(fragments) / sizeof(fragments[0]); f++) {
-                        mdf_status st;
-
-                        st = f == 0 ? render_capture(MDF_FORMAT_HTML, &opts, input, strlen(input), &cap) :
-                             incremental_capture_format(MDF_FORMAT_HTML, &opts, input, fragments[f - 1], &cap);
-                        fails += expect(st == MDF_OK && !cap.failed && cap.out &&
-                                        count_text(cap.out, "class=\"mdf-heading\"") == 1 &&
-                                        count_text(cap.out, "class=\"mdf-prefix\"") == (size_t)(2 + continued) &&
-                                        count_text(cap.out, "&gt;") == (q + 1) * (2 + continued) &&
-                                        strstr(cap.out, "class=\"mdf-content\"><span class=\"mdf-heading\"") &&
-                                        strstr(cap.out, heading), input);
-                        capture_free(&cap);
-                        if (fails) return fails;
-                    }
+                tail[0] = '\0';
+                if (continued) sprintf(tail, "\n%sText", quotes[q]);
+                sprintf(input, "%sQuoted\n%s%s Inside & more%s", quotes[q], quotes[q], hashes, tail);
+                if (check_html_quoted_heading(input, heading, 2 + continued, (q + 1) * (2 + continued))) return 1;
+                for (l = 0; l < sizeof(lists) / sizeof(lists[0]); l++) {
+                    sprintf(input, "%s%s%s Inside & more%s", lists[l], quotes[q], hashes, tail);
+                    if (check_html_quoted_heading(input, heading, 2 + continued, (q + 1) * (1 + continued))) return 1;
                 }
             }
         }
     }
-    return fails;
+    return 0;
 }
 
 static int check_html_heading_links(const char *input, const char *start, const char *end,

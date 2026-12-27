@@ -4008,7 +4008,7 @@ static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *o
         }
         break;
     }
-    if (quotes > 0 && impl->in_code_block && i < ps->prefix_len &&
+    if (impl->in_code_block && i < ps->prefix_len &&
         quotes != impl->fence_quote_depth) return -1;
     *out_start = i;
     return i < ps->prefix_len ? 1 : 0;
@@ -4874,6 +4874,13 @@ static mdf_status flush_pending_list_item_end(mdf_parser_impl *impl, mdf_rendere
     return render_emit(renderer, sink, MDF_TOKEN_LIST_ITEM_END, NULL, 0, 0);
 }
 
+static void clear_list_indent(mdf_parser_impl *impl)
+{
+    impl->list_continuation_indent = 0;
+    impl->list_visual_continuation_indent = 0;
+    impl->list_stack_len = 0;
+}
+
 static mdf_status flush_pending_list_blank_breaks(mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
 {
     mdf_status st;
@@ -5163,9 +5170,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
                 ps->pending_quote_depth = 0;
                 impl->list_blank_pending = 0;
                 impl->ordered_active = 0;
-                impl->list_continuation_indent = 0;
-                impl->list_visual_continuation_indent = 0;
-                impl->list_stack_len = 0;
+                clear_list_indent(impl);
             } else if (impl->prev_quote_depth > 0) {
                 st = flush_pending_list_item_end(impl, renderer, sink);
                 if (st != MDF_OK) return st;
@@ -5174,9 +5179,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
                 impl->prev_quote_depth = 0;
                 impl->list_blank_pending = 0;
                 impl->ordered_active = 0;
-                impl->list_continuation_indent = 0;
-                impl->list_visual_continuation_indent = 0;
-                impl->list_stack_len = 0;
+                clear_list_indent(impl);
                 ps->pending_soft_space = 0;
                 ps->prefix_len = 0;
                 goto reset_line;
@@ -5197,9 +5200,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         } else {
             st = flush_pending_list_item_end(impl, renderer, sink);
             if (st != MDF_OK) return st;
-            impl->list_continuation_indent = 0;
-            impl->list_visual_continuation_indent = 0;
-            impl->list_stack_len = 0;
+            clear_list_indent(impl);
         }
         ps->pending_soft_space = 0;
         ps->prefix_len = 0;
@@ -5597,12 +5598,6 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
                 return flush_prefix(ps, renderer, sink);
             }
         }
-        if (!impl->pending_list_item_end) {
-            st = flush_pending_list_item_end(impl, renderer, sink);
-            if (st != MDF_OK) {
-                return st;
-            }
-        }
         if (impl->prev_quote_line_text &&
             (ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
             i + 1 == ps->prefix_len) {
@@ -5868,9 +5863,14 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
             if (st != MDF_OK) return st;
             impl->list_blank_pending = 0;
         }
-        if (!impl->pending_list_item_end) {
+        /* A top-level quote outside the continuation indent starts a
+         * new block. Its contents no longer belong to the list. */
+        if (impl->pending_list_item_end && !ps->list_quote_level && !impl->prev_quote_depth &&
+            marker_visual_indent < impl->list_continuation_indent) {
             st = flush_pending_list_item_end(impl, renderer, sink);
             if (st != MDF_OK) return st;
+            impl->list_blank_pending = 0;
+            clear_list_indent(impl);
         }
         impl->ordered_active = 0;
         ps->pending_quote_depth = ps->pending_quote_depth > 0 ? ps->pending_quote_depth + 1 : ps->quote_depth + 1;

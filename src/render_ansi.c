@@ -8922,14 +8922,18 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     return 0;
 }
 
-/* A Unicode space can still be part of the charged word, even if it
- * fell beyond the storage limit. Only a breakable space clears it. */
-static int ansi_nested_after_space(mdf_impl *impl)
+/* A separator can be pending or part of the charged word. Inspect
+ * the lexical tail even when the word buffer has filled. */
+static int ansi_nested_opener_context(mdf_impl *impl)
 {
-    if (!impl->inline_emph_nested_count || impl->inline_emph_nested_close_count) return 0;
-    if (ansi_emphasis_has_content(impl))
-        return mdf_unicode_is_whitespace(ansi_emphasis_previous_codepoint(impl));
-    return impl->ansi_pending_space && !impl->word.emitted;
+    unsigned long prev;
+
+    if (!impl->inline_emph_nested_count || impl->inline_emph_nested_close_count) return ANSI_EMPH_LEFT_TEXT;
+    if (!ansi_emphasis_has_content(impl))
+        return impl->ansi_pending_space && !impl->word.emitted ? ANSI_EMPH_LEFT_SPACE : ANSI_EMPH_LEFT_TEXT;
+    prev = ansi_emphasis_previous_codepoint(impl);
+    if (mdf_unicode_is_whitespace(prev)) return ANSI_EMPH_LEFT_SPACE;
+    return mdf_unicode_is_opening_punctuation(prev) ? ANSI_EMPH_LEFT_PUNCT : ANSI_EMPH_LEFT_TEXT;
 }
 
 static int ansi_nested_identifier_candidate(const mdf_impl *impl)
@@ -9040,6 +9044,7 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
 static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned long next)
 {
     char marker;
+    int left;
 
     marker = impl->ansi_emph_marker_pending;
     if (marker == '_' && impl->inline_emph_nested_delim == '_' &&
@@ -9058,8 +9063,18 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
             return ansi_inline_emit_streamed_emphasis_char(impl, sink, marker);
         return ansi_inline_handle_streamed_emphasis_delim(impl, sink, 0);
     }
-    if (ansi_nested_after_space(impl)) {
+    left = ansi_nested_opener_context(impl);
+    if (left != ANSI_EMPH_LEFT_TEXT) {
         impl->ansi_emph_marker_pending = 0;
+        /* Between a bracket and another boundary, a lone outer marker
+         * can still close the span. Recover the inner opener first. */
+        if (left == ANSI_EMPH_LEFT_PUNCT && marker == impl->inline_emph_delim &&
+            marker != impl->inline_emph_nested_delim &&
+            next != (unsigned char)marker && inline_emphasis_boundary(next) &&
+            !mdf_unicode_is_opening_punctuation(next)) {
+            if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
+            return ansi_inline_handle_streamed_emphasis_delim(impl, sink, 0);
+        }
         if (mdf_unicode_is_whitespace(next))
             return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
         return ansi_begin_nested_style(impl, sink, marker);
@@ -10235,7 +10250,7 @@ reprocess_inline_char:
             /* A marker between spaces stays literal. Otherwise the
              * deciding character can itself start the parent's closer
              * in *a **b _** c* or extend the new opener. */
-            if (impl->ansi_emph_marker_pending && ansi_nested_after_space(impl)) {
+            if (impl->ansi_emph_marker_pending && ansi_nested_opener_context(impl) != ANSI_EMPH_LEFT_TEXT) {
                 if (utf8_expected_len((unsigned char)c) > 1) {
                     impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
                     break;
@@ -10497,10 +10512,9 @@ ansi_case5_content:
                 goto ansi_case5_reprocess;
             }
             if (impl->inline_emph_nested_delim != 0 && impl->inline_emph_nested_count > 0) {
-                /* A marker after whitespace cannot close this span.
-                 * Wait for its right neighbour before splitting a
-                 * nonbreaking word that may contain a literal operator. */
-                if ((c == '*' || c == '_') && ansi_nested_after_space(impl)) {
+                /* Check both neighbours before treating the enclosing
+                 * delimiter as a closer or emitting a literal operator. */
+                if ((c == '*' || c == '_') && ansi_nested_opener_context(impl) != ANSI_EMPH_LEFT_TEXT) {
                     impl->ansi_emph_marker_pending = c;
                     break;
                 }
