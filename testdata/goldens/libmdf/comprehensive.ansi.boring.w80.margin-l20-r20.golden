@@ -312,7 +312,8 @@
 
                     A longer link label that wraps across
                     lines in narrow viewports
-                    (https://example.com/docs/deck/mode/long/link)
+                    (https://example.com/docs/deck/mode/long
+                    /link)
 
                     Link activation should not accidentally
                     advance the deck. Focus should remain
@@ -321,7 +322,8 @@
                     # Image Syntax
 
                     !Tiny transparent pixel
-                    (data:image/gif;base64,R0lGODlhAQABAAAAACw=)
+                    (data:image/gif;base64,R0lGODlhAQABAAAAA
+                    Cw=)
 
                     This exercises Markdown image output
                     without requiring network access. The

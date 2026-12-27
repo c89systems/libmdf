@@ -397,6 +397,12 @@ URLs naturally, allowing direct terminals to detect the complete address. This
 applies regardless of the left margin; natural continuation rows have no
 inserted left margin.
 
+With a positive right margin, a wrapped destination must fit after the left
+margin and any continuation prefix. The destination contributes one pair of
+parentheses. In `([link](https://example.com) and more)`, the outer closing
+parenthesis belongs after `more`. Only a closing parenthesis received
+immediately after the link can join the pending destination write.
+
 Markdown link labels can mix plain and emphasized text, as in
 `[This **is** a link](https://example.com/a*b*c)`. The target stays intact.
 The first word of the label fits by its visible columns, even when a style

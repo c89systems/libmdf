@@ -2304,6 +2304,8 @@ static int test_wrap_progress(void)
                                         opts.osc8 ? "Use_docsnextEND" : "Use_docs(url)nextEND") ||
                     check_wrap_progress(&opts, "*see (**[link](url)**) now*.\n\nEND",
                                         opts.osc8 ? "see(link)now.END" : "see(link(url))now.END") ||
+                    check_wrap_progress(&opts, "**foo**([link](https://a.com) and more)\n\nEND",
+                                        opts.osc8 ? "foo(linkandmore)END" : "foo(link(https://a.com)andmore)END") ||
                     check_wrap_progress(&opts, "*see [link](url) now*.\n\nEND",
                                         opts.osc8 ? "seelinknow.END" : "seelink(url)now.END")) return 1;
                 for (p = 0; p < sizeof(prefixes) / sizeof(prefixes[0]); p++) {
@@ -6256,6 +6258,70 @@ static int test_fallback_terminal_edge(void)
                     else
                         sprintf(expected, "%sx (%s)%c\n%sHi\n", pad, url, punct, pad);
                     if (check_link_layout(&opts, input, expected)) return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static int test_parenthesized_link_wrap(void)
+{
+    static const struct { const char *input; const char *compact; } cases[] = {
+        {"**foo**([link](https://a.com) and more)", "foo(link(https://a.com)andmore)"},
+        {"([x](https://example.com))", "(x(https://example.com))"},
+        {"([x](https://example.com) tail)", "(x(https://example.com)tail)"},
+        {"([x](https://example.com)", "(x(https://example.com)"},
+        {"([x](https://example.com).", "(x(https://example.com)."},
+        {"[x](https://example.com).", "x(https://example.com)."},
+        {"- ([x](https://example.com))", "-(x(https://example.com))"}
+    };
+    static const int margins[][2] = {{0, 0}, {0, 1}, {4, 1}, {2, 3}};
+    mdf_options opts;
+    capture whole;
+    capture fed;
+    size_t i;
+    size_t m;
+    int styled;
+    int width;
+
+    mdf_options_init(&opts);
+    opts.osc8 = 0;
+    for (m = 0; m < sizeof(margins) / sizeof(margins[0]); m++) {
+        opts.margin_left = margins[m][0];
+        opts.margin_right = margins[m][1];
+        for (width = 18; width <= 32; width++) {
+            opts.width = width;
+            for (styled = 0; styled < 2; styled++) {
+                opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+                for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+                    char *plain;
+                    size_t j;
+                    size_t n;
+                    int failed;
+
+                    failed = render_capture(MDF_FORMAT_ANSI, &opts, cases[i].input, 4096, &whole) != MDF_OK;
+                    failed |= incremental_capture(&opts, cases[i].input, 1, &fed) != MDF_OK;
+                    failed |= expect_trace_matches_writes(&whole, cases[i].input);
+                    failed |= expect_trace_matches_writes(&fed, cases[i].input);
+                    failed |= expect_capture_writes_equal(&fed, &whole, cases[i].input);
+                    plain = whole.out ? strip_ansi(whole.out) : NULL;
+                    if (plain && opts.margin_right)
+                        failed |= expect_line_margins(plain, opts.margin_left, width - opts.margin_right, cases[i].input);
+                    if (plain) {
+                        n = 0;
+                        for (j = 0; plain[j]; j++)
+                            if (plain[j] != ' ' && plain[j] != '\n') plain[n++] = plain[j];
+                        plain[n] = '\0';
+                    }
+                    failed |= !plain || strcmp(plain, cases[i].compact) != 0;
+                    if (failed)
+                        fprintf(stderr, "fallback w=%d margins=%d/%d styled=%d input=%s output=%s\n",
+                                width, opts.margin_left, opts.margin_right, styled, cases[i].input, whole.out ? whole.out : "");
+                    free(plain);
+                    capture_free(&fed);
+                    capture_free(&whole);
+                    if (failed) return 1;
                 }
             }
         }
@@ -10576,12 +10642,14 @@ static int test_inline_layout_decisions(void)
         const char *writes[12];
         size_t initial, resolved, total;
     } cases[] = {
-        {"([hello](a", ")", ")", 8, 2, 1, 1,
+        {"([hello](a)", ")", "", 8, 2, 1, 1,
          {"  ", "(\033[4m\033[1;34mhell", "\033[0m", "\n",
-          "  ", "\033[4m\033[1;34mo", "\033[0m", "\n", "  ", "(\033[90ma\033[0m))", "\n"}, 0, 10, 11},
-        {"([a界́bc](a", ")", ")", 7, 2, 1, 1,
+          "  ", "\033[4m\033[1;34mo", "\033[0m", "\n", "  ", "(\033[90ma\033[0m))", "\n"}, 8, 10, 11},
+        {"([a界́bc](a)", ")", "", 7, 2, 1, 1,
          {"  ", "(\033[4m\033[1;34ma界́", "\033[0m", "\n",
-          "  ", "\033[4m\033[1;34mbc", "\033[0m", "\n", "  ", "(\033[90ma\033[0m))", "\n"}, 0, 10, 11},
+          "  ", "\033[4m\033[1;34mbc", "\033[0m", "\n", "  ", "(\033[90ma\033[0m))", "\n"}, 8, 10, 11},
+        {"([hello](a)", " ", "b)", 8, 2, 1, 0,
+         {"  ", "(hell", "\n", "  ", "o", "\n", "  ", "(a)", "\n", "  ", "b)", "\n"}, 6, 8, 12},
         {"- [x]", " ", "a", 10, 2, 1, 0,
          {"  ", "-", " ", "[x]", " ", "a", "\n"}, 0, 4, 7},
         {"- [x] <https://a.com", ">", " next", 8, 2, 1, 0,
@@ -13154,6 +13222,7 @@ int main(int argc, char **argv)
     fails += test_fallback_link_punctuation_contract();
     fails += test_link_punctuation_margins();
     fails += test_fallback_terminal_edge();
+    fails += test_parenthesized_link_wrap();
     fails += test_long_link_margin_contract();
     fails += test_terminal_wrapped_links_contract();
     fails += test_scheme_relative_url_cursor_contract();

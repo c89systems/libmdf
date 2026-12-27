@@ -1528,6 +1528,12 @@ static int ansi_sim_flush_word(mdf_impl *impl, mdf_sink *sink, ansi_sim_word *wo
         /* One contiguous URI decision lets the terminal mark continuation
          * rows as soft wraps, with no inserted newline or indentation. */
         if (ansi_sim_emit_mixed_word(impl, sink, word, active_style, 0) != 0) return -1;
+    } else if (word->has_url && word->has_non_url && impl->opts.margin_right &&
+               word->cols <= (size_t)impl->opts.width && !ansi_word_fits_here(impl, word->cols, 0)) {
+        /* A normally styled destination can fit the terminal but overrun
+         * an indented row. Preserve its style across that split. Longer
+         * destinations keep the existing plain hard-wrap policy below. */
+        if (ansi_sim_emit_mixed_word(impl, sink, word, active_style, 1) != 0) return -1;
     } else if (word->first_kind == ANSI_SIM_PREFIX && word->atom_count > 1) {
         if (ansi_sim_emit_mixed_word(impl, sink, word, active_style,
                                      ansi_word_needs_split(impl, word->cols)) != 0) return -1;
@@ -1697,7 +1703,7 @@ static int ansi_flush_pending_exact_fallback(mdf_impl *impl, mdf_sink *sink, cha
     }
     if (!ansi_terminal_link_wrap(impl) && next_char == '.' &&
         impl->opts.width > 0 &&
-        fallback_cols >= (size_t)impl->opts.width) {
+        fallback_cols == (size_t)impl->opts.width && ansi_word_fits_here(impl, fallback_cols, 0)) {
         size_t i;
 
         if (ansi_emit_visible_chunk(impl, sink, "(", 1) != 0) return -1;
@@ -1748,7 +1754,7 @@ static int ansi_emit_pending_exact_fallback_with_period(mdf_impl *impl, mdf_sink
         return 0;
     }
     fallback_cols = visible_cols(impl->pending_fallback_url, impl->pending_fallback_url_len) + 2;
-    if (impl->opts.width <= 0 || fallback_cols + 1 > (size_t)impl->opts.width) {
+    if (impl->opts.width <= 0 || !ansi_word_fits_here(impl, fallback_cols + 1, 0)) {
         return 0;
     }
     if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
@@ -1782,7 +1788,7 @@ static int ansi_emit_pending_exact_fallback_with_close(mdf_impl *impl, mdf_sink 
         return 0;
     }
     fallback_cols = visible_cols(impl->pending_fallback_url, impl->pending_fallback_url_len) + 2;
-    if (impl->opts.width <= 0 || fallback_cols + 1 > (size_t)impl->opts.width) {
+    if (impl->opts.width <= 0 || !ansi_word_fits_here(impl, fallback_cols + 1, 0)) {
         return 0;
     }
     if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
@@ -3150,7 +3156,6 @@ static void ansi_pending_emit_clear(mdf_impl *impl)
     ansi_pending_emit_clear_output(impl);
     impl->ansi_pending_link_len = 0;
     impl->ansi_pending_link_kind = 0;
-    impl->ansi_pending_link_close_len = 0;
     impl->ansi_pending_code_len = 0;
     impl->ansi_pending_code_valid = 0;
 }
@@ -3183,8 +3188,7 @@ static void ansi_restore_pending_state(mdf_impl *impl, const mdf_ansi_pending_st
 static int ansi_pending_link_store(mdf_impl *impl,
                                    const char *url,
                                    size_t url_len,
-                                   int kind,
-                                   int close_len)
+                                   int kind)
 {
     char *next;
 
@@ -3204,7 +3208,6 @@ static int ansi_pending_link_store(mdf_impl *impl,
     }
     impl->ansi_pending_link_len = url_len;
     impl->ansi_pending_link_kind = kind;
-    impl->ansi_pending_link_close_len = close_len;
     /* The retained bytes begin at this committed cursor.  A link label or
      * separator may already have reached the sink. */
     impl->ansi_pending_emit_start_col = impl->ansi_col;
@@ -7244,6 +7247,35 @@ static int ansi_emit_link_label(mdf_impl *impl, mdf_sink *sink, const char *text
     return defer_tail ? ansi_link_label_finish_word(impl, 1) : 0;
 }
 
+/* Only the destination's own parentheses are known at link close.
+ * A following ')' or period joins the pending write when it arrives. */
+static int ansi_queue_link_fallback(mdf_impl *impl, mdf_sink *sink, const char *url, size_t url_len)
+{
+    if (ansi_flush_pending_fallback_emit(impl, sink) != 0) return -1;
+    if (mdf_emit_buffer_reset(impl) != 0 ||
+        mdf_emit_buffer_append(impl, "(", 1) != 0 ||
+        (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append_cstr(impl, mdf_theme_link_url(impl)) != 0) ||
+        mdf_emit_buffer_append(impl, url, url_len) != 0 ||
+        (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append(impl, "\033[0m", 4) != 0) ||
+        mdf_emit_buffer_append(impl, ")", 1) != 0) {
+        mdf_impl_mark_oom(impl);
+        return -1;
+    }
+    if (ansi_pending_emit_append(impl, impl->emit_buf, impl->emit_len) != 0 ||
+        mdf_emit_buffer_reset(impl) != 0) {
+        mdf_impl_mark_oom(impl);
+        return -1;
+    }
+    if (ansi_pending_link_store(impl, url, url_len, ANSI_LINK_FALLBACK) != 0) {
+        mdf_impl_mark_oom(impl);
+        return -1;
+    }
+    ansi_update_visible_output_state(impl, "(", 1);
+    ansi_update_url_output_state(impl, url, url_len);
+    ansi_update_visible_output_state(impl, ")", 1);
+    return 0;
+}
+
 static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
                                    const char *text, size_t text_len,
                                    const char *url, size_t url_len,
@@ -7339,7 +7371,7 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
         }
         impl->ansi_active_inline_style = NULL;
         label_reset_pending = MDF_ANSI_STYLED(impl);
-        fallback_cols = 2 + visible_cols(url, url_len) + 1;
+        fallback_cols = wrapped_fallback_cols + 1;
         if (outer_paren_context &&
             impl->opts.width > 0 &&
             impl->ansi_col > 0 &&
@@ -7349,27 +7381,6 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
             if (ansi_emit_newline(impl, sink) != 0) return -1;
             wrapped_fallback = 1;
         }
-        if (outer_paren_context &&
-            wrapped_fallback &&
-            impl->opts.width > 0 &&
-            ansi_word_fits_here(impl, wrapped_fallback_cols + 1, 0)) {
-            if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
-            if (mdf_emit_buffer_reset(impl) != 0 ||
-                mdf_emit_buffer_append(impl, "(", 1) != 0 ||
-                (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append_cstr(impl, mdf_theme_link_url(impl)) != 0) ||
-                mdf_emit_buffer_append(impl, url, url_len) != 0 ||
-                (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append(impl, "\033[0m", 4) != 0) ||
-                mdf_emit_buffer_append(impl, "))", 2) != 0) {
-                mdf_impl_mark_oom(impl);
-                return -1;
-            }
-            if (mdf_emit_buffer_commit(impl, sink) != 0) return -1;
-            ansi_update_visible_output_state(impl, "(", 1);
-            ansi_update_url_output_state(impl, url, url_len);
-            ansi_update_visible_output_state(impl, "))", 2);
-            impl->pending_wrapped_link_outer_close = 1;
-            return 0;
-        }
         if (!outer_paren_context &&
             impl->opts.width > 0 &&
             impl->ansi_col > 0 &&
@@ -7378,19 +7389,24 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
             if (label_reset_pending && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
             label_reset_pending = 0;
             if (ansi_emit_newline(impl, sink) != 0) return -1;
-            /* Emphasis is syntax even when its theme string is suppressed.
-             * Resolve this fallback before resuming emphasized text. */
-            if (impl->inline_emph_count > 0 ||
-                (prefix_style != NULL && prefix_style[0] != '\0')) {
+            if (!ansi_terminal_link_wrap(impl) && !ansi_word_fits_here(impl, wrapped_fallback_cols, 0)) {
+                /* The destination already needs a split. No following
+                 * punctuation can change that decision. */
+                wrapped_fallback = 1;
+            } else if (impl->inline_emph_count > 0 ||
+                       (prefix_style != NULL && prefix_style[0] != '\0')) {
+                /* Resolve this fallback before resuming emphasized text,
+                 * even when its theme string is suppressed. */
                 if (ansi_emit_link_fallback_only(impl, sink, url, url_len, 0) != 0) return -1;
                 if (ansi_flush_pending_fallback_emit(impl, sink) != 0) return -1;
                 if (impl->pending_fallback_exact &&
                     ansi_flush_pending_exact_fallback(impl, sink, '\0') != 0) return -1;
                 return 0;
+            } else {
+                return ansi_set_pending_exact_fallback(impl, url, url_len);
             }
-            return ansi_set_pending_exact_fallback(impl, url, url_len);
         }
-        if (!outer_paren_context && impl->opts.width > 0 && url_len > 0 && url[0] == '#') {
+        if (!wrapped_fallback && !outer_paren_context && impl->opts.width > 0 && url_len > 0 && url[0] == '#') {
             if (impl->ansi_col > 0 &&
                 impl->ansi_col + 1 + (int)wrapped_fallback_cols > impl->opts.width) {
                 if (label_reset_pending && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
@@ -7408,33 +7424,11 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
                 impl->ansi_prev_char = ' ';
                 impl->ansi_line_has_space = 1;
             }
-            if (mdf_emit_buffer_reset(impl) != 0 ||
-                mdf_emit_buffer_append(impl, "(", 1) != 0 ||
-                (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append_cstr(impl, mdf_theme_link_url(impl)) != 0) ||
-                mdf_emit_buffer_append(impl, url, url_len) != 0 ||
-                (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append(impl, "\033[0m", 4) != 0) ||
-                mdf_emit_buffer_append(impl, ")", 1) != 0 ||
-                ansi_flush_pending_fallback_emit(impl, sink) != 0) {
-                mdf_impl_mark_oom(impl);
-                return -1;
-            }
-            if (ansi_pending_emit_append(impl, impl->emit_buf, impl->emit_len) != 0 ||
-                mdf_emit_buffer_reset(impl) != 0) {
-                mdf_impl_mark_oom(impl);
-                return -1;
-            }
-            if (ansi_pending_link_store(impl, url, url_len, ANSI_LINK_FALLBACK, 1) != 0) {
-                mdf_impl_mark_oom(impl);
-                return -1;
-            }
-            ansi_update_visible_output_state(impl, "(", 1);
-            ansi_update_url_output_state(impl, url, url_len);
-            ansi_update_visible_output_state(impl, ")", 1);
-            return 0;
+            return ansi_queue_link_fallback(impl, sink, url, url_len);
         }
-        if (impl->opts.width > 0 &&
+        if (!wrapped_fallback && impl->opts.width > 0 &&
             impl->ansi_col > 0 &&
-            impl->ansi_col + 1 + (int)wrapped_fallback_cols <= impl->opts.width) {
+            ansi_word_fits_here(impl, wrapped_fallback_cols, 1)) {
             if (label_reset_pending) {
                 if (mdf_emit_buffer_reset(impl) != 0 ||
                     mdf_emit_buffer_append(impl, "\033[0m ", 5) != 0) {
@@ -7449,61 +7443,15 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
             impl->ansi_col++;
             impl->ansi_prev_char = ' ';
             impl->ansi_line_has_space = 1;
-            if (mdf_emit_buffer_reset(impl) != 0 ||
-                mdf_emit_buffer_append(impl, "(", 1) != 0 ||
-                (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append_cstr(impl, mdf_theme_link_url(impl)) != 0) ||
-                mdf_emit_buffer_append(impl, url, url_len) != 0 ||
-                (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append(impl, "\033[0m", 4) != 0) ||
-                mdf_emit_buffer_append(impl, ")", 1) != 0 ||
-                ansi_flush_pending_fallback_emit(impl, sink) != 0) {
-                mdf_impl_mark_oom(impl);
-                return -1;
-            }
-            if (ansi_pending_emit_append(impl, impl->emit_buf, impl->emit_len) != 0 ||
-                mdf_emit_buffer_reset(impl) != 0) {
-                mdf_impl_mark_oom(impl);
-                return -1;
-            }
-            if (ansi_pending_link_store(impl, url, url_len, ANSI_LINK_FALLBACK, 1) != 0) {
-                mdf_impl_mark_oom(impl);
-                return -1;
-            }
-            ansi_update_visible_output_state(impl, "(", 1);
-            ansi_update_url_output_state(impl, url, url_len);
-            ansi_update_visible_output_state(impl, ")", 1);
-            return 0;
+            return ansi_queue_link_fallback(impl, sink, url, url_len);
         }
         if (label_reset_pending) {
             if (mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
             label_reset_pending = 0;
         }
-        if (impl->ansi_col <= ansi_current_prefix_width(impl) &&
-            impl->opts.width > 0 &&
-            wrapped_fallback_cols <= (size_t)impl->opts.width) {
-            if (mdf_emit_buffer_reset(impl) != 0 ||
-                mdf_emit_buffer_append(impl, "(", 1) != 0 ||
-                (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append_cstr(impl, mdf_theme_link_url(impl)) != 0) ||
-                mdf_emit_buffer_append(impl, url, url_len) != 0 ||
-                (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append(impl, "\033[0m", 4) != 0) ||
-                mdf_emit_buffer_append(impl, ")", 1) != 0 ||
-                ansi_flush_pending_fallback_emit(impl, sink) != 0) {
-                mdf_impl_mark_oom(impl);
-                return -1;
-            }
-            if (ansi_pending_emit_append(impl, impl->emit_buf, impl->emit_len) != 0 ||
-                mdf_emit_buffer_reset(impl) != 0) {
-                mdf_impl_mark_oom(impl);
-                return -1;
-            }
-            if (ansi_pending_link_store(impl, url, url_len, ANSI_LINK_FALLBACK, 1) != 0) {
-                mdf_impl_mark_oom(impl);
-                return -1;
-            }
-            ansi_update_visible_output_state(impl, "(", 1);
-            ansi_update_url_output_state(impl, url, url_len);
-            ansi_update_visible_output_state(impl, ")", 1);
-            return 0;
-        }
+        if (impl->ansi_col <= ansi_current_rendered_prefix_width(impl) &&
+            impl->opts.width > 0 && ansi_word_fits_here(impl, wrapped_fallback_cols, 0))
+            return ansi_queue_link_fallback(impl, sink, url, url_len);
         inputs[0].text = wrapped_fallback ? "(" : " (";
         inputs[0].len = wrapped_fallback ? 1 : 2;
         inputs[0].style = ansi_sim_style_flat("");
@@ -7552,7 +7500,7 @@ int ansi_emit_link_fallback_only(mdf_impl *impl, mdf_sink *sink, const char *url
     }
     wrapped_fallback = 0;
     wrapped_fallback_cols = visible_cols(url, url_len) + 2;
-    fallback_cols = 2 + visible_cols(url, url_len) + 1;
+    fallback_cols = wrapped_fallback_cols + 1;
     if (outer_paren_context &&
         impl->opts.width > 0 &&
         impl->ansi_col > 0 &&
@@ -7568,37 +7516,10 @@ int ansi_emit_link_fallback_only(mdf_impl *impl, mdf_sink *sink, const char *url
         if (ansi_emit_newline(impl, sink) != 0) return -1;
         return ansi_set_pending_exact_fallback(impl, url, url_len);
     }
-    if (impl->ansi_col <= ansi_current_prefix_width(impl) &&
-        impl->opts.width > 0 &&
-        wrapped_fallback_cols <= (size_t)impl->opts.width) {
-        if (mdf_emit_buffer_reset(impl) != 0 ||
-            mdf_emit_buffer_append(impl, "(", 1) != 0 ||
-            (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append_cstr(impl, mdf_theme_link_url(impl)) != 0) ||
-            mdf_emit_buffer_append(impl, url, url_len) != 0 ||
-            (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append(impl, "\033[0m", 4) != 0) ||
-            mdf_emit_buffer_append(impl, outer_paren_context ? "))" : ")", outer_paren_context ? 2 : 1) != 0 ||
-            ansi_flush_pending_fallback_emit(impl, sink) != 0) {
-            mdf_impl_mark_oom(impl);
-            return -1;
-        }
-        if (ansi_pending_emit_append(impl, impl->emit_buf, impl->emit_len) != 0 ||
-            mdf_emit_buffer_reset(impl) != 0) {
-            mdf_impl_mark_oom(impl);
-            return -1;
-        }
-        if (ansi_pending_link_store(impl, url, url_len, ANSI_LINK_FALLBACK,
-                                    outer_paren_context ? 2 : 1) != 0) {
-            mdf_impl_mark_oom(impl);
-            return -1;
-        }
-        ansi_update_visible_output_state(impl, "(", 1);
-        ansi_update_url_output_state(impl, url, url_len);
-        ansi_update_visible_output_state(impl, outer_paren_context ? "))" : ")", outer_paren_context ? 2 : 1);
-        if (outer_paren_context) {
-            impl->pending_wrapped_link_outer_close = 1;
-        }
+    if (impl->ansi_col <= ansi_current_rendered_prefix_width(impl) &&
+        impl->opts.width > 0 && ansi_word_fits_here(impl, wrapped_fallback_cols, 0)) {
         impl->ansi_pending_style_reset = 0;
-        return 0;
+        return ansi_queue_link_fallback(impl, sink, url, url_len);
     }
     inputs[0].text = wrapped_fallback ? "(" : " (";
     inputs[0].len = wrapped_fallback ? 1 : 2;
@@ -7672,7 +7593,7 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
             return -1;
         }
         ansi_pending_emit_clear(impl);
-        if (ansi_pending_link_store(impl, text, text_len, ANSI_LINK_AUTOLINK, 0) != 0 ||
+        if (ansi_pending_link_store(impl, text, text_len, ANSI_LINK_AUTOLINK) != 0 ||
             ansi_capture_autolink(impl, text, fit) != 0) {
             impl->ansi_pending_inline_style = saved_pending_inline_style;
             impl->ansi_active_inline_style = saved_active_inline_style;
@@ -7970,7 +7891,6 @@ int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols)
     mdf_write_trace saved_trace;
     mdf_ansi_pending_state link_state;
     size_t link_len;
-    int close_len;
     int start_col;
     int kind;
     int rc;
@@ -7989,7 +7909,6 @@ int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols)
     }
     kind = impl->ansi_pending_link_kind;
     link_len = impl->ansi_pending_link_len;
-    close_len = impl->ansi_pending_link_close_len;
     link_state = impl->ansi_pending_link_state;
     start_col = link_state.col;
     ansi_restore_pending_state(impl, &link_state);
@@ -8026,8 +7945,8 @@ int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols)
         inputs[1].len = link_len;
         inputs[1].style = ansi_sim_style_flat(!MDF_ANSI_STYLED(impl) ? "" : mdf_theme_link_url(impl));
         inputs[1].kind = ANSI_SIM_URL;
-        inputs[2].text = close_len == 2 ? "))" : ")";
-        inputs[2].len = close_len;
+        inputs[2].text = ")";
+        inputs[2].len = 1;
         inputs[2].style = ansi_sim_style_flat("");
         inputs[2].kind = ANSI_SIM_STRUCT;
         rc = ansi_sim_emit_inputs(impl, &capture_sink, inputs, 3);
@@ -8044,7 +7963,6 @@ int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols)
      * committed cursor. */
     impl->ansi_pending_link_len = link_len;
     impl->ansi_pending_link_kind = kind;
-    impl->ansi_pending_link_close_len = close_len;
     impl->ansi_pending_link_state = link_state;
     impl->ansi_pending_emit_start_col = start_col;
     return 0;
@@ -9936,12 +9854,6 @@ process_inline_input:
                     continue;
                 }
                 if (ansi_flush_link_tail(impl, sink) != 0) return -1;
-            }
-        }
-        if (impl->pending_wrapped_link_outer_close) {
-            impl->pending_wrapped_link_outer_close = 0;
-            if (c == ')') {
-                continue;
             }
         }
         if (impl->suppress_list_marker_padding) {
