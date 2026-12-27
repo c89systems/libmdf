@@ -36,8 +36,7 @@ this checkout's owned `build/` or `.cache/` paths, or the declared global cpkt c
 An explicit `-DCPKT_DEPENDENCY_CACHE:PATH=...` persists across configurations.
 With that setting empty, each configure checks the `CPKT_DEPENDENCY_CACHE`
 environment variable, then `XDG_CACHE_HOME`, then `HOME`. To clear a stored
-path, including a default saved by an earlier build, configure the same
-preset with `-UCPKT_DEPENDENCY_CACHE`.
+path, configure the same preset with `-UCPKT_DEPENDENCY_CACHE`.
 When `XDG_CACHE_HOME` or `HOME` selects a cache in this checkout, the same
 local ownership and symlink checks apply. An external alias into the checkout
 cannot serve as a shared cache. This also applies to individual shared
@@ -103,19 +102,11 @@ AFL++ uses the pinned Bootlin loader/runtime directly. A saved crash fails the
 gate even if AFL++ reaches its time limit normally. Runs and reproducers remain
 under `build/fuzz/runs/`.
 
-The native suite runs every Markdown corpus input through source callbacks
-and incremental feeds, with a flush after each fragment. It covers ANSI at
-20, 40, 80, 100 and 120 columns and HTML in both table modes. The separate
-`wrap_progress` test also exercises content widths down to three columns.
-It limits sink writes per input, rejects empty quote continuations before
-stripping layout, checks the visible payload and final word, and compares
-source and bytewise writes with their traces. It also checks that all six
-heading levels after a quote render exactly as they do on their own. Isolated PTYs
-exercise OSC8 on, off and auto with supported and unsupported terminal
-profiles. `make test-corpus` adds every ANSI table wire style. It tests every
-built-in theme and boring mode independently of the layout matrix. A separate
-ANSI-off pass checks plain input filtering and token handling in both table
-modes at width 80, using the same six fragment sizes.
+The native suite compares source callbacks with incremental feeds across
+ANSI widths and both table modes. It checks wrapping down to three content
+columns and verifies sink writes against traces. Isolated PTYs exercise
+OSC8 on, off and auto. `make test-corpus` extends coverage to every ANSI
+table wire style, all built-in themes, boring mode and ANSI-off rendering.
 
 ## Reusing proof
 

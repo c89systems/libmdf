@@ -53,17 +53,11 @@ override applies after format selection. Markdown ignores it, so lists,
 tables and code keep their layout. To see the Markdown source, use
 `--pager-format text` or `--pager-format raw`.
 
-Text uses the current terminal width capped by `-w`, then subtracts
-`--margin-left` and `--margin-right`. If a resize leaves no content
-column, the pager temporarily omits both margins. If a single wide
-character or an expanded control such as `^A` needs more than the
-available text columns, the pager reduces left padding on that row
-by the excess, down to zero. The next row keeps its own padding.
-
-Only the space and the following word prefix that could still fit
-remain undecided. Once
-that prefix overflows, the pager starts the new row immediately. The
-cache row byte limit also bounds runs of zero-width characters.
+Text uses the terminal width capped by `-w`, less the left and right
+margins. The pager omits both margins when they leave no content column.
+It can reduce left padding on an individual row to fit a wide character
+or an expanded control byte. Pending text is bounded by the available
+columns and the cache row byte limit.
 
 Both literal modes display control bytes safely and preserve Markdown
 punctuation. Search ignores display margins, matches across word wraps,
@@ -82,12 +76,10 @@ Change it with
 65536). Word buffers and table decision storage retain their independent limits;
 the word buffer's 64 KiB maximum does not limit pager content.
 
-When scrolling past the cache, the pager evicts complete rows in batches
-to make room for several pages at a time. On a backward Markdown cache miss,
-it keeps the rows leading up to the requested screen. Even if one table emits
-more than a cache window at once, later rows in that decision cannot displace
-that history once the screen is complete. A miss can still take time in a
-large document because the parser must reconstruct the Markdown prefix.
+The pager evicts complete rows in batches. Scrolling backward beyond
+the cache can require replaying the Markdown prefix. The pager keeps
+the requested screen and preceding rows even when a single table
+exceeds the cache.
 
 Indexes, search text and matches use separate bounded workspace, allocated only
 as needed. Its ceiling, including allocation growth, is 64 times the content
@@ -111,20 +103,10 @@ still unknown. `?/?` means the query has not covered the prefix needed to number
 the selected match. Reaching EOF before entering a query does not establish its
 total. Once that query has covered the whole document, its total remains known
 across cache changes. A new query or terminal width invalidates those counts.
-Resizing preserves the selected passage and recomputes its ordinal against the
-new layout, including selections made entirely from cached hits. Bounded text
-context anchors the passage when table wrapping changes earlier match counts.
-Source-relative positions disambiguate repeated passages when replay fills a
-different amount of the cache or narrowing pushes the document over the cache
-limit. In text and raw modes, the pager tracks the source and display offsets
-after each tab in cached rows. Evicting those rows also discards their tab
-positions. A resize can then change the number of spaces a tab produces
-without shifting the selection to a neighboring match. Reflow locates the
-selected byte in the displayed text, even when deciding where its word fits
-takes multiple source reads. The same cache row limit applies during resize.
-If a read ends at a carriage return, the next byte distinguishes CRLF
-from a standalone return. The latter occupies two display bytes (`^M`)
-when locating the top row and the selected match.
+Resizing preserves the selected passage and recomputes its ordinal for
+the new layout. Source positions and bounded text context distinguish
+repeated matches across changes in wrapping, tables and tab expansion.
+
 Long queries are shortened in the status bar to keep counts visible.
 Searching uses query-sized state and scalar counters, without a file-wide match
 array or an EOF scan merely because a query was entered. Even when a match's
