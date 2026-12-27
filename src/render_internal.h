@@ -24,6 +24,7 @@ typedef struct html_segment {
     char *link;
     size_t link_len;
     size_t link_cap;
+    size_t link_id;
 } html_segment;
 
 typedef struct html_state {
@@ -49,18 +50,16 @@ typedef struct html_state {
     char *link;
     size_t link_len;
     size_t link_cap;
+    size_t link_id;
     int stream_mode;
     int stream_heading_level;
     int stream_span_open;
-    int stream_link_open;
+    size_t stream_link_id;
     int stream_bold;
     int stream_italic;
     int stream_underline;
     int stream_fg;
     int stream_bg;
-    char *stream_link;
-    size_t stream_link_len;
-    size_t stream_link_cap;
     char stream_utf8_buf[4];
     size_t stream_utf8_len;
     size_t stream_utf8_need;

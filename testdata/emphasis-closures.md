@@ -31,3 +31,9 @@ __See （__Note:__ read） now__ end
 _a __b ___界___ d__ e_ f
 
 *a **2 * 3** e* f
+
+*first:****second*** next
+
+__Note:__important__, please__
+
+**See (**`[a](link)`**) now** end

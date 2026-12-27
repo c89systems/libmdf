@@ -2232,6 +2232,10 @@ static int test_wrap_progress(void)
         {"**Use __**. Next", "Use__.Next"}, {"**Use _**” next", "Use_”next"},
         {"**Use _**wow**_ end** now", "Usewowendnow"},
         {"**Note:****bold** end", "Note:boldend"},
+        {"*first:****second*** next", "first:secondnext"},
+        {"*a first:****second*** next", "afirst:secondnext"},
+        {"__Note:__important__, please__", "Note:important,please"},
+        {"__See：__重要__, please__ end", "See：重要,pleaseend"},
         {"__See Note：____bold__ end", "SeeNote：boldend"},
         {"**Note:***both*** text** end", "Note:bothtextend"},
         {"**See (**Note:** read this) carefully** now", "See(Note:readthis)carefullynow"},
@@ -2306,6 +2310,7 @@ static int test_wrap_progress(void)
                                         opts.osc8 ? "see(link)now.END" : "see(link(url))now.END") ||
                     check_wrap_progress(&opts, "**foo**([link](https://a.com) and more)\n\nEND",
                                         opts.osc8 ? "foo(linkandmore)END" : "foo(link(https://a.com)andmore)END") ||
+                    check_wrap_progress(&opts, "**See (**`x`**) now**\n\nEND", "See(x)nowEND") ||
                     check_wrap_progress(&opts, "*see [link](url) now*.\n\nEND",
                                         opts.osc8 ? "seelinknow.END" : "seelink(url)now.END")) return 1;
                 for (p = 0; p < sizeof(prefixes) / sizeof(prefixes[0]); p++) {
@@ -2412,6 +2417,13 @@ static int test_punctuation_and_attached_wrapping(void)
         {"**Note:** more", 80, 4, {"\033[1m\033[1;37mNote:", "\033[0m ", "more", "\n"}},
         {"**Note:****bold** end", 80, 5,
          {"\033[1m\033[1;37mNote:", "\033[0m\033[1m\033[1;37mbold", "\033[0m ", "end", "\n"}},
+        {"*first:****second*** next", 80, 5,
+         {"\033[3m\033[34mfirst:", "\033[0m\033[1m\033[3m\033[1;35msecond", "\033[0m ", "next", "\n"}},
+        {"**See (**`[a](link)`**) now** end", 80, 10,
+         {"\033[1m\033[1;37mSee", " ", "(", "\033[0m\033[35m[a](link)",
+          "\033[0m\033[1m\033[1;37m)", " ", "now", "\033[0m ", "end", "\n"}},
+        {"__Note:__important__, please__", 80, 7,
+         {"\033[1m\033[1;37mNote:", "\033[0mimportant", "\033[1m\033[1;37m,", " ", "please", "\033[0m", "\n"}},
         {"**See (**Note:** read this) carefully** now", 80, 13,
          {"\033[1m\033[1;37mSee", " ", "(", "\033[0mNote:", "\033[1m\033[1;37m ", "read",
           " ", "this)", " ", "carefully", "\033[0m ", "now", "\n"}},
@@ -10179,7 +10191,7 @@ static int test_html_quoted_headings(void)
 }
 
 static int check_html_heading_links(const char *input, const char *start, const char *end,
-                                    size_t links, size_t markers)
+                                    size_t links, size_t markers, const char *middle, int styled)
 {
     static const size_t fragments[] = {0, 1, 2, 7};
     mdf_options opts;
@@ -10202,9 +10214,10 @@ static int check_html_heading_links(const char *input, const char *start, const 
                             count_text(cap.out, "</a>") == links &&
                             count_text(cap.out, "<span ") == count_text(cap.out, "</span>") &&
                             strstr(cap.out, start) && strstr(cap.out, end) &&
-                            (links == 1 ||
-                             (strstr(cap.out, ">café &amp; tea</span></a>") &&
-                              strstr(cap.out, "</a> italics <a href=\"next\">"))), input);
+                            (!middle || strstr(cap.out, middle)) &&
+                            (!styled || (opts.boring && strstr(cap.out, ">foo bold bar</span></a>")) ||
+                             (strstr(cap.out, ">foo </span><span ") &&
+                              strstr(cap.out, ">bold </span><span "))), input);
             capture_free(&cap);
             if (failed) return failed;
         }
@@ -10220,11 +10233,17 @@ static int test_html_heading_links(void)
         const char *start;
         const char *end;
         size_t links;
+        const char *middle;
+        int styled;
     } cases[] = {
-        {"[foo](url)", "<a href=\"url\">", ">foo</span></a>", 1},
-        {"[foo](url) after", "<a href=\"url\">", ">foo</span></a> after", 1},
+        {"[foo](url)", "<a href=\"url\">", ">foo</span></a>", 1, NULL, 0},
+        {"[foo](url) after", "<a href=\"url\">", ">foo</span></a> after", 1, NULL, 0},
+        {"[foo **bold** bar](url) after", "<a href=\"url\">", "bar</span></a> after", 1, NULL, 1},
+        {"[foo **bold** bar](url)[again](url)", "<a href=\"url\">", ">again</span></a>", 2, "bar</span></a><a href=\"url\">", 1},
+        {"[one](url)[two](url)", "<a href=\"url\">", ">two</span></a>", 2, ">one</span></a><a href=\"url\">", 0},
         {"Before [café & tea](docs?a=1&b=2) *italics* [界](next)",
-         "Before <a href=\"docs?a=1&amp;b=2\">", ">界</span></a>", 2}
+         "Before <a href=\"docs?a=1&amp;b=2\">", ">界</span></a>", 2,
+         ">café &amp; tea</span></a> italics <a href=\"next\">", 0}
     };
     char input[192];
     char start[96];
@@ -10245,7 +10264,8 @@ static int test_html_heading_links(void)
                 for (continued = 0; continued <= 1; continued++) {
                     sprintf(input, "%ssentence\n%s%s %s%s%s%s", quotes[q], quotes[q], hashes, cases[i].body,
                             continued ? "\n" : "", continued ? quotes[q] : "", continued ? "Text" : "");
-                    if (check_html_heading_links(input, start, end, cases[i].links, q * (2 + continued))) return 1;
+                    if (check_html_heading_links(input, start, end, cases[i].links, q * (2 + continued),
+                                                 cases[i].middle, cases[i].styled)) return 1;
                 }
             }
         }
@@ -10301,6 +10321,10 @@ static int test_html_inline_boundaries(void)
     static const char input[] = "> Quote\n# Heading\nBody\n\nRequired:* this field\n\n"
                                  "__See *foo_bar* now__ next\n\n"
                                  "**Note:****bold** end\n\n"
+                                 "*first:****second*** next\n\n"
+                                 "__Note:__important__, please__\n\n"
+                                 "**See (**`[a](link)`**) now** end\n\n"
+                                 "*see `unclosed\n\nordinary `code` next\n\n"
                                  "**See (**Note:** read this) carefully** now\n\n"
                                  "*a **b\302\240***c*** d** e* f\n\n"
                                  "*a **2 *\302\2403** e* f\n\n"
@@ -10319,6 +10343,16 @@ static int test_html_inline_boundaries(void)
     for (i = 0; i < sizeof(fragments) / sizeof(fragments[0]); i++) {
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, input, fragments[i], &cap) == MDF_OK,
                         "HTML quote and inline transitions render");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">second</span>",
+                                 "adjacent triple emphasis sets both styles");
+        fails += expect_contains(cap.out, ">important</span><span style=\"color:rgb(229,229,229);font-weight:700;\">, please</span>",
+                                 "strong underscores resume after nested content");
+        fails += expect_contains(cap.out, "color:rgb(205,0,205);\">[a](link)</span>",
+                                 "nested code keeps link syntax literal");
+        fails += expect_not_contains(cap.out, "href=\"link\"", "nested code cannot open an anchor");
+        fails += expect_contains(cap.out, ">see `unclosed</span>\n\n<span style=\"color:rgb(220,220,220);\">ordinary </span>",
+                                 "unclosed inline code cannot resume emphasis in the next block");
+        fails += expect_contains(cap.out, "font-weight:700;\">) now</span>", "strong resumes after nested code");
         fails += expect_contains(cap.out, "Quote</span></span></span>\n<span class=\"mdf-heading\"",
                                  "HTML quote ends before heading");
         fails += expect_contains(cap.out, "font-style:italic;\">bar</span></span></span>\n<span class=\"mdf-heading\"",
@@ -10642,6 +10676,9 @@ static int test_inline_layout_decisions(void)
         const char *writes[12];
         size_t initial, resolved, total;
     } cases[] = {
+        {"**See (**``[a](link)`", "`", "**) now** end", 80, 0, 0, 1,
+         {"\033[1m\033[1;37mSee", " ", "(", "\033[0m\033[35m[a](link)",
+          "\033[0m\033[1m\033[1;37m)", " ", "now", "\033[0m ", "end", "\n"}, 3, 4, 10},
         {"([hello](a)", ")", "", 8, 2, 1, 1,
          {"  ", "(\033[4m\033[1;34mhell", "\033[0m", "\n",
           "  ", "\033[4m\033[1;34mo", "\033[0m", "\n", "  ", "(\033[90ma\033[0m))", "\n"}, 8, 10, 11},

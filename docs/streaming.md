@@ -127,7 +127,9 @@ fence count toward its quote depth. After an unquoted opener, a line
 starting with `>` followed by a space and three backticks is code. An
 explicitly quoted fence starts its code on a fresh line. Quoted HTML
 headings keep the quote markers in the prefix column, outside the heading
-text, including at the end of the document.
+text, including at the end of the document. A heading link has one HTML
+anchor across changes of label style. Adjacent links remain separate even
+when they share a destination.
 
 A fenced code line that fits between the margins after indentation emits as
 a unit. Once it overflows, delimiters resolve individual segments. With five
@@ -266,6 +268,12 @@ In `_Note:_important_, please_`, the first letter after the colon and
 underscore confirms a nested opener. The renderer emits `Note:` then,
 leaves `important` plain and resumes italics on the comma. A space or
 closing quote after that underscore instead closes the outer style.
+The same rule applies to strong pairs in `__Note:__important__, please__`.
+A fourth consecutive marker settles adjacent spans, as in
+`*first:****second*** next`. Inline code inside a nested span keeps its
+contents literal. In `` **See (**`[a](https://example.com)`**) now** ``, the closing
+backtick commits the code and the enclosing emphasis resumes.
+
 ASCII symbols count as Markdown punctuation here. In `` *foo.*`code` ``
 and `*foo.*<https://bar>`, the backtick or opening angle closes the
 preceding emphasis and starts the next inline construct.

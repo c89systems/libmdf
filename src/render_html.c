@@ -813,13 +813,7 @@ static int html_segment_same(const html_segment *seg, const html_state *state)
         seg->bg != state->bg) {
         return 0;
     }
-    if (seg->link_len != state->link_len) {
-        return 0;
-    }
-    if (seg->link_len == 0) {
-        return 1;
-    }
-    return memcmp(seg->link, state->link, state->link_len) == 0;
+    return seg->link_id == (state->link_len ? state->link_id : 0);
 }
 
 static int html_state_push_segment(mdf_impl *impl, html_state *state)
@@ -849,6 +843,7 @@ static int html_state_push_segment(mdf_impl *impl, html_state *state)
     seg->fg = state->fg;
     seg->bg = state->bg;
     if (state->link_len > 0) {
+        seg->link_id = state->link_id;
         if (html_buf_assign(&impl->allocator, &seg->link, &seg->link_len, &seg->link_cap, state->link, state->link_len) != 0) {
             return -1;
         }
@@ -896,18 +891,14 @@ static void html_state_reset_stream_line(html_state *state)
     state->stream_mode = 0;
     state->stream_heading_level = 0;
     state->stream_span_open = 0;
-    state->stream_link_open = 0;
+    state->stream_link_id = 0;
     state->stream_bold = 0;
     state->stream_italic = 0;
     state->stream_underline = 0;
     state->stream_fg = -1;
     state->stream_bg = -1;
-    state->stream_link_len = 0;
     state->stream_utf8_len = 0;
     state->stream_utf8_need = 0;
-    if (state->stream_link != NULL) {
-        state->stream_link[0] = '\0';
-    }
 }
 
 static void html_state_reset_style(html_state *state)
@@ -1029,22 +1020,14 @@ static void html_state_parse_osc(mdf_impl *impl, html_state *state)
                             state->osc_len - 3) != 0) {
             return;
         }
+        /* An OSC8 opener, not a style change or a URL comparison,
+         * identifies a new link. Adjacent links may share a target. */
+        if (++state->link_id == 0) state->link_id++;
     }
     state->osc_len = 0;
     if (state->osc_buf != NULL) {
         state->osc_buf[0] = '\0';
     }
-}
-
-static int html_stream_same_link_buf(const char *a, size_t a_len, const char *b, size_t b_len)
-{
-    if (a_len != b_len) {
-        return 0;
-    }
-    if (a_len == 0) {
-        return 1;
-    }
-    return memcmp(a, b, a_len) == 0;
 }
 
 static const char *html_xterm_rgb(int index, char *buf, size_t buf_len)
@@ -1269,16 +1252,28 @@ static int html_write_style_effective(mdf_impl *impl, mdf_sink *sink, int fg, in
     return mdf_write_all(sink, buf, len);
 }
 
+static int html_select_link(mdf_impl *impl, mdf_sink *sink, size_t *active, size_t id,
+                            const char *link, size_t len)
+{
+    if (*active == id) return 0;
+    if (*active && mdf_write_cstr(sink, "</a>") != 0) return -1;
+    if (id && html_write_open_link_grouped(impl, sink, link, len) != 0) return -1;
+    *active = id;
+    return 0;
+}
+
+static int html_stream_close_span(html_state *state, mdf_sink *sink)
+{
+    if (state->stream_span_open && mdf_write_cstr(sink, "</span>") != 0) return -1;
+    state->stream_span_open = 0;
+    return 0;
+}
+
 static int html_stream_close_style(html_state *state, mdf_sink *sink)
 {
-    if (state->stream_span_open) {
-        if (mdf_write_cstr(sink, "</span>") != 0) return -1;
-        state->stream_span_open = 0;
-    }
-    if (state->stream_link_open) {
-        if (mdf_write_cstr(sink, "</a>") != 0) return -1;
-        state->stream_link_open = 0;
-    }
+    if (html_stream_close_span(state, sink) != 0) return -1;
+    if (state->stream_link_id && mdf_write_cstr(sink, "</a>") != 0) return -1;
+    state->stream_link_id = 0;
     return 0;
 }
 
@@ -1291,7 +1286,8 @@ static int html_stream_plain_ensure_style(mdf_impl *impl,
                                           int italic,
                                           int underline,
                                           const char *link,
-                                          size_t link_len)
+                                          size_t link_len,
+                                          size_t link_id)
 {
     int same;
     int old_level;
@@ -1314,7 +1310,7 @@ static int html_stream_plain_ensure_style(mdf_impl *impl,
            state->stream_bg == bg &&
            old_level == new_level &&
            old_bold_effect == new_bold_effect &&
-           html_stream_same_link_buf(state->stream_link, state->stream_link_len, link, link_len);
+           state->stream_link_id == link_id;
     if (!impl->opts.boring) {
         same = same &&
                state->stream_fg == fg &&
@@ -1323,11 +1319,8 @@ static int html_stream_plain_ensure_style(mdf_impl *impl,
     if (same) {
         return 0;
     }
-    if (html_stream_close_style(state, sink) != 0) return -1;
-    if (link_len > 0) {
-        if (html_write_open_link_grouped(impl, sink, link, link_len) != 0) return -1;
-        state->stream_link_open = 1;
-    }
+    if (html_stream_close_span(state, sink) != 0 ||
+        html_select_link(impl, sink, &state->stream_link_id, link_id, link, link_len) != 0) return -1;
     {
         if (mdf_write_cstr(sink, "<span style=\"") != 0 ||
             html_write_style_effective(impl, sink, fg, bg, bold, italic, underline, 0) != 0 ||
@@ -1341,9 +1334,6 @@ static int html_stream_plain_ensure_style(mdf_impl *impl,
     state->stream_bold = bold;
     state->stream_italic = italic;
     state->stream_underline = underline;
-    if (html_buf_assign(&impl->allocator, &state->stream_link, &state->stream_link_len, &state->stream_link_cap, link, link_len) != 0) {
-        return -1;
-    }
     return 0;
 }
 
@@ -1364,7 +1354,8 @@ static int html_stream_emit_buffered_plain(mdf_impl *impl, html_state *state, md
                                            seg->italic,
                                            seg->underline,
                                            seg->link,
-                                           seg->link_len) != 0) {
+                                           seg->link_len,
+                                           seg->link_id) != 0) {
             return -1;
         }
         if (html_escape_styled_cells(impl,
@@ -1403,7 +1394,8 @@ static int html_stream_current_style(mdf_impl *impl, html_state *state, mdf_sink
      * anchor and style. Resume the heading at the first unlinked byte. */
     if (state->stream_mode == 2 && !state->link_len) return html_stream_close_style(state, sink);
     return html_stream_plain_ensure_style(impl, state, sink, state->fg, state->bg, state->bold,
-                                          state->italic, state->underline, state->link, state->link_len);
+                                          state->italic, state->underline, state->link, state->link_len,
+                                          state->link_len ? state->link_id : 0);
 }
 
 static int html_stream_emit_current_char(mdf_impl *impl, html_state *state, mdf_sink *sink, char ch)
@@ -2113,6 +2105,7 @@ int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size
     size_t i;
     size_t off;
     size_t pos;
+    size_t heading_link = 0;
     int skip_leading_space;
     int skip_quote_marker;
     int skip_segment;
@@ -2168,6 +2161,10 @@ int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size
             skip_leading_space = 0;
         }
         off = slice_end - slice_start;
+        /* A buffered heading has one outer style. Its linked slices
+         * change their inner spans without splitting the anchor. */
+        if (base_style && !suppress_link &&
+            html_select_link(impl, sink, &heading_link, seg->link_id, seg->link, seg->link_len) != 0) return -1;
         if (!prefix_mode &&
             impl->opts.boring &&
             off > 0 &&
@@ -2438,12 +2435,13 @@ int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size
                                     off,
                                     base_style,
                                     prefix_mode && html_is_list_marker_text(seg->text + slice_start, off),
-                                    suppress_link,
+                                    suppress_link || heading_link,
                                     state->chart_mode) != 0) {
             return -1;
         }
         pos = seg_end;
     }
+    if (heading_link && mdf_write_cstr(sink, "</a>") != 0) return -1;
     return 0;
 }
 
@@ -2982,7 +2980,6 @@ void html_state_release(mdf_impl *impl, html_state *state)
     mdf_free_mem(&impl->allocator, state->line_plain, state->line_plain_cap);
     mdf_free_mem(&impl->allocator, state->osc_buf, state->osc_cap);
     mdf_free_mem(&impl->allocator, state->link, state->link_cap);
-    mdf_free_mem(&impl->allocator, state->stream_link, state->stream_link_cap);
     html_state_reset(state);
 }
 
