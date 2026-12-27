@@ -10073,6 +10073,81 @@ static int test_html_quoted_headings(void)
     return fails;
 }
 
+static int check_html_heading_links(const char *input, const char *start, const char *end,
+                                    size_t links, size_t markers)
+{
+    static const size_t fragments[] = {0, 1, 2, 7};
+    mdf_options opts;
+    capture cap;
+    size_t f;
+
+    mdf_options_init(&opts);
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    for (opts.boring = 0; opts.boring <= 1; opts.boring++) {
+        for (f = 0; f < sizeof(fragments) / sizeof(fragments[0]); f++) {
+            mdf_status st;
+            int failed;
+
+            st = fragments[f] ? incremental_capture_format(MDF_FORMAT_HTML, &opts, input, fragments[f], &cap) :
+                 render_capture(MDF_FORMAT_HTML, &opts, input, strlen(input), &cap);
+            failed = expect(st == MDF_OK && !cap.failed && cap.out &&
+                            count_text(cap.out, "class=\"mdf-heading\"") == 1 &&
+                            count_text(cap.out, "&gt;") == markers &&
+                            count_text(cap.out, "<a href=") == links &&
+                            count_text(cap.out, "</a>") == links &&
+                            count_text(cap.out, "<span ") == count_text(cap.out, "</span>") &&
+                            strstr(cap.out, start) && strstr(cap.out, end) &&
+                            (links == 1 ||
+                             (strstr(cap.out, ">café &amp; tea</span></a>") &&
+                              strstr(cap.out, "</a> italics <a href=\"next\">"))), input);
+            capture_free(&cap);
+            if (failed) return failed;
+        }
+    }
+    return 0;
+}
+
+static int test_html_heading_links(void)
+{
+    static const char *const quotes[] = {"", "> ", "> > "};
+    static const struct {
+        const char *body;
+        const char *start;
+        const char *end;
+        size_t links;
+    } cases[] = {
+        {"[foo](url)", "<a href=\"url\">", ">foo</span></a>", 1},
+        {"[foo](url) after", "<a href=\"url\">", ">foo</span></a> after", 1},
+        {"Before [café & tea](docs?a=1&b=2) *italics* [界](next)",
+         "Before <a href=\"docs?a=1&amp;b=2\">", ">界</span></a>", 2}
+    };
+    char input[192];
+    char start[96];
+    char end[80];
+    int level;
+    int continued;
+    size_t i;
+    size_t q;
+
+    for (q = 0; q < sizeof(quotes) / sizeof(quotes[0]); q++) {
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            for (level = 1; level <= 6; level++) {
+                const char *hashes;
+
+                hashes = "######" + (6 - level);
+                sprintf(start, ">%s %s", hashes, cases[i].start);
+                sprintf(end, "%s</span>%s", cases[i].end, q ? "</span></span>" : "");
+                for (continued = 0; continued <= 1; continued++) {
+                    sprintf(input, "%ssentence\n%s%s %s%s%s%s", quotes[q], quotes[q], hashes, cases[i].body,
+                            continued ? "\n" : "", continued ? quotes[q] : "", continued ? "Text" : "");
+                    if (check_html_heading_links(input, start, end, cases[i].links, q * (2 + continued))) return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int test_html_prefixed_line_endings(void)
 {
     static const struct {
@@ -12983,6 +13058,7 @@ int main(int argc, char **argv)
     fails += test_html_link_safety_contract();
     fails += test_ansi_nested_emphasis_edge_contract();
     fails += test_html_quoted_headings();
+    fails += test_html_heading_links();
     fails += test_html_prefixed_line_endings();
     fails += test_html_inline_boundaries();
     fails += test_html_blockquote_nested_emphasis_contract();
