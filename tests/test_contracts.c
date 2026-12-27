@@ -2242,6 +2242,13 @@ static int test_wrap_progress(void)
         {"*first:****second*** next", "first:secondnext"},
         {"*a first:****second*** next", "afirst:secondnext"},
         {"__Note:__important__, please__", "Note:important,please"},
+        {"**Cost:**€10.00", "Cost:€10.00"},
+        {"*Done!*🎉 next", "Done!🎉next"},
+        {"__Sum:__∑ next", "Sum:∑next"},
+        {"_Mark:_´ next", "Mark:´next"},
+        {"*see `x`**bold** and more* next", "seexboldandmorenext"},
+        {"*foo _`x` baz* next", "fooxbaznext"},
+        {"*foo _`x` baz_ end* next", "fooxbazendnext"},
         {"__See：__重要__, please__ end", "See：重要,pleaseend"},
         {"__See Note：____bold__ end", "SeeNote：boldend"},
         {"**Note:***both*** text** end", "Note:bothtextend"},
@@ -10362,6 +10369,11 @@ static int test_html_prefixed_line_endings(void)
         {"- first\n\n  second", "second</span></span></span>\n</main>"},
         {"> [docs](x)", "docs</span></span></span></a>\n</main>"},
         {"> [a](x)[b](x)", ">a</span></a><a href=\"x\">"},
+        {"> [> one](url)[two](url)", ">&gt; one</span></a><a href=\"url\">"},
+        {"> > [> one](x)[two](y)\n", ">&gt; one</span></a><a href=\"y\">"},
+        {"> [- one](x) after", ">- one</span></a>"},
+        {"> [1. one](x) after", ">1. one</span></a>"},
+        {"[> one](x)[two](x)", ">&gt; one</span></a><a href=\"x\">"},
         {"- [a](x)[b](x)", ">a</span></a><a href=\"x\">"},
         {"> > [a](x)[b](x)", ">a</span></a><a href=\"x\">"},
         {"1. [a](x)[b](y)", ">a</span></a><a href=\"y\">"},
@@ -10406,6 +10418,9 @@ static int test_html_inline_boundaries(void)
                                  "**Note:****bold** end\n\n"
                                  "*first:****second*** next\n\n"
                                  "__Note:__important__, please__\n\n"
+                                 "**Cost:**€10.00\n\n*Done!*🎉 next\n\n"
+                                 "*see `x`**bold** and more* next\n\n"
+                                 "*foo _`bar` baz*\n\n"
                                  "**See (**`[a](link)`**) now** end\n\n"
                                  "*see `unclosed\n\nordinary `code` next\n\n"
                                  "**See (**Note:** read this) carefully** now\n\n"
@@ -10428,6 +10443,17 @@ static int test_html_inline_boundaries(void)
                         "HTML quote and inline transitions render");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">second</span>",
                                  "adjacent triple emphasis sets both styles");
+        fails += expect_contains(cap.out, "font-weight:700;\">Cost:</span>"
+                                 "<span style=\"color:rgb(220,220,220);\">€10.00</span>",
+                                 "currency symbol follows closed strong text");
+        fails += expect_contains(cap.out, "font-style:italic;\">Done!</span>"
+                                 "<span style=\"color:rgb(220,220,220);\">🎉 next</span>",
+                                 "emoji follows closed italic text");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">bold</span>"
+                                 "<span style=\"color:rgb(59,156,255);font-style:italic;\"> and more</span>",
+                                 "strong after code returns to enclosing emphasis");
+        fails += expect_contains(cap.out, ">bar</span><span style=\"color:rgb(220,220,220);\"> baz</span>",
+                                 "committed code prevents later reinsertion of unmatched markers");
         fails += expect_contains(cap.out, ">important</span><span style=\"color:rgb(229,229,229);font-weight:700;\">, please</span>",
                                  "strong underscores resume after nested content");
         fails += expect_contains(cap.out, "color:rgb(205,0,205);\">[a](link)</span>",

@@ -294,10 +294,10 @@ typedef struct mdf_impl {
     char inline_emph_nested_delim;
     char inline_emph_parent_delim;
     unsigned char inline_emph_parent_count;
-    unsigned char inline_emph_parent_saw_space;
+    unsigned char inline_emph_parent_committed;
     int inline_emph_nested_count;
     int inline_emph_nested_close_count;
-    int inline_emph_nested_saw_space;
+    int inline_emph_nested_committed;
     char *inline_entity;
     size_t inline_entity_len;
     size_t inline_entity_cap;

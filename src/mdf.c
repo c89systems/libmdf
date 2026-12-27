@@ -109,10 +109,10 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     impl->inline_emph_nested_delim = 0;
     impl->inline_emph_parent_delim = 0;
     impl->inline_emph_parent_count = 0;
-    impl->inline_emph_parent_saw_space = 0;
+    impl->inline_emph_parent_committed = 0;
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = 0;
-    impl->inline_emph_nested_saw_space = 0;
+    impl->inline_emph_nested_committed = 0;
     impl->inline_entity_len = 0;
     impl->inline_html_nbsp_pending = 0;
     impl->inline_html_nbsp_prev_digit = 0;

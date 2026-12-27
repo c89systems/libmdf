@@ -277,13 +277,16 @@ A fourth consecutive marker settles adjacent spans, as in
 contents literal. In `` **See (**`[a](https://example.com)`**) now** ``, the closing
 backtick commits the code and the enclosing emphasis resumes.
 
-ASCII symbols count as Markdown punctuation here. In `` *foo.*`code` ``
+Unicode punctuation and symbols count as delimiter boundaries. In
+`**Cost:**€10.00` and `*Done!*🎉`, the symbol follows the closed style.
+In `` *foo.*`code` ``
 and `*foo.*<https://bar>`, the backtick or opening angle closes the
 preceding emphasis and starts the next inline construct.
 In `*[link](https://example.com)**bold** and more* next`, the link still counts as
 preceding text once it has been emitted. The first star after the link
 settles the visible destination when OSC8 is off. The pair opens
-nested strong emphasis, and `and more` resumes italics.
+nested strong emphasis, and `and more` resumes italics. A completed code
+span provides the same context in `` *see `x`**bold** and more* next ``.
 For `*see (**[link](https://example.com)**) now*.` with OSC8 off, the first
 closing star settles a pending destination. Once it reaches the sink,
 later punctuation belongs to the text that follows it. The final period
@@ -359,10 +362,11 @@ limit and spooling disabled, `*ab**cd**ef**gh** end* now` renders as
 text, so `end` stays italic and `now` is plain. Literal stars and underscores
 also count after the cut. With a three-byte limit and spooling disabled,
 `*p foo__bar__**bold** xy* z` renders as `p foo xy z`, with `xy` still
-italic. Once nested words have been
-emitted, a missing closing marker ends the style at the outer boundary or EOF;
-the unmatched opener is not reinserted. For example, `*foo _bar baz*` renders as
-`foo bar baz`. Use `*foo \_bar baz*` to request the literal `foo _bar baz`.
+italic. Once a nested word, link or code span has been emitted, a missing
+closing marker ends the style at the outer boundary or EOF. The renderer
+cannot reinsert the unmatched opener. Both `*foo _bar baz*` and
+`` *foo _`bar` baz* `` display `foo bar baz`. Use `*foo \_bar baz*` to
+request the literal `foo _bar baz`.
 
 Configure an idle renderer with
 `renderer->set_word_buffer(renderer, memory_bytes, disable_spooling)`:

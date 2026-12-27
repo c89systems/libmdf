@@ -2442,17 +2442,20 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
     } else {
         prefix_len = html_line_prefix_len(state->line_plain, state->line_plain_len);
     }
-    quoted = prefix_len > 0 && html_prefix_has_quote_marker(state->line_plain, prefix_len);
-    heading_level = html_heading_level(state->line_plain + prefix_len, state->line_plain_len - prefix_len);
     content_seg = NULL;
     pos = 0;
     for (i = 0; i < state->segment_count; i++) {
+        /* Flattening "> [> one](url)" makes the label look like another
+         * quote marker. Linked bytes always belong to the content range. */
+        if (pos < prefix_len && state->segments[i].link_id) prefix_len = pos;
         if (pos + state->segments[i].len > prefix_len) {
             content_seg = &state->segments[i];
             break;
         }
         pos += state->segments[i].len;
     }
+    quoted = prefix_len > 0 && html_prefix_has_quote_marker(state->line_plain, prefix_len);
+    heading_level = html_heading_level(state->line_plain + prefix_len, state->line_plain_len - prefix_len);
     if (prefix_len > 0 && !quoted && heading_level > 0 && content_seg != NULL &&
         html_segment_is_code_block(impl, content_seg) && html_theme_has_code_block_semantics(impl)) {
         const char *inner;

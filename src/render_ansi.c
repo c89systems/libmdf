@@ -125,7 +125,7 @@ static int inline_emphasis_boundary(unsigned long cp);
 static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink);
 static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim);
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink);
-static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink, int after_link);
+static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink, int after_item);
 enum ansi_url_boundary { ANSI_URL_CONTINUES, ANSI_URL_END, ANSI_URL_ATTACHED_SUFFIX };
 static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_url_boundary boundary);
 static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, char c);
@@ -4241,7 +4241,7 @@ static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, unsigned long
          * the current word's storage limit. Do not hunt for a closer. */
         return ansi_flush_nested_markers(impl, sink);
     }
-    if (impl->inline_emph_nested_saw_space) {
+    if (impl->inline_emph_nested_committed) {
         /* In *one**two words* the space after two committed the nested
          * style. Finish words in that style and consume the single
          * closer before the separator can reach the next word. */
@@ -4367,7 +4367,7 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
         /* An unmatched opener, including one before a partially marked
          * address, follows normal streamed emphasis. The space commits
          * this word now, even when the style continues to the block end. */
-        if (impl->inline_emph_nested_count > 0) impl->inline_emph_nested_saw_space = 1;
+        if (impl->inline_emph_nested_count > 0) impl->inline_emph_nested_committed = 1;
         return ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) == 0 ? 1 : -1;
     }
     /* A real space settles a closed span at the current width. Only the
@@ -5525,13 +5525,13 @@ static void ansi_clear_nested_emphasis(mdf_impl *impl)
     impl->inline_emph_nested_delim = 0;
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = 0;
-    impl->inline_emph_nested_saw_space = 0;
+    impl->inline_emph_nested_committed = 0;
     impl->inline_emph_parent_delim = 0;
     impl->inline_emph_parent_count = 0;
-    impl->inline_emph_parent_saw_space = 0;
+    impl->inline_emph_parent_committed = 0;
 }
 
-enum { ANSI_EMPH_AFTER_LINK = 3, ANSI_EMPH_IN_CODE };
+enum { ANSI_EMPH_AFTER_ITEM = 3, ANSI_EMPH_IN_CODE };
 
 static int ansi_finish_streamed_emphasis(mdf_impl *impl, mdf_sink *sink)
 {
@@ -6817,7 +6817,7 @@ static unsigned long inline_emphasis_next_codepoint(const char *text, size_t tex
  * or '<', the marker closes before the next inline construct starts. */
 static int inline_emphasis_punctuation(unsigned long cp)
 {
-    return cp < 128 ? mdf_markdown_escapable_char((char)cp) : mdf_unicode_is_punctuation(cp);
+    return cp < 128 ? mdf_markdown_escapable_char((char)cp) : mdf_unicode_is_punctuation_or_symbol(cp);
 }
 
 /* Classify the character after the whole run, whether it arrived as
@@ -7670,12 +7670,13 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
     return 0;
 }
 
-/* A completed link is one inline item even after its bytes have left
- * the word store. An attached punctuation mark can leave with it.
- * Only the next character needs this context, independent of layout. */
-static void ansi_note_emphasis_link(mdf_impl *impl, unsigned char left)
+/* Links and code leave no word behind. Keep their delimiter context
+ * for one character and never recover an opener across emitted content. */
+static void ansi_note_emphasis_item(mdf_impl *impl, unsigned char left)
 {
-    impl->inline_emph_streaming = ANSI_EMPH_AFTER_LINK;
+    if (impl->inline_emph_nested_count > 0) impl->inline_emph_nested_committed = 1;
+    if (impl->inline_emph_parent_count > 0) impl->inline_emph_parent_committed = 1;
+    impl->inline_emph_streaming = ANSI_EMPH_AFTER_ITEM;
     impl->ansi_emph_left = left;
 }
 
@@ -7694,7 +7695,7 @@ static int ansi_inline_emit_link(mdf_impl *impl, mdf_sink *sink)
     if (ansi_emit_link_parts(impl, sink, impl->inline_text, impl->inline_text_len, impl->inline_url, impl->inline_url_len, prefix) != 0) return -1;
     if (impl->inline_emph_count > 0) {
         impl->inline_mode = 5;
-        ansi_note_emphasis_link(impl, ANSI_EMPH_LEFT_TEXT);
+        ansi_note_emphasis_item(impl, ANSI_EMPH_LEFT_TEXT);
     } else {
         impl->inline_mode = 0;
     }
@@ -8630,17 +8631,17 @@ static void ansi_leave_nested_style(mdf_impl *impl, int skip_extra)
     if (impl->inline_emph_parent_count) {
         impl->inline_emph_nested_delim = impl->inline_emph_parent_delim;
         impl->inline_emph_nested_count = impl->inline_emph_parent_count;
-        impl->inline_emph_nested_saw_space = impl->inline_emph_parent_saw_space;
+        impl->inline_emph_nested_committed = impl->inline_emph_parent_committed;
         impl->inline_emph_nested_close_count = 0;
         impl->inline_emph_parent_delim = 0;
         impl->inline_emph_parent_count = 0;
-        impl->inline_emph_parent_saw_space = 0;
+        impl->inline_emph_parent_committed = 0;
         return;
     }
     if (!skip_extra) impl->inline_emph_nested_delim = 0;
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = skip_extra ? -1 : 0;
-    impl->inline_emph_nested_saw_space = 0;
+    impl->inline_emph_nested_committed = 0;
 }
 
 /* Adjacent nested markers require a matching outer delimiter. A pair
@@ -8654,7 +8655,7 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
         impl->inline_emph_nested_close_count < 0) {
         impl->inline_emph_nested_delim = 0;
         impl->inline_emph_nested_close_count = 0;
-        impl->inline_emph_nested_saw_space = 0;
+        impl->inline_emph_nested_committed = 0;
         return 0;
     }
     if (impl->inline_emph_nested_delim != 0 &&
@@ -8689,7 +8690,7 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
         return 0;
     }
     if (impl->word.len > 0) {
-        if (!impl->inline_emph_nested_saw_space) {
+        if (!impl->inline_emph_nested_committed) {
             if (mdf_word_insert_markers(impl, &impl->word, impl->word.emitted, 0, impl->inline_emph_nested_delim,
                                          (size_t)impl->inline_emph_nested_count) != 0) return -1;
             for (i = 0; i < impl->inline_emph_nested_close_count; i++) {
@@ -8697,7 +8698,7 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
             }
         }
     } else {
-        if (!impl->inline_emph_nested_saw_space) {
+        if (!impl->inline_emph_nested_committed) {
             for (i = 0; i < impl->inline_emph_nested_count; i++) {
                 if (ansi_write_visible_char(impl, sink, impl->inline_emph_nested_delim) != 0) return -1;
             }
@@ -8715,7 +8716,7 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
     /* A rejected marker attached to an emitted prefix (e.g. the star
      * after src/) belongs to that same styled word. An unmatched run
      * starting a new word still recovers in the outer span. */
-    if (impl->word.emitted && impl->inline_emph_parent_count && !impl->inline_emph_nested_saw_space) {
+    if (impl->word.emitted && impl->inline_emph_parent_count && !impl->inline_emph_nested_committed) {
         ansi_leave_nested_style(impl, 0);
         return ansi_resume_outer_style(impl, NULL);
     }
@@ -8895,12 +8896,12 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     if (impl->inline_emph_nested_count) {
         impl->inline_emph_parent_delim = impl->inline_emph_nested_delim;
         impl->inline_emph_parent_count = (unsigned char)impl->inline_emph_nested_count;
-        impl->inline_emph_parent_saw_space = (unsigned char)impl->inline_emph_nested_saw_space;
+        impl->inline_emph_parent_committed = (unsigned char)impl->inline_emph_nested_committed;
     }
     impl->inline_emph_nested_delim = marker;
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = 1;
-    impl->inline_emph_nested_saw_space = 0;
+    impl->inline_emph_nested_committed = 0;
     mdf_word_clear(&impl->emph_word);
     impl->inline_emph_streaming = 2;
     ansi_carry_word_charge(impl, charged);
@@ -9064,7 +9065,7 @@ static int ansi_activate_nested_style(mdf_impl *impl, int count)
 
     impl->inline_emph_nested_count = count;
     impl->inline_emph_nested_close_count = 0;
-    impl->inline_emph_nested_saw_space = 0;
+    impl->inline_emph_nested_committed = 0;
     if (!MDF_ANSI_STYLED(impl)) return 0;
     style = ansi_inline_emphasis_prefix(impl, 0, buf, sizeof(buf));
     if (impl->heading_open) {
@@ -9151,7 +9152,7 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
         if (c == ' ' || c == '\t' || c == '\n') {
             /* Commit only this word. Once it reaches the sink, unmatched
              * nested openers cannot be reinserted before earlier content. */
-            if (impl->word.len > 0) impl->inline_emph_nested_saw_space = 1;
+            if (impl->word.len > 0) impl->inline_emph_nested_committed = 1;
             if (ansi_handle_visible_space(impl, sink) != 0) return -1;
             impl->ansi_prev_char = ' ';
             return 0;
@@ -9255,7 +9256,7 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
         impl->inline_emph_nested_delim = c;
         impl->inline_emph_nested_count = opener_count;
         impl->inline_emph_nested_close_count = 0;
-        impl->inline_emph_nested_saw_space = 0;
+        impl->inline_emph_nested_committed = 0;
         if (MDF_ANSI_STYLED(impl)) {
             nested_style = ansi_inline_emphasis_prefix(impl,
                                                        0,
@@ -9370,13 +9371,13 @@ static int ansi_inline_close_streamed_emphasis(mdf_impl *impl, mdf_sink *sink)
 
 /* Save the lexical context before a second marker can emit the prefix.
  * Attached spans (a*b**c*) keep their adjacent-span rule. */
-static int ansi_emphasis_needs_lookahead(mdf_impl *impl, int after_link)
+static int ansi_emphasis_needs_lookahead(mdf_impl *impl, int after_item)
 {
     unsigned long prev;
 
     if (!impl->inline_emph_streaming || impl->inline_emph_after_word || impl->inline_emph_nested_delim ||
         impl->inline_emph_close_count) return 0;
-    if (after_link) return impl->inline_emph_count == 1;
+    if (after_item) return impl->inline_emph_count == 1;
     /* A separator outlives the word it committed. In *2 * 3* the
      * second space settles the marker even with empty word storage. */
     if (!ansi_emphasis_has_content(impl) && !impl->ansi_pending_space) return 0;
@@ -9403,7 +9404,7 @@ static int ansi_emphasis_run_after_opener(mdf_impl *impl)
     return mdf_unicode_is_opening_punctuation(ansi_emphasis_previous_codepoint(impl));
 }
 
-static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink, int after_link)
+static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink, int after_item)
 {
     if (impl->inline_emph_close_count < 0) {
         impl->inline_emph_close_count = 0;
@@ -9413,7 +9414,7 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
         impl->inline_emph_close_count == 0 &&
         impl->inline_emph_count < 3) {
         impl->inline_emph_count++;
-    } else if (ansi_emphasis_needs_lookahead(impl, after_link)) {
+    } else if (ansi_emphasis_needs_lookahead(impl, after_item)) {
         impl->ansi_emph_marker_pending = impl->inline_emph_delim;
     } else {
         impl->inline_emph_close_count++;
@@ -9588,7 +9589,7 @@ static int ansi_inline_emit_autolink(mdf_impl *impl, mdf_sink *sink)
     emphasis = impl->inline_mode == 13;
     if (autolink_likely(impl->inline_url, impl->inline_url_len)) {
         if (ansi_emit_autolink_text(impl, sink, impl->inline_url, impl->inline_url_len, emphasis) != 0) return -1;
-        if (emphasis) ansi_note_emphasis_link(impl, ANSI_EMPH_LEFT_TEXT);
+        if (emphasis) ansi_note_emphasis_item(impl, ANSI_EMPH_LEFT_TEXT);
     } else if (emphasis) {
         size_t i;
 
@@ -9660,7 +9661,7 @@ static int ansi_finish_inline_code(mdf_impl *impl, mdf_sink *sink)
      * enclosing delimiters only after the literal code reaches the sink. */
     if (ansi_flush_pending_code_emit(impl, sink) != 0) return -1;
     impl->inline_mode = 5;
-    impl->inline_emph_streaming = 2;
+    ansi_note_emphasis_item(impl, ANSI_EMPH_LEFT_TEXT);
     return ansi_resume_outer_style(impl, NULL);
 }
 
@@ -9887,7 +9888,7 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
 {
     size_t i;
     char c;
-    int after_link;
+    int after_item;
     int consumed;
     int literal_underscore;
     int after_punctuation;
@@ -9895,8 +9896,8 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
     for (i = 0; i < len; i++) {
         c = src[i];
 process_inline_input:
-        after_link = impl->inline_emph_streaming == ANSI_EMPH_AFTER_LINK;
-        if (after_link) impl->inline_emph_streaming = 2;
+        after_item = impl->inline_emph_streaming == ANSI_EMPH_AFTER_ITEM;
+        if (after_item) impl->inline_emph_streaming = 2;
         /* A punctuation decision can emit the prefix here. Its marker
          * still touches that prefix even after word storage is empty. */
         after_punctuation = impl->ansi_punct_pending == ANSI_PUNCT_QUOTE_ASCII ||
@@ -9934,7 +9935,7 @@ process_inline_input:
                       (unsigned char)c == 0x9c || (unsigned char)c == 0x9d))) {
                     if (ansi_inline_append(impl, &impl->word.data, &impl->word.len,
                                            &impl->word.cap, &c, 1) != 0) return -1;
-                    if (after_link) ansi_note_emphasis_link(impl, ANSI_EMPH_LEFT_PUNCT);
+                    if (after_item) ansi_note_emphasis_item(impl, ANSI_EMPH_LEFT_PUNCT);
                     continue;
                 }
                 if (mdf_word_shrink(impl, &impl->word, impl->word.len - quote_prefix_len) != 0) return -1;
@@ -9948,7 +9949,7 @@ process_inline_input:
                       ansi_is_quote_codepoint(ansi_source_previous_codepoint(impl, mdf_text_word(&impl->word), impl->word.len))))) {
                     if (ansi_inline_append(impl, &impl->word.data, &impl->word.len,
                                            &impl->word.cap, &c, 1) != 0) return -1;
-                    if (after_link) ansi_note_emphasis_link(impl, ANSI_EMPH_LEFT_PUNCT);
+                    if (after_item) ansi_note_emphasis_item(impl, ANSI_EMPH_LEFT_PUNCT);
                     continue;
                 }
                 if (ansi_flush_link_tail(impl, sink) != 0) return -1;
@@ -9974,14 +9975,14 @@ process_inline_input:
         /* Text or a nested style change resumes the surrounding span.
          * Only a possible outer closing run can still expose punctuation
          * immediately after the destination. */
-        if (after_link && (impl->inline_emph_count == 1 || impl->inline_emph_nested_delim ||
+        if (after_item && (impl->inline_emph_count == 1 || impl->inline_emph_nested_delim ||
                            c != impl->inline_emph_delim) && ansi_flush_pending_fallback_emit(impl, sink) != 0) return -1;
         if (ansi_pending_link_is(impl, ANSI_LINK_AUTOLINK)) {
             if (ansi_char_attaches_to_pending_code(c)) {
                 if (ansi_emit_pending_autolink_with_punct(impl, sink, c) != 0) return -1;
                 /* In *See <https://a>.**bold** rest* the period flanks
                  * the opener even though it went to the sink with the URL. */
-                if (after_link) ansi_note_emphasis_link(impl, ANSI_EMPH_LEFT_PUNCT);
+                if (after_item) ansi_note_emphasis_item(impl, ANSI_EMPH_LEFT_PUNCT);
                 continue;
             }
             if (ansi_flush_pending_autolink_emit(impl, sink) != 0) return -1;
@@ -10397,12 +10398,12 @@ ansi_case5_reprocess:
                 }
                 if (impl->inline_emph_after_word && impl->inline_emph_streaming == 1 &&
                     c == impl->inline_emph_delim) {
-                    if (ansi_inline_handle_streamed_emphasis_delim(impl, sink, after_link) != 0) return -1;
+                    if (ansi_inline_handle_streamed_emphasis_delim(impl, sink, after_item) != 0) return -1;
                     break;
                 }
                 impl->inline_emph_nested_delim = 0;
                 impl->inline_emph_nested_close_count = 0;
-                impl->inline_emph_nested_saw_space = 0;
+                impl->inline_emph_nested_committed = 0;
                 goto ansi_case5_reprocess;
             }
             if (impl->inline_emph_nested_delim != 0 &&
@@ -10541,7 +10542,7 @@ ansi_case5_content:
                     }
                     if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
                     if (c == impl->inline_emph_nested_delim) goto ansi_case5_reprocess;
-                    if (ansi_inline_handle_streamed_emphasis_delim(impl, sink, after_link) != 0) return -1;
+                    if (ansi_inline_handle_streamed_emphasis_delim(impl, sink, after_item) != 0) return -1;
                     break;
                 }
             }
@@ -10551,7 +10552,7 @@ ansi_case5_content:
                 break;
             }
             if (c == impl->inline_emph_delim) {
-                if (ansi_inline_handle_streamed_emphasis_delim(impl, sink, after_link) != 0) return -1;
+                if (ansi_inline_handle_streamed_emphasis_delim(impl, sink, after_item) != 0) return -1;
             } else if ((c == '*' || c == '_') &&
                        c != impl->inline_emph_delim &&
                        impl->inline_emph_count <= 3 &&
@@ -10661,7 +10662,7 @@ ansi_case5_content:
                         label_prefix,
                         resume_prefix) != 0) return -1;
                 impl->inline_mode = 5;
-                ansi_note_emphasis_link(impl, ANSI_EMPH_LEFT_TEXT);
+                ansi_note_emphasis_item(impl, ANSI_EMPH_LEFT_TEXT);
                 impl->inline_text_len = 0;
                 impl->inline_url_len = 0;
             }
