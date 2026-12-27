@@ -507,7 +507,8 @@ static int run_margin_corpus_cases(void)
     static const char *paths[] = {
         "testdata/mdtest/TEST.md",
         "testdata/OBAF.md",
-        "testdata/agents.md",
+        "testdata/centaur.md",
+        "testdata/inline-boundaries.md",
         "testdata/table-corpus/wrapping.md",
         "testdata/table-corpus/container-contexts.md"
     };
