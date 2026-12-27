@@ -42,7 +42,14 @@ if [[ -n $cache && $cache == "$shared" && $cache != "$root" && $cache != "$root/
       done
     done
   fi
-  physical=$(realpath -m -- "${paths[@]}")
+  # Cache entries may not exist yet. macOS ships a realpath without -m,
+  # and Homebrew installs the GNU implementation as grealpath.
+  resolver=realpath
+  if command -v grealpath >/dev/null 2>&1; then resolver=grealpath; fi
+  if ! physical=$("$resolver" -m -- "${paths[@]}"); then
+    printf 'Cannot resolve shared cache paths with %s -m. Use GNU realpath (brew install coreutils on macOS).\n' "$resolver" >&2
+    exit 1
+  fi
   while IFS= read -r entry; do
     if [[ $entry == "$root" || $entry == "$root/"* ]]; then
       printf 'Shared cache resolves inside the checkout: %s\n' "$entry" >&2

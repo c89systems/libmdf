@@ -42,6 +42,9 @@ When `XDG_CACHE_HOME` or `HOME` selects a cache in this checkout, the same
 local ownership and symlink checks apply. An external alias into the checkout
 cannot serve as a shared cache. This also applies to individual shared
 toolchain collections, archives and locks.
+Shared cache validation uses GNU `realpath -m` to resolve aliases even for
+missing entries. On macOS, `brew install coreutils` provides `grealpath`,
+which the helper selects before the system `realpath`.
 Linux compiler collections resolve under `~/.cache/cpkt/toolchains/roots/` by
 default; dependency archives use `~/.cache/cpkt/deps/`. Clang/LLVM and the
 developer-prepared osxcross/Apple SDK remain workstation prerequisites.
