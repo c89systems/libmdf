@@ -2249,6 +2249,8 @@ static int test_wrap_progress(void)
         {"*see `x`**bold** and more* next", "seexboldandmorenext"},
         {"*foo _`x` baz* next", "fooxbaznext"},
         {"*foo _`x` baz_ end* next", "fooxbazendnext"},
+        {"_foo _bar*baz* end", "foobarbazend"},
+        {"_foo __bar*baz* end", "foobarbazend"},
         {"__See：__重要__, please__ end", "See：重要,pleaseend"},
         {"__See Note：____bold__ end", "SeeNote：boldend"},
         {"**Note:***both*** text** end", "Note:bothtextend"},
@@ -2286,7 +2288,7 @@ static int test_wrap_progress(void)
         {"***2 * 3 = 6***", "2*3=6"}
     };
     static const int margins[][2] = {{0, 1}, {1, 1}, {2, 1}, {0, 0}};
-    static const int columns[] = {3, 4, 5, 6, 7, 8, 12, 20, 40, 80, 100, 120};
+    static const int columns[] = {3, 4, 5, 6, 7, 8, 9, 12, 20, 40, 80, 100, 120};
     mdf_options opts;
     char input[160];
     size_t p;
@@ -2318,6 +2320,12 @@ static int test_wrap_progress(void)
                 for (level = 1; level <= 6; level++)
                     for (p = 0; p < sizeof(quotes) / sizeof(quotes[0]); p++)
                         if (check_heading_after_quote(&opts, quotes[p], level)) return 1;
+                /* The same nine usable columns must fit both path segments
+                 * regardless of how many margin columns surround them. */
+                if (columns[c] >= 9 &&
+                    (check_wrap_progress(&opts, "- `(abc)/foo/bar`\n\nEND", "-(abc)/foo/barEND") ||
+                     check_wrap_progress(&opts, "- `[abc]/foo/bar`\n\nEND", "-[abc]/foo/barEND") ||
+                     check_wrap_progress(&opts, "- `{abc}/foo/bar`\n\nEND", "-{abc}/foo/barEND"))) return 1;
                 if (check_wrap_progress(&opts, "**Use _**[docs](url) next\n\nEND",
                                         opts.osc8 ? "Use_docsnextEND" : "Use_docs(url)nextEND") ||
                     check_wrap_progress(&opts, "*see (**[link](url)**) now*.\n\nEND",

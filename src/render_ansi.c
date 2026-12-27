@@ -4367,7 +4367,6 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
         /* An unmatched opener, including one before a partially marked
          * address, follows normal streamed emphasis. The space commits
          * this word now, even when the style continues to the block end. */
-        if (impl->inline_emph_nested_count > 0) impl->inline_emph_nested_committed = 1;
         return ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) == 0 ? 1 : -1;
     }
     /* A real space settles a closed span at the current width. Only the
@@ -5015,8 +5014,11 @@ static int ansi_write_inline_code_wrapped(mdf_impl *impl, mdf_sink *sink, const 
      * Only the prefix actually emitted can rule out gaining room by wrapping. */
     prefix_width = ansi_current_rendered_prefix_width(impl);
     allow_prefix_overflow = limit > 0 && impl->ansi_col > 0 && impl->ansi_col == prefix_width;
-    preserve_prefix_line = allow_prefix_overflow && prefix_width > 2 &&
-                           len > 0 && (text[0] == '(' || text[0] == '[' || text[0] == '{');
+    /* Margins occupy columns but do not turn a simple bullet into a
+     * longer structural prefix. Keep delimiter wrapping for either inset. */
+    preserve_prefix_line = allow_prefix_overflow && len > 0 &&
+                           (text[0] == '(' || text[0] == '[' || text[0] == '{') &&
+                           ansi_continuation_prefix_width(impl) > 2;
     style_open = 0;
     if (limit <= 0 || impl->ansi_col == 0 || preserve_prefix_line ||
         impl->ansi_col + (int)visible_cols(text, len) <= limit) {
@@ -7670,12 +7672,20 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
     return 0;
 }
 
-/* Links and code leave no word behind. Keep their delimiter context
- * for one character and never recover an opener across emitted content. */
-static void ansi_note_emphasis_item(mdf_impl *impl, unsigned char left)
+/* A style transition can commit a word just as a space can. Record
+ * this before saving or restoring a parent so recovery never moves a
+ * marker past content that has already reached the sink. */
+static void ansi_commit_nested_content(mdf_impl *impl)
 {
     if (impl->inline_emph_nested_count > 0) impl->inline_emph_nested_committed = 1;
     if (impl->inline_emph_parent_count > 0) impl->inline_emph_parent_committed = 1;
+}
+
+/* Links and code leave no word behind. Keep their delimiter context
+ * for one character. */
+static void ansi_note_emphasis_item(mdf_impl *impl, unsigned char left)
+{
+    ansi_commit_nested_content(impl);
     impl->inline_emph_streaming = ANSI_EMPH_AFTER_ITEM;
     impl->ansi_emph_left = left;
 }
@@ -8560,8 +8570,12 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
     /* Include the one trailing mark in layout before a nested style
      * closes, even though its bytes will follow the style reset. */
     reserve = impl->inline_url_punct && ansi_terminal_link_wrap(impl);
-    if (reserve && impl->inline_emph_streaming >= 2) return ansi_flush_word_reserved(impl, sink, reserve);
-    if (impl->inline_emph_streaming >= 2) return ansi_flush_word(impl, sink);
+    if (impl->inline_emph_streaming >= 2) {
+        if (impl->inline_emph_nested_count && ansi_emphasis_has_content(impl))
+            ansi_commit_nested_content(impl);
+        if (reserve) return ansi_flush_word_reserved(impl, sink, reserve);
+        return ansi_flush_word(impl, sink);
+    }
     if (impl->emph_word.len == 0) {
         if (impl->emph_word.truncated && impl->inline_emph_after_word) {
             if (ansi_flush_word(impl, sink) != 0) return -1;
@@ -9152,7 +9166,7 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
         if (c == ' ' || c == '\t' || c == '\n') {
             /* Commit only this word. Once it reaches the sink, unmatched
              * nested openers cannot be reinserted before earlier content. */
-            if (impl->word.len > 0) impl->inline_emph_nested_committed = 1;
+            if (ansi_emphasis_has_content(impl)) ansi_commit_nested_content(impl);
             if (ansi_handle_visible_space(impl, sink) != 0) return -1;
             impl->ansi_prev_char = ' ';
             return 0;

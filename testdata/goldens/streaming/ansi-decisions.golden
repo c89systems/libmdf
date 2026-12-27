@@ -468,3 +468,6 @@
  {5, 11, 11}, {"foo", " ", "bar", " ", "baz", "\n"}},
 {"*foo _[bar](x) baz*", 80, 0, 0, 0,
  {5, 14, 14, 14, 15}, {"foo", " ", "bar", " ", "(x)", " ", "baz", "\n"}},
+/* Opening the third style commits bar. Recovery cannot prefix end. */
+{"_foo _bar*baz* end", 80, 0, 0, 0,
+ {5, 10, 10, 14}, {"foo", " ", "bar", "baz", " ", "end", "\n"}},

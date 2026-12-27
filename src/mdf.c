@@ -1574,11 +1574,37 @@ static int deck_write_shell_start(mdf_renderer *self,
     return 0;
 }
 
+/* The HTML renderer escapes text and wraps runs within a linked heading
+ * in their own spans. Only the matching outer close ends the heading. */
+static size_t deck_heading_length(const char *html, size_t len)
+{
+    size_t pos;
+    size_t depth;
+
+    /* Both callers already matched the opening heading tag. */
+    pos = 1;
+    depth = 1;
+    while (pos < len) {
+        const char *tag;
+
+        tag = (const char *)memchr(html + pos, '<', len - pos);
+        if (tag == NULL) break;
+        pos = (size_t)(tag - html);
+        if (len - pos >= 6 && memcmp(tag, "<span", 5) == 0 && (tag[5] == ' ' || tag[5] == '>')) {
+            depth++;
+        } else if (len - pos >= 7 && memcmp(tag, "</span>", 7) == 0) {
+            if (--depth == 0) return pos + 7;
+        }
+        pos++;
+    }
+    return 0;
+}
+
 static int deck_find_top_heading_end(const deck_slide *slide, size_t *header_end)
 {
     const char *start;
     const char *gt;
-    const char *close;
+    size_t heading_len;
     const char heading_open[] = "<span class=\"mdf-heading\"";
     size_t open_len;
     size_t off;
@@ -1612,42 +1638,35 @@ static int deck_find_top_heading_end(const deck_slide *slide, size_t *header_end
         gt[1 + marker_len] != ' ') {
         return 0;
     }
-    close = strstr(gt + 1, "</span>");
-    if (close == NULL || close < start || (size_t)(close - slide->html) >= slide->html_len) {
-        return 0;
-    }
-    *header_end = (size_t)(close - slide->html) + strlen("</span>");
+    heading_len = deck_heading_length(start, slide->html_len - off);
+    if (heading_len == 0) return 0;
+    *header_end = off + heading_len;
     return 1;
 }
 
 static int deck_write_body_html(mdf_sink *sink, const char *html, size_t len)
 {
     const char heading_open[] = "<span class=\"mdf-heading\"";
-    const char heading_close[] = "</span>";
     const size_t heading_open_len = sizeof(heading_open) - 1;
-    const size_t heading_close_len = sizeof(heading_close) - 1;
     size_t pos;
 
     pos = 0;
     while (pos < len) {
         if (len - pos >= heading_open_len && memcmp(html + pos, heading_open, heading_open_len) == 0) {
-            const char *close;
-            size_t heading_end;
+            size_t heading_len;
 
-            close = strstr(html + pos, heading_close);
-            if (close != NULL && (size_t)(close - html) < len) {
-                heading_end = (size_t)(close - html) + heading_close_len;
-                if (mdf_write_all(sink, html + pos, heading_end - pos) != 0) return -1;
-                pos = heading_end;
-                while (pos < len &&
-                       (html[pos] == ' ' ||
-                        html[pos] == '\t' ||
-                        html[pos] == '\n' ||
-                        html[pos] == '\r')) {
-                    pos++;
-                }
-                continue;
+            heading_len = deck_heading_length(html + pos, len - pos);
+            if (!heading_len) return mdf_write_all(sink, html + pos, len - pos);
+            if (mdf_write_all(sink, html + pos, heading_len) != 0) return -1;
+            pos += heading_len;
+            while (pos < len &&
+                   (html[pos] == ' ' ||
+                    html[pos] == '\t' ||
+                    html[pos] == '\n' ||
+                    html[pos] == '\r')) {
+                pos++;
             }
+            continue;
         }
         {
             const char *found;

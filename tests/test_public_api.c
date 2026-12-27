@@ -1921,7 +1921,15 @@ int main(int argc, char **argv)
                            "\n"
                            "### Third-Level Slide Header\n"
                            "\n"
-                           "Third-level body.\n",
+                           "Third-level body.\n\n"
+                           "---\n\n"
+                           "# [Important](https://a) heading\n\n"
+                           "Body.\n\n"
+                           "## [a **bold** z](y) tail\n\n"
+                           "More.\n\n"
+                           "---\n\n"
+                           "### [a **bold** z](y)[two](z) final\n\n"
+                           "Last.\n",
                            &out);
     fails += expect(st == MDF_OK && out != NULL, "html deck lower heading render succeeds");
     fails += expect(out != NULL &&
@@ -1929,6 +1937,11 @@ int main(int argc, char **argv)
                     strstr(out, ">## Second-Level Slide Header</span></div><div class=\"mdf-slide-body\"") != NULL &&
                     strstr(out, ">### Third-Level Slide Header</span></div><div class=\"mdf-slide-body\"") != NULL,
                     "html deck promotes lower-level first headings to slide headers");
+    fails += expect(out != NULL &&
+                    strstr(out, ">Important</span></a> heading</span></div><div class=\"mdf-slide-body\"") != NULL &&
+                    strstr(out, ">z</span></a> tail</span><span style=") != NULL &&
+                    strstr(out, ">two</span></a> final</span></div><div class=\"mdf-slide-body\"") != NULL,
+                    "deck header and body boundaries follow the outer heading span across styled links");
     inst->string_free(inst, out);
     out = NULL;
     inst->destroy(inst);
