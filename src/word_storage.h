@@ -25,6 +25,7 @@ typedef struct mdf_word_storage {
     int truncated;
     mdf_status status;
     size_t head_offset; /* Start of the current whitespace-delimited prefix. */
+    size_t previous_url_offset; /* Start of the first address before a later space. */
     unsigned char head[8]; /* Lexical prefix, even at smaller word limits. */
     unsigned short space_prefix;
     unsigned char head_len;

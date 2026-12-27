@@ -167,8 +167,10 @@ space keeps the following text in the same layout word. This includes Unicode
 spaces such as U+2003, U+202F and U+3000, plus line and paragraph separators
 U+2028 and U+2029. In plain mode the input filter strips C1 controls, including
 U+0085, before parsing. Markdown styling and address recognition restart
-after visible whitespace. The joined text
-shares one word budget. A dotted path such as
+after visible whitespace. The joined text shares one word budget. When
+ordinary text before an address exceeds the content width, complete rows
+of that text still wrap with their margins. The remaining text stays
+attached to the address for terminal autowrap. A dotted path such as
 `example.com/docs` wraps as ordinary text. Use `<https://example.com/docs>`
 to request an explicit link.
 With both margins zero, ordinary words that fit the terminal width on

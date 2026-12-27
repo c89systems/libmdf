@@ -643,6 +643,46 @@ static int ansi_url_first_chunk_limit(mdf_impl *impl, int limit)
     return remaining > 0 && remaining < limit ? remaining : limit;
 }
 
+/* Unicode whitespace restarts URL recognition within a single layout
+ * word. Hard-wrap complete rows of ordinary text before the address.
+ * Keep the last piece joined to the URL and charge the word only once. */
+static int ansi_wrap_before_url(mdf_impl *impl, mdf_sink *sink, mdf_text_view *text,
+                                const char *style, size_t lead)
+{
+    while (lead && impl->opts.width > 0) {
+        size_t split;
+        int limit;
+
+        limit = ansi_url_first_chunk_limit(impl, ansi_word_content_limit(impl));
+        split = ansi_source_rune_split(impl, mdf_text_slice(*text, 0, lead), limit);
+        if (!split || split == lead) break;
+        if (ansi_emit_text(impl, sink, mdf_text_slice(*text, 0, split), style, 0) != 0) return -1;
+        if (style && *style && MDF_ANSI_STYLED(impl)) impl->ansi_pending_style_reset = 1;
+        if (ansi_emit_newline(impl, sink) != 0) return -1;
+        *text = mdf_text_slice(*text, split, text->len - split);
+        lead -= split;
+    }
+    return 0;
+}
+
+static size_t ansi_url_lead(mdf_text_view text)
+{
+    const mdf_word_storage *word;
+    size_t start;
+
+    word = text.parts[0].word;
+    if (!word || word->emitted_url) return 0;
+    start = word->previous_url ? word->previous_url_offset : word->head_offset;
+    if (start <= text.parts[0].offset || start - text.parts[0].offset >= text.len) return 0;
+    return start - text.parts[0].offset;
+}
+
+static int ansi_emit_terminal_word(mdf_impl *impl, mdf_sink *sink, mdf_text_view text, const char *style)
+{
+    if (ansi_wrap_before_url(impl, sink, &text, style, ansi_url_lead(text)) != 0) return -1;
+    return ansi_emit_text(impl, sink, text, style, 1);
+}
+
 static int ansi_write_split_source_full_width(mdf_impl *impl, mdf_sink *sink, mdf_text_view text)
 {
     size_t off;
@@ -656,7 +696,7 @@ static int ansi_write_split_source_full_width(mdf_impl *impl, mdf_sink *sink, md
     }
     url_like = ansi_source_is_url_like(impl, text);
     if (url_like && ansi_terminal_link_wrap(impl)) {
-        return ansi_emit_text(impl, sink, text, NULL, 1);
+        return ansi_emit_terminal_word(impl, sink, text, NULL);
     }
     if (url_like) limit = ansi_url_first_chunk_limit(impl, limit);
     remaining_cols = ansi_source_columns(impl, text);
@@ -735,7 +775,7 @@ static int ansi_write_styled_split_source_full_width(mdf_impl *impl, mdf_sink *s
     int url_like;
 
     url_like = ansi_source_is_url_like(impl, text);
-    if (url_like && ansi_terminal_link_wrap(impl)) return ansi_emit_text(impl, sink, text, style, 1);
+    if (url_like && ansi_terminal_link_wrap(impl)) return ansi_emit_terminal_word(impl, sink, text, style);
     limit = ansi_word_content_limit(impl);
     if (limit <= 0) {
         if (ansi_emit_styled_prefix(impl, sink, style) != 0) return -1;
@@ -2930,6 +2970,7 @@ static int ansi_emit_styled_source_reset_suffix(mdf_impl *impl, mdf_sink *sink, 
     int terminal_url;
 
     terminal_url = ansi_terminal_link_wrap(impl) && ansi_source_is_url_like(impl, text);
+    if (terminal_url && ansi_wrap_before_url(impl, sink, &text, style, ansi_url_lead(text)) != 0) return -1;
     style_len = (style == NULL || !MDF_ANSI_STYLED(impl)) ? 0 : strlen(style);
     prefix_reset_len = style_len && impl->quote_text_open ? 4 : 0;
     reset_len = MDF_ANSI_STYLED(impl) ? 4 : 0;
@@ -3797,7 +3838,7 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
         impl->ansi_pending_style_reset = 1;
     } else if (ansi_terminal_link_wrap(impl) &&
                ansi_word_contains_url(&impl->word)) {
-        if (ansi_emit_text(impl, sink, mdf_text_word(&impl->word), NULL, 1) != 0) {
+        if (ansi_emit_terminal_word(impl, sink, mdf_text_word(&impl->word), NULL) != 0) {
             impl->ansi_flushing_word = 0;
             return -1;
         }
@@ -8197,10 +8238,20 @@ static int ansi_try_attached_word(mdf_impl *impl, mdf_sink *sink, const char *st
         if (!impl->ansi_pending_space && ansi_emit_newline(impl, sink) != 0) return -1;
     }
     if (terminal_url) {
+        size_t lead;
+
+        /* If even the plain and styled text before the address cannot
+         * share a row, let the ordinary style boundary separate them. */
+        lead = ansi_url_lead(text);
+        if (lead && !ansi_word_contains_url(&impl->word) &&
+            ansi_word_needs_split(impl, ansi_pending_word_columns(impl) +
+                                  ansi_source_columns(impl, mdf_text_slice(text, 0, lead)))) return 0;
         /* An emphasis opener inside an address is already literal. Any
          * style reaching this decision encloses the following text. */
         ansi_clear_final_emphasis(impl);
         if (ansi_flush_space_before_url(impl, sink, columns, plain, text) != 0) return -1;
+        lead = ansi_word_contains_url(&impl->word) ? ansi_url_lead(plain) : plain.len;
+        if (ansi_wrap_before_url(impl, sink, &plain, NULL, lead) != 0) return -1;
     } else if (ansi_flush_pending_space_only_for(impl, sink, columns) != 0) return -1;
     if (ansi_emit_attached_sources(impl, sink, plain, style, text, terminal_url) != 0) return -1;
     if (!terminal_url) {

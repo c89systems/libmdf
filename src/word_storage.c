@@ -71,7 +71,8 @@ size_t mdf_word_layout_url_prefix(const mdf_word_storage *word, size_t end)
 {
     size_t n;
 
-    if (word->previous_url) return word->previous_url;
+    if (word->previous_url)
+        return end >= word->previous_url_offset + word->previous_url ? word->previous_url : 0;
     if (end <= word->head_offset) return 0;
     n = end - word->head_offset;
     if (n > word->head_len) n = word->head_len;
@@ -116,8 +117,10 @@ static void word_note_syntax(mdf_word_storage *word, unsigned char byte, size_t 
         word->space_prefix = space > 0 ? (unsigned short)space : 0;
     }
     if (byte == ' ' || byte == '\t' || space < 0) {
-        if (!word->previous_url)
+        if (!word->previous_url) {
             word->previous_url = (unsigned char)mdf_word_layout_url_prefix(word, offset);
+            word->previous_url_offset = word->head_offset;
+        }
         word->head_offset = offset + 1;
         word->head_len = 0;
         word->past_head = 0;
@@ -294,6 +297,7 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
     word->space_prefix = 0;
     word->head_offset = 0;
     word->previous_url = 0;
+    word->previous_url_offset = 0;
     word->has_question = 0;
     word->numeric_colon = 0;
     word->non_ascii = 0;

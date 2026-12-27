@@ -3660,6 +3660,68 @@ static int test_unclosed_url_label(void)
     return fails;
 }
 
+static int test_text_before_terminal_url(void)
+{
+    static const struct {
+        const char *input;
+        int width;
+        const char *rows[12];
+        size_t count;
+    } cases[] = {
+        {"abcdefghijklmnop\342\200\203https://a.com", 8,
+         {"  ", "abcdef", "\n", "  ", "ghijkl", "\n", "  ", "mnop\342\200\203https://a.com"}, 8},
+        {"abcdefghijklmnop\302\240www.example.org\302\240z", 10,
+         {"  ", "abcdefgh", "\n", "  ", "ijklmnop", "\n", "  ", "\302\240www.example.org\302\240z"}, 8},
+        {"界界界界\342\200\257ftp://host/file", 9,
+         {"  ", "界界界", "\n", "  ", "界\342\200\257ftp://host/file"}, 5},
+        {"short\302\240https://a.com", 8, {"  ", "short\302\240https://a.com"}, 2},
+        {"abcdefghijk&nbsp;https://a.com", 8,
+         {"  ", "abcdef", "\n", "  ", "ghijk https://a.com"}, 5}
+    };
+    mdf_options opts;
+    mdf_sink sink;
+    capture cap;
+    size_t i;
+    int spooled;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.margin_left = 2;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char expected[128];
+        size_t j;
+
+        opts.width = cases[i].width;
+        expected[0] = '\0';
+        for (j = 0; j < cases[i].count; j++) strcat(expected, cases[i].rows[j]);
+        for (spooled = 0; spooled <= 1; spooled++) {
+            mdf *inst;
+
+            memset(&cap, 0, sizeof(cap));
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+            if (spooled) fails += expect(mdf_set_word_buffer(inst, 3, 0) == MDF_OK, "split URL cache windows");
+            fails += feed_bytewise(inst, &sink, &cap, cases[i].input);
+            fails += expect(!cap.write_count && !cap.trace_count, "joined URL awaits its word boundary");
+            fails += feed_checked_byte(inst, &sink, &cap, " ");
+            if (!spooled) fails += expect_write_sequence(&cap, cases[i].rows, cases[i].count, cases[i].input);
+            fails += expect_output_equals(&cap, expected, cases[i].input);
+            fails += expect_trace_matches_writes(&cap, cases[i].input);
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, cases[i].input);
+            fails += expect_trace_matches_writes(&cap, cases[i].input);
+            inst->destroy(inst);
+            capture_free(&cap);
+        }
+    }
+    return fails;
+}
+
 static int test_url_markers(void)
 {
     static const struct {
@@ -10676,6 +10738,11 @@ static int test_inline_layout_decisions(void)
         const char *writes[12];
         size_t initial, resolved, total;
     } cases[] = {
+        {"*abcdefghi\342\200\203https://a.com*", " ", "", 8, 2, 0, 1,
+         {"  ", "\033[3m\033[34mabcdef", "\033[0m", "\n", "  ",
+          "\033[3m\033[34mghi\342\200\203https://a.com\033[0m", "\n"}, 0, 6, 7},
+        {"abcdefghi\302\240*https://a.com*", " ", "", 8, 2, 0, 1,
+         {"  ", "abcdef", "\n", "  ", "ghi\302\240\033[3m\033[34mhttps://a.com", "\033[0m", "\n"}, 0, 5, 7},
         {"**See (**``[a](link)`", "`", "**) now** end", 80, 0, 0, 1,
          {"\033[1m\033[1;37mSee", " ", "(", "\033[0m\033[35m[a](link)",
           "\033[0m\033[1m\033[1;37m)", " ", "now", "\033[0m ", "end", "\n"}, 3, 4, 10},
@@ -13213,6 +13280,7 @@ int main(int argc, char **argv)
     }
     fails += test_markup_after_emphasis();
     fails += test_unclosed_url_label();
+    fails += test_text_before_terminal_url();
     fails += test_url_markers();
     fails += test_url_transitions();
     fails += test_styled_url_boundaries();
