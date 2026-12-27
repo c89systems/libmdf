@@ -23,3 +23,11 @@ __Use *__ here
 **See (**Note:** read this) carefully** now
 
 __See （__Note:__ read） now__ end
+
+*a **b ***c*** d** e* f
+
+*a **2 * 3** e* f
+
+_a __b ___界___ d__ e_ f
+
+*a **2 * 3** e* f

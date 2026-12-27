@@ -311,6 +311,13 @@ and `f` is plain. In `*a **b ***c*** d** e* f`, the space before the
 triple run rules out a closer. The renderer counts the opening markers
 and starts the third span at `c`. It saves the enclosing marker, its count
 and whether that span crossed a space. It retains no extra text for nesting.
+In `*a **b ***c*** d** e* f`, a nonbreaking space after `b` also permits
+a third span. The second star commits `b` and the space. The following
+`c` still shares their word budget. In `*a **2 * 3** e* f`, whitespace
+on the right makes the star literal. A split UTF-8 character uses the
+same four-byte lookahead as other emphasis decisions. When both spaces
+are nonbreaking, `2 * 3` remains one word.
+
 Inside emphasis, an entity-shaped suffix such as `&amp;` stays literal.
 Its terminating semicolon does not start a nested style.
 After an earlier word has streamed, the space or end of input in

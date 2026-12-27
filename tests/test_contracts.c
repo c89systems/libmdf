@@ -2257,6 +2257,11 @@ static int test_wrap_progress(void)
         {"***abc**（def）* rest", "abc（def）rest"},
         {"***Wait!**” b* next", "Wait!”bnext"},
         {"*2 * 3 = 6* rest", "2*3=6rest"},
+        {"*a **b\302\240***c*** d** e* f", "ab\302\240cdef"},
+        {"_a __b\342\200\257___界___ d__ e_ f", "ab\342\200\257界def"},
+        {"*a **2 *\302\2403** e* f", "a2*\302\2403ef"},
+        {"*a **2\302\240*\302\2403** e* f", "a2\302\240*\302\2403ef"},
+        {"_a __2 _\343\200\2003__ e_ f", "a2_\343\200\2003ef"},
         {"_a _ b_ rest", "a_brest"},
         {"*one two ** three* rest", "onetwo**threerest"},
         {"***2 * 3 = 6***", "2*3=6"}
@@ -2442,6 +2447,13 @@ static int test_punctuation_and_attached_wrapping(void)
          {"\033[3m\033[34mSee", " ", "hello!", "\033[0m ", "next", "\n"}},
         {"***2 * 3 = 6***", 80, 11,
          {"\033[1m\033[3m\033[1;35m2", " ", "*", " ", "3", " ", "=", " ", "6", "\033[0m", "\n"}},
+        {"*a **b\302\240***c*** d** e* f", 80, 11,
+         {"\033[3m\033[34ma", " ", "\033[0m\033[1m\033[3m\033[1;35mb\302\240",
+          "\033[0m\033[1m\033[3m\033[1;35mc", "\033[0m\033[1m\033[3m\033[1;35m ", "d",
+          "\033[0m\033[3m\033[34m ", "e", "\033[0m ", "f", "\n"}},
+        {"*a **2 *\302\2403** e* f", 80, 10,
+         {"\033[3m\033[34ma", " ", "\033[0m\033[1m\033[3m\033[1;35m2", " ", "*\302\2403",
+          "\033[0m\033[3m\033[34m ", "e", "\033[0m ", "f", "\n"}},
         {"***2 ** 3***", 80, 7,
          {"\033[1m\033[3m\033[1;35m2", " ", "**", " ", "3", "\033[0m", "\n"}},
         {"***2 *", 80, 5, {"\033[1m\033[3m\033[1;35m2", " ", "*", "\033[0m", "\n"}},
@@ -2803,7 +2815,8 @@ static int test_interrupted_inline_decisions(void)
         "a*b*cdefgh*ij*&am", "a*b*cdefgh**", "https://x*y*/z(", "*a **b _c", "*a **b _c_",
         "*a __b ***", "*p foo__bar__", "*one**two words*", "*[link](url)", "*[link](url)*",
         "_see https://x/a*b*c\302", "*[x](url)**text*", "**Note:***important*\342\200", "__snake_",
-        "**Note:***", "**Note:****", "**See (**"
+        "**Note:***", "**Note:****", "**See (**",
+        "*a **b\302\240*", "*a **b\302\240***\347\225", "*a **2 *\302", "_a __2 _\343\200"
     };
     static const char *const writes[] = {"next", "\n"};
     mdf_options opts;
@@ -7366,6 +7379,12 @@ static int test_punctuation_token_boundaries(void)
          {"See", " ", "(", "Note:", " ", "read", " ", "this)", " ", "carefully", " ", "now", "\n"}, 13, 6, 1},
         {"**See abc(**Note:** read) now** end", 3,
          {"See", " ", "abc", " ", "rea", " ", "now", " ", "end", "\n"}, 10, 6, 1},
+        {"*a **b\302\240***c*** d** e* f", 3,
+         {"a", " ", "b\302\240", " ", "d", " ", "e", " ", "f", "\n"}, 10, 3, 1},
+        {"*a **b\302\240***c*** d** e* f", 1,
+         {"a", " ", "b", " ", "d", " ", "e", " ", "f", "\n"}, 10, 3, 1},
+        {"*a **2 *\302\2403** e* f", 3,
+         {"a", " ", "2", " ", "*\302\240", " ", "e", " ", "f", "\n"}, 10, 3, 1},
         {"**Note:***important*” text", 80, {"Note:", "important”", " ", "text", "\n"}, 5, 10, 1},
         {"__snake_case__ now plain", 80, {"snake_case", " ", "now", " ", "plain", "\n"}, 6, 15, 1},
         {"__hello _world___ next", 80, {"hello", " ", "world", " ", "next", "\n"}, 6, 8, 1},
@@ -10216,6 +10235,8 @@ static int test_html_inline_boundaries(void)
                                  "__See *foo_bar* now__ next\n\n"
                                  "**Note:****bold** end\n\n"
                                  "**See (**Note:** read this) carefully** now\n\n"
+                                 "*a **b\302\240***c*** d** e* f\n\n"
+                                 "*a **2 *\302\2403** e* f\n\n"
                                  "> foo *bar\n# title\nbody\n\n"
                                  "> prior **strong\n> ### Inside\n> Text\n\n"
                                  "> start *first\n#tag* end\n";
@@ -10255,6 +10276,14 @@ static int test_html_inline_boundaries(void)
                                  "<span style=\"color:rgb(229,229,229);font-weight:700;\"> read this) carefully</span>"
                                  "<span style=\"color:rgb(220,220,220);\"> now</span>",
                                  "HTML nested strong suspends and restores the enclosing style");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">b\302\240c d</span>"
+                                 "<span style=\"color:rgb(59,156,255);font-style:italic;\"> e</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> f</span>",
+                                 "HTML resumes both enclosing styles after a nonbreaking space");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">2 *\302\2403</span>"
+                                 "<span style=\"color:rgb(59,156,255);font-style:italic;\"> e</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> f</span>",
+                                 "HTML keeps the multiplication marker in the enclosing style");
         capture_free(&cap);
     }
     return fails;
@@ -10597,6 +10626,14 @@ static int test_inline_layout_decisions(void)
          {"Note:", "both", " ", "now", "\n"}, 1, 1, 5},
         {"***2 *", " ", "3 = 6***", 80, 0, 0, 0,
          {"2", " ", "*", " ", "3", " ", "=", " ", "6", "\n"}, 1, 3, 10},
+        {"*a **b\302\240*", "*", "*c*** d** e* f", 80, 0, 0, 0,
+         {"a", " ", "b\302\240", "c", " ", "d", " ", "e", " ", "f", "\n"}, 1, 3, 11},
+        {"*a **b\302\240_\347\225", "\214", "_ d** e* f", 80, 0, 0, 0,
+         {"a", " ", "b\302\240", "界", " ", "d", " ", "e", " ", "f", "\n"}, 1, 3, 11},
+        {"*a **2 *\302", "\240", "3** e* f", 80, 0, 0, 0,
+         {"a", " ", "2", " ", "*\302\2403", " ", "e", " ", "f", "\n"}, 3, 3, 10},
+        {"*a **2\302\240*\302", "\240", "3** e* f", 80, 0, 0, 0,
+         {"a", " ", "2\302\240*\302\2403", " ", "e", " ", "f", "\n"}, 1, 1, 8},
         {"***2 **", " ", "3***", 80, 0, 0, 0,
          {"2", " ", "**", " ", "3", "\n"}, 1, 3, 6},
         {"***2 ***", " ", "3***", 80, 0, 0, 0,
@@ -12372,6 +12409,12 @@ static int test_inline_token_splits(void)
         "**Use _**[docs](url) next", "__Use *__[docs](url) next", "*Use _*[docs](url) next",
         "**Use _**[docs] next", "**Use _**[docs", "*a **b _**[docs](url) c* end",
         "*2 * 3 = 6* rest", "_a _ b_ rest", "*one two * three* rest",
+        "*a **b\302\240***c*** d** e* f", "_a __b\342\200\257___界___ d__ e_ f",
+        "*a **2 *\302\2403** e* f", "_a __2 _\343\200\2003__ e_ f",
+        "*a **2\302\240*\302\2403** e* f", "*a **2 * 3** e* f",
+        "*a **b ***界*** d** e* f", "*a **2 **\342\200\2113** e* f",
+        "*a **b\302\240_** c* end", "*a **b\302\240_界_ c** d* end",
+        "*a **b\302\240***😀*** d** e* f", "*a **2\302\240* 3** e* f",
         "***abc**(def)* rest", "***abc*(def)** rest", "***abc**（def）* rest",
         "***abc**{def}* rest", "***abc**[def]* rest", "***Use:**(yes)** now*** end",
         "***see (**$10**) last*** end", "***see (*$10*) last*** end",
@@ -12400,6 +12443,12 @@ static int test_inline_token_splits(void)
         "Use _docs (url) next\n", "Use *docs (url) next\n", "Use _docs (url) next\n",
         "Use _[docs] next\n", "Use _[docs\n", "a b _docs (url) c end\n",
         "2 * 3 = 6 rest\n", "a _ b rest\n", "one two * three rest\n",
+        "a b\302\240c d e f\n", "a b\342\200\257界 d e f\n",
+        "a 2 *\302\2403 e f\n", "a 2 _\343\200\2003 e f\n",
+        "a 2\302\240*\302\2403 e f\n", "a 2 * 3 e f\n",
+        "a b 界 d e f\n", "a 2 **\342\200\2113 e f\n",
+        "a b\302\240_ c end\n", "a b\302\240界 c d end\n",
+        "a b\302\240😀 d e f\n", "a 2\302\240* 3 e f\n",
         "abc(def) rest\n", "abc(def) rest\n", "abc（def） rest\n",
         "abc{def} rest\n", "abc[def] rest\n", "Use:(yes) now end\n",
         "see ($10) last end\n", "see ($10) last end\n",
@@ -12471,6 +12520,60 @@ static int test_inline_token_splits(void)
         }
     }
     return fails;
+}
+
+/* Cross every non-ASCII delimiter space with both choices of marker
+ * at all three levels. A space changes flanking but is still visible
+ * inside the word, including on both sides of a literal operator. */
+static int test_nested_emphasis_spaces(void)
+{
+    static const char *const spaces[] = {
+        "\302\240", "\341\232\200", "\342\200\200", "\342\200\201",
+        "\342\200\202", "\342\200\203", "\342\200\204", "\342\200\205",
+        "\342\200\206", "\342\200\207", "\342\200\210", "\342\200\211",
+        "\342\200\212", "\342\200\257", "\342\201\237", "\343\200\200"
+    };
+    mdf_options opts;
+    size_t i;
+    int styles;
+
+    mdf_options_init(&opts);
+    opts.width = 80;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    for (i = 0; i < sizeof(spaces) / sizeof(spaces[0]); i++) {
+        for (styles = 0; styles < 8; styles++) {
+            const char *space = spaces[i];
+            char outer = styles & 1 ? '*' : '_';
+            const char *inner = styles & 2 ? "**" : "__";
+            char marker = styles & 4 ? '*' : '_';
+            const char *triple = marker == '*' ? "***" : "___";
+            char body[4][32];
+            char expected[4][32];
+            char input[64];
+            size_t j;
+
+            sprintf(body[0], "b%s%sc%s d", space, triple, triple);
+            sprintf(expected[0], "a b%sc d e f\n", space);
+            sprintf(body[1], "2 %c%s3", marker, space);
+            sprintf(expected[1], "a 2 %c%s3 e f\n", marker, space);
+            sprintf(body[2], "2%s%c%s3", space, marker, space);
+            sprintf(expected[2], "a 2%s%c%s3 e f\n", space, marker, space);
+            sprintf(body[3], "b%s%c界%c d", space, marker, marker);
+            sprintf(expected[3], "a b%s界 d e f\n", space);
+            for (j = 0; j < sizeof(body) / sizeof(body[0]); j++) {
+                capture cap;
+                int fails;
+
+                sprintf(input, "%ca %s%s%s e%c f", outer, inner, body[j], inner, outer);
+                fails = expect(incremental_capture(&opts, input, 1, &cap) == MDF_OK && !cap.failed, input);
+                if (!fails) fails += expect_output_equals(&cap, expected[j], input);
+                fails += expect_trace_matches_writes(&cap, input);
+                capture_free(&cap);
+                if (fails) return fails;
+            }
+        }
+    }
+    return 0;
 }
 
 static int test_nested_emphasis_word_limits(void)
@@ -12975,6 +13078,7 @@ int main(int argc, char **argv)
     fails += test_punctuation_display_columns();
     fails += test_punctuation_and_attached_wrapping();
     fails += test_punctuation_token_boundaries();
+    fails += test_nested_emphasis_spaces();
     fails += test_punctuation_before_literal();
     fails += test_manual_dotted_word();
     fails += test_autolink_inside_attached_emphasis();
