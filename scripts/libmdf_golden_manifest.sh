@@ -164,6 +164,13 @@ emit_url_wrap_fixture url-wrap-frontmatter2 testdata/frontmatter2.md
 emit_url_wrap_fixture url-wrap-linkify testdata/future/linkify.md 40 80 100 120
 emit_url_wrap_fixture url-wrap-reflinks testdata/future/reflinks.md 40 80 100 120
 emit_styled_link_label_fixture styled-link-labels testdata/styled-link-labels.md
+# The opening parenthesis and five-column label fit together at width nine.
+for width in 6 7 8 9 20 40 80 100 120; do
+  emit_case "wrapped-link-labels.ansi.styled.w$width.margin-l2-r1" testdata/wrapped-link-labels.md \
+    --ansi -w "$width" --margin-left 2 --margin-right 1
+  emit_case "wrapped-link-labels.ansi.boring.w$width.margin-l2-r1" testdata/wrapped-link-labels.md \
+    --ansi --boring -w "$width" --margin-left 2 --margin-right 1
+done
 emit_url_wrap_fixture escaped-code-pipes testdata/table-corpus/escaped-code-pipes.md 40 80 100 120
 emit_html_deck escaped-code-pipes testdata/table-corpus/escaped-code-pipes.md
 

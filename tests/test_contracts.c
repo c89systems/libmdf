@@ -2220,6 +2220,7 @@ static int test_wrap_progress(void)
         {"[https://界́.com](x)", "https://界́.com"},
         {"https://a.com", "https://a.com"},
         {"[hello](x)", "hello"}, {"[**hello** there](x)", "hellothere"},
+        {"([hello](a))", "(hello"}, {"([a界́bc](a))", "(a界́bc"},
         {"*hello*", "hello"}, {"**a界́b**", "a界́b"}, {"one!two", "one!two"},
         {"abc", "abc"}, {"[abc](x)", "abc"}, {"a界c", "a界c"},
         {"__See *foo_bar* now__", "Seefoo_barnow"},
@@ -10575,6 +10576,12 @@ static int test_inline_layout_decisions(void)
         const char *writes[12];
         size_t initial, resolved, total;
     } cases[] = {
+        {"([hello](a", ")", ")", 8, 2, 1, 1,
+         {"  ", "(\033[4m\033[1;34mhell", "\033[0m", "\n",
+          "  ", "\033[4m\033[1;34mo", "\033[0m", "\n", "  ", "(\033[90ma\033[0m))", "\n"}, 0, 10, 11},
+        {"([a界́bc](a", ")", ")", 7, 2, 1, 1,
+         {"  ", "(\033[4m\033[1;34ma界́", "\033[0m", "\n",
+          "  ", "\033[4m\033[1;34mbc", "\033[0m", "\n", "  ", "(\033[90ma\033[0m))", "\n"}, 0, 10, 11},
         {"- [x]", " ", "a", 10, 2, 1, 0,
          {"  ", "-", " ", "[x]", " ", "a", "\n"}, 0, 4, 7},
         {"- [x] <https://a.com", ">", " next", 8, 2, 1, 0,

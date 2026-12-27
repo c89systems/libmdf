@@ -311,6 +311,24 @@ styled-link-labels.deck.slide-numbers.fade testdata/styled-link-labels.md --deck
 styled-link-labels.deck.boring testdata/styled-link-labels.md --deck --boring
 styled-link-labels.ansi.styled.w100.margin-l0-r0 testdata/styled-link-labels.md --ansi -w 100 --margin-left 0 --margin-right 0
 styled-link-labels.ansi.boring.w100.margin-l0-r0 testdata/styled-link-labels.md --ansi --boring -w 100 --margin-left 0 --margin-right 0
+wrapped-link-labels.ansi.styled.w6.margin-l2-r1 testdata/wrapped-link-labels.md --ansi -w 6 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.boring.w6.margin-l2-r1 testdata/wrapped-link-labels.md --ansi --boring -w 6 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.styled.w7.margin-l2-r1 testdata/wrapped-link-labels.md --ansi -w 7 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.boring.w7.margin-l2-r1 testdata/wrapped-link-labels.md --ansi --boring -w 7 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.styled.w8.margin-l2-r1 testdata/wrapped-link-labels.md --ansi -w 8 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.boring.w8.margin-l2-r1 testdata/wrapped-link-labels.md --ansi --boring -w 8 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.styled.w9.margin-l2-r1 testdata/wrapped-link-labels.md --ansi -w 9 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.boring.w9.margin-l2-r1 testdata/wrapped-link-labels.md --ansi --boring -w 9 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.styled.w20.margin-l2-r1 testdata/wrapped-link-labels.md --ansi -w 20 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.boring.w20.margin-l2-r1 testdata/wrapped-link-labels.md --ansi --boring -w 20 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.styled.w40.margin-l2-r1 testdata/wrapped-link-labels.md --ansi -w 40 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.boring.w40.margin-l2-r1 testdata/wrapped-link-labels.md --ansi --boring -w 40 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.styled.w80.margin-l2-r1 testdata/wrapped-link-labels.md --ansi -w 80 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.boring.w80.margin-l2-r1 testdata/wrapped-link-labels.md --ansi --boring -w 80 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.styled.w100.margin-l2-r1 testdata/wrapped-link-labels.md --ansi -w 100 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.boring.w100.margin-l2-r1 testdata/wrapped-link-labels.md --ansi --boring -w 100 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.styled.w120.margin-l2-r1 testdata/wrapped-link-labels.md --ansi -w 120 --margin-left 2 --margin-right 1
+wrapped-link-labels.ansi.boring.w120.margin-l2-r1 testdata/wrapped-link-labels.md --ansi --boring -w 120 --margin-left 2 --margin-right 1
 escaped-code-pipes.ansi.styled.w20.margin-l0-r0 testdata/table-corpus/escaped-code-pipes.md --ansi -w 20 --margin-left 0 --margin-right 0
 escaped-code-pipes.ansi.styled.w40.margin-l10-r10 testdata/table-corpus/escaped-code-pipes.md --ansi -w 40 --margin-left 10 --margin-right 10
 escaped-code-pipes.ansi.boring.w20.margin-l0-r0 testdata/table-corpus/escaped-code-pipes.md --ansi --boring -w 20 --margin-left 0 --margin-right 0

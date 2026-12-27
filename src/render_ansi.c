@@ -1330,22 +1330,41 @@ static int ansi_sim_emit_first_chunk_runes_ignoring_current_col(mdf_impl *impl, 
     return 0;
 }
 
-static int ansi_sim_emit_atoms(mdf_impl *impl, mdf_sink *sink, const ansi_sim_word *word, ansi_sim_style *active_style)
+/* Keep the plain prefix and styled label in one write per fitted chunk.
+ * The split point is a byte offset, but styles belong to individual atoms. */
+static int ansi_sim_emit_mixed_word(mdf_impl *impl, mdf_sink *sink, const ansi_sim_word *word,
+                                    ansi_sim_style *active_style, int split)
 {
     size_t i;
 
-    if ((word->has_url && ansi_terminal_link_wrap(impl)) ||
-        (word->atom_count > 1 && ansi_sim_atom_kind(&word->atoms[0]) == ANSI_SIM_PREFIX)) {
+    i = 0;
+    while (i < word->atom_count) {
         ansi_sim_style current_style;
         int opened_osc8;
+        size_t start;
+        size_t len;
 
+        if (i > 0) {
+            if (ansi_sim_style_switch(impl, sink, active_style, &ansi_sim_empty_style) != 0) return -1;
+            if (ansi_emit_newline(impl, sink) != 0) return -1;
+        }
         current_style = *active_style;
         opened_osc8 = 0;
         /* The margin is its own decision and shares the emission buffer. Emit
          * it before composing this mixed parenthesized-link decision. */
         if (ansi_ensure_left_margin(impl, sink) != 0 ||
             mdf_emit_buffer_reset(impl) != 0) return -1;
-        for (i = 0; i < word->atom_count; i++) {
+        start = word->atoms[i].off;
+        len = word->len - start;
+        if (split) {
+            int avail;
+
+            avail = impl->opts.width - impl->ansi_col;
+            /* Even a full structural prefix must allow one marked rune. */
+            len = ansi_rune_split_offset(word->buf + start, len, avail > 0 ? avail : 1);
+            if (!len) return -1;
+        }
+        for (; i < word->atom_count && word->atoms[i].off < start + len; i++) {
             const ansi_sim_atom *atom;
             const ansi_sim_style *target;
             ansi_sim_style target_style;
@@ -1376,11 +1395,17 @@ static int ansi_sim_emit_atoms(mdf_impl *impl, mdf_sink *sink, const ansi_sim_wo
             impl->ansi_osc8_active = 1;
             impl->ansi_osc8_pending_reopen = 0;
         }
-        if (word->has_url) ansi_update_url_output_state(impl, word->buf, word->len);
-        else ansi_update_visible_output_state(impl, word->buf, word->len);
+        if (word->has_url) ansi_update_url_output_state(impl, word->buf + start, len);
+        else ansi_update_visible_output_state(impl, word->buf + start, len);
         *active_style = current_style;
-        return 0;
     }
+    return 0;
+}
+
+static int ansi_sim_emit_atoms(mdf_impl *impl, mdf_sink *sink, const ansi_sim_word *word, ansi_sim_style *active_style)
+{
+    size_t i;
+
     i = 0;
     while (i < word->atom_count) {
         const ansi_sim_style *target;
@@ -1502,7 +1527,10 @@ static int ansi_sim_flush_word(mdf_impl *impl, mdf_sink *sink, ansi_sim_word *wo
     if (word->has_url && ansi_terminal_link_wrap(impl)) {
         /* One contiguous URI decision lets the terminal mark continuation
          * rows as soft wraps, with no inserted newline or indentation. */
-        if (ansi_sim_emit_atoms(impl, sink, word, active_style) != 0) return -1;
+        if (ansi_sim_emit_mixed_word(impl, sink, word, active_style, 0) != 0) return -1;
+    } else if (word->first_kind == ANSI_SIM_PREFIX && word->atom_count > 1) {
+        if (ansi_sim_emit_mixed_word(impl, sink, word, active_style,
+                                     ansi_word_needs_split(impl, word->cols)) != 0) return -1;
     } else if (force_plain_mixed_url_exact ||
                (impl->opts.width > 0 && word->cols > (size_t)impl->opts.width) ||
                (fit_label && ansi_word_needs_split(impl, word->cols))) {
@@ -7324,7 +7352,8 @@ static int ansi_emit_link_parts_ex(mdf_impl *impl, mdf_sink *sink,
         if (outer_paren_context &&
             wrapped_fallback &&
             impl->opts.width > 0 &&
-            wrapped_fallback_cols + 1 <= (size_t)impl->opts.width) {
+            ansi_word_fits_here(impl, wrapped_fallback_cols + 1, 0)) {
+            if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
             if (mdf_emit_buffer_reset(impl) != 0 ||
                 mdf_emit_buffer_append(impl, "(", 1) != 0 ||
                 (MDF_ANSI_STYLED(impl) && mdf_emit_buffer_append_cstr(impl, mdf_theme_link_url(impl)) != 0) ||
