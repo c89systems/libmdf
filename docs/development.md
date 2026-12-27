@@ -162,9 +162,17 @@ with the same input, host and toolchain before changing code or baselines.
 Only standalone `make bench-check` accepts `BENCH_CHECK_ARGS` for local diagnostics.
 Hardening, prerelease and release always use the checked-in benchmark settings.
 
-## ABI and releases
+## ABI and package builds
 
 The shared-library ABI is independent of the release version.
-`LIBMDF_ABI_VERSION` in `CMakeLists.txt` sets the SONAME; Lua-only changes do
-not themselves require a C ABI bump. Follow the [release guide](release.md)
-for preparation and the final signed/tagged gate.
+`LIBMDF_ABI_VERSION` in `CMakeLists.txt` sets the SONAME. Lua-only changes
+do not require a C ABI bump.
+
+`make package` builds SDK and CLI archives for the targets selected by
+`LIBMDF_TARGETS`. Run `make package-verify` to check the selected archives.
+GNU tar is required. On macOS set `LIBMDF_TAR=gtar`.
+
+Darwin builds use the newest complete prepared `arm64-apple-darwin25.x`
+collection. Select a collection with `OSXCROSS_ROOT` or `CPKT_OSXCROSS_HOST`.
+To select a specific SDK, set `OSXCROSS_SDKROOT` to its absolute versioned
+directory. The compiler wrapper must report the same SDK.

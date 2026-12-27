@@ -94,7 +94,6 @@ incremental documents, paging and callback errors.
 | [Charts](docs/charts.md) | Chart fences, CSV data and layout options |
 | [Lua](docs/lua.md) | Module and handle APIs, options and ownership |
 | [Development](docs/development.md) | Toolchains, clangd, verification, goldens and benchmarks |
-| [Release](docs/release.md) | Preparation, signing, packaging and final local gates |
 
 The same guides are included beside this README in SDK, CLI and Lua source
 archives.
@@ -108,8 +107,8 @@ make test
 ```
 
 Build once before using clangd so generated headers and the compilation database
-exist. See the development guide for hardening and performance checks, and the release
-guide for the signed, tagged release workflow.
+exist. See the [development guide](docs/development.md) for hardening and
+performance checks.
 
 ## License
 
