@@ -1656,6 +1656,82 @@ static int test_long_mixed_stream(void)
     return fails;
 }
 
+/* Sentences share an open paragraph. Each space commits its word and
+ * the preceding separator, even when the word ends in punctuation. */
+static int test_paragraph_and_row_latency(void)
+{
+    static const char *const words[] = {"Time", "will", "tell.", "Yes!"};
+    static const int widths[] = {10, 20, 40, 80, 120};
+    mdf_options opts;
+    mdf_sink sink;
+    capture cap;
+    size_t i;
+    int fails;
+
+    fails = 0;
+    memset(&cap, 0, sizeof(cap));
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.osc8 = 0;
+    opts.table_buffer_mode = MDF_TABLE_BUFFER_ROW;
+    opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(widths) / sizeof(widths[0]) && !fails; i++) {
+        mdf *inst;
+        size_t j;
+        size_t col;
+
+        col = 0;
+        opts.width = widths[i];
+        if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+        for (j = 0; j < 2048 && !fails; j++) {
+            const char *writes[2];
+            const char *word;
+            size_t n;
+
+            n = 0;
+            word = words[j % 4];
+            if (col && col + 1 + strlen(word) > (size_t)opts.width) {
+                writes[n++] = "\n";
+                col = 0;
+            } else if (col) {
+                writes[n++] = " ";
+                col++;
+            }
+            writes[n++] = word;
+            col += strlen(word);
+            fails += feed_bytewise(inst, &sink, &cap, word);
+            fails += expect(!cap.write_count && !cap.trace_count, "paragraph word still open");
+            fails += feed_checked_byte(inst, &sink, &cap, " ");
+            fails += expect_write_sequence(&cap, writes, n, "space commits exactly one paragraph word");
+            fails += expect_trace_matches_writes(&cap, "paragraph word matches sink trace");
+            capture_free(&cap);
+        }
+        fails += feed_bytewise(inst, &sink, &cap, "\n\n| Head |\n| --- |\n| First |\n");
+        fails += expect_output_equals(&cap, "\n\n+-------+\n| Head  |\n+-------+\n| First |\n",
+                                      "first row decides table widths");
+        fails += expect_trace_matches_writes(&cap, "first row matches sink trace");
+        capture_free(&cap);
+        for (j = 0; j < 256 && !fails; j++) {
+            fails += feed_bytewise(inst, &sink, &cap, "| Later |");
+            fails += expect(!cap.write_count && !cap.trace_count, "row still open");
+            fails += feed_checked_byte(inst, &sink, &cap, "\n");
+            fails += expect_output_equals(&cap, "| Later |\n", "row newline immediately commits just this row");
+            fails += expect_trace_matches_writes(&cap, "row matches sink trace");
+            capture_free(&cap);
+        }
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish row stream");
+        fails += expect_output_equals(&cap, "+-------+\n", "only bottom border remains at EOF");
+        fails += expect_trace_matches_writes(&cap, "bottom border matches sink trace");
+        capture_free(&cap);
+        inst->destroy(inst);
+    }
+    return fails;
+}
+
 static int test_fenced_code_margins(void)
 {
     static const char *const inputs[] = {
@@ -4186,6 +4262,7 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "**a*b*c**!", "abc!");
     fails += test_styled_word_limits(opts, "__snake_case__", "snake_case");
     fails += test_styled_word_limits(opts, "_c_suffix", "csuffix");
+    fails += test_styled_word_limits(opts, "_foo__β__baz_", "foo__β__baz");
     fails += test_styled_word_limits(opts, "**_foo__bar__baz_**", "foo__bar__baz");
     fails += test_styled_word_limits(opts, "___abc_123_def___", "abc_123_def");
     fails += test_styled_word_limits(opts, "**Note:***important*", "Note:important");
@@ -12738,6 +12815,19 @@ static int test_inline_token_splits(void)
     } cases[] = {
         {"**Use the ` character** then continue", "Use the ` character then continue\n"},
         {"*Use ``incomplete` ticks* end", "Use ``incomplete` ticks end\n"},
+        {"*a ``b* foo(`test", "a ``b foo(`test\n"},
+        {"*a ``b* https://x/[a`bc`]d foo", "a ``b https://x/[a`bc`]d foo\n"},
+        {"*a ``b* AT&T`test", "a ``b AT&T`test\n"},
+        {"*a ``b* AT&T`", "a ``b AT&T`\n"},
+        {"*a ``b* a\\`*bold*", "a ``b a`bold\n"},
+        {"*a ```b* a\\``", "a ```b a``\n"},
+        {"_foo__bar end_ x", "foo__bar end x\n"},
+        {"_foo__β end_ x", "foo__β end x\n"},
+        {"_foo__β_ end", "foo__β end\n"},
+        {"_foo__β__baz_ next", "foo__β__baz next\n"},
+        {"_foo__界__β_ end", "foo__界__β end\n"},
+        {"_see foo__β__baz_ next", "see foo__β__baz next\n"},
+        {"_word__界__ hi_ end", "word界 hi end\n"},
         {"__See *foo_β* now__ end", "See foo_β now end\n"},
         {"__See *β_中* now__ end", "See β_中 now end\n"},
         {"__foo_β__ now", "foo_β now\n"},
@@ -13438,6 +13528,7 @@ int main(int argc, char **argv)
     }
     fails += test_stream_trace_contract();
     fails += test_long_mixed_stream();
+    fails += test_paragraph_and_row_latency();
     fails += test_syntax_retention();
     fails += test_stream_overlong_code();
     fails += test_fenced_code_margins();

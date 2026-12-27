@@ -239,6 +239,7 @@ typedef struct mdf_impl {
     int pending_wrapped_link_outer_paren;
     int pending_wrapped_link_punct_valid;
     char pending_wrapped_link_punct;
+    char inline_code_recovering;
     char *inline_code;
     size_t inline_code_len;
     size_t inline_code_cap;

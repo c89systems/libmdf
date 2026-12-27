@@ -83,7 +83,7 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     impl->inline_url_paren_depth = 0;
     impl->inline_url_escaped = 0;
     impl->pending_fallback_url_len = 0;
-    MDF_ZERO_IMPL_SPAN(impl, pending_fallback_exact, pending_wrapped_link_punct);
+    MDF_ZERO_IMPL_SPAN(impl, pending_fallback_exact, inline_code_recovering);
     impl->inline_code_len = 0;
     impl->inline_code_delim_len = 0;
     impl->inline_code_pending_ticks = 0;

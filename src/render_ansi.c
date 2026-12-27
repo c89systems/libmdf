@@ -107,6 +107,7 @@ static int ansi_flush_pending_final_emph_word(mdf_impl *impl, mdf_sink *sink,
                                               char next, int *consumed);
 int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int closing);
 static const char *ansi_inline_emphasis_prefix(mdf_impl *impl, int continuation, char *buf, size_t buf_cap);
+static const char *ansi_inline_outer_emphasis_prefix(mdf_impl *impl, int continuation, char *buf, size_t buf_cap);
 static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, size_t reserve_cols);
 static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len, int literal_brackets);
 static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink *sink);
@@ -4295,6 +4296,27 @@ static int ansi_flush_nested_markers(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
+/* The prefix has reached the sink, but the nested style has not.
+ * Return only the undecided underscores to the current charged word. */
+static int ansi_attached_identifier_pair(const mdf_impl *impl)
+{
+    return impl->inline_emph_delim == '_' && impl->inline_emph_count == 1 &&
+           impl->inline_emph_nested_delim == '_' && impl->inline_emph_nested_count == 2 &&
+           impl->ansi_emph_left == ANSI_EMPH_LEFT_ALNUM && !impl->inline_emph_nested_committed &&
+           !impl->inline_emph_parent_count;
+}
+
+static int ansi_restore_identifier_pair(mdf_impl *impl, mdf_sink *sink)
+{
+    if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
+    if (MDF_ANSI_STYLED(impl)) {
+        impl->ansi_pending_style_reset = 0;
+        impl->ansi_pending_inline_style = NULL;
+        impl->ansi_active_inline_style = ansi_inline_outer_emphasis_prefix(impl, 1, NULL, 0);
+    }
+    return 0;
+}
+
 /* A shorter closer can split the opening run between two adjacent
  * styles, as in *one**two* and **Note:***important*. The first style
  * may end in a link, so its storage charge cannot tell us whether the
@@ -4305,6 +4327,7 @@ static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, unsigned long
     int boundary;
 
     run = impl->inline_emph_nested_close_count;
+    if (!run && ansi_attached_identifier_pair(impl)) return ansi_restore_identifier_pair(impl, sink);
     if (run <= 0) return 0;
     boundary = inline_emphasis_boundary(next);
     if (impl->inline_emph_streaming == 2 && !impl->inline_emph_nested_count && impl->inline_emph_close_count > 0) {
@@ -4330,6 +4353,11 @@ static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, unsigned long
          * closer before the separator can reach the next word. */
         if (!boundary) return ansi_flush_nested_markers(impl, sink);
         impl->inline_emph_nested_close_count = 0;
+        return ansi_inline_close_streamed_emphasis(impl, sink);
+    }
+    if (boundary && ansi_attached_identifier_pair(impl)) {
+        impl->inline_emph_nested_close_count = 0;
+        if (ansi_restore_identifier_pair(impl, sink) != 0) return -1;
         return ansi_inline_close_streamed_emphasis(impl, sink);
     }
     /* A separator before the first nested word rules out adjacency.
@@ -5689,14 +5717,13 @@ static int ansi_restore_emphasis_text(mdf_impl *impl, mdf_sink *sink, const char
 }
 
 /* A rejected code span can contain the enclosing emphasis closer.
- * Only pass tick-free slices back to the inline parser, so the undecided
- * input is consumed in place without reopening its own storage. */
+ * Reclassify its undecided bytes in order, including any pending escapes
+ * or entities before a literal tick. Ticks cannot reopen their own storage. */
 static int ansi_restore_emphasis_code(mdf_impl *impl, mdf_sink *sink)
 {
-    size_t i;
-    size_t start;
     size_t len;
     size_t ticks;
+    int rc;
 
     len = impl->inline_code_len;
     ticks = impl->inline_code_pending_ticks;
@@ -5708,14 +5735,13 @@ static int ansi_restore_emphasis_code(mdf_impl *impl, mdf_sink *sink)
     impl->inline_code_len = 0;
     impl->inline_code_delim_len = 0;
     impl->inline_code_pending_ticks = 0;
-    start = 0;
-    for (i = 0; i <= len; i++) {
-        if (i < len && impl->inline_code[i] != '`') continue;
-        if (i > start && ansi_process_text(impl, sink, impl->inline_code + start, i - start, 0) != 0) return -1;
-        if (i < len && ansi_process_escaped_char(impl, sink, '`') != 0) return -1;
-        start = i + 1;
-    }
-    return ansi_write_backticks(impl, sink, ticks);
+    /* A rejected URL bracket can itself reenter the inline parser.
+     * Keep the code store read-only throughout that nested recovery. */
+    impl->inline_code_recovering = 1;
+    rc = ansi_process_text(impl, sink, impl->inline_code, len, 0);
+    while (!rc && ticks--) rc = ansi_process_text(impl, sink, "`", 1, 0);
+    impl->inline_code_recovering = 0;
+    return rc;
 }
 
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
@@ -9070,12 +9096,12 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
 
     marker = impl->inline_emph_delim;
     impl->ansi_emph_marker_pending = 0;
-    /* In _foo__bar__baz_ the second underscore can already commit
-     * foo. Its right neighbour decides whether the pair belongs to the
-     * identifier. Later words hold the same pair as a possible closer. */
+    /* On later words the first pair is still in the same identifier.
+     * On the first word the prefix is already committed and the pair is
+     * an attached opener until its own word boundary settles it. */
     if (marker == '_' && impl->inline_emph_count == 1 && !impl->inline_emph_nested_count &&
-        impl->ansi_emph_left == ANSI_EMPH_LEFT_ALNUM && next < 128 && ascii_is_alnum_char((char)next) &&
-        (impl->inline_emph_close_count || impl->inline_emph_nested_delim == marker)) {
+        impl->ansi_emph_left == ANSI_EMPH_LEFT_ALNUM && inline_identifier_char(next) &&
+        impl->inline_emph_close_count) {
         impl->inline_emph_close_count = 0;
         ansi_clear_nested_emphasis(impl);
         if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker) != 0) return -1;
@@ -9165,6 +9191,15 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
     int left;
 
     marker = impl->ansi_emph_marker_pending;
+    /* An attached strong span can also be the middle of an identifier.
+     * Only its uncommitted first word can still include the two pairs.
+     * A separator confirms the inner style in _word__界__ hi_. */
+    if (marker == '_' && ansi_attached_identifier_pair(impl) && impl->inline_emph_nested_close_count == 1) {
+        impl->ansi_emph_marker_pending = 0;
+        if (!inline_identifier_char(next)) return ansi_close_nested_emphasis(impl, sink, 1);
+        impl->inline_emph_nested_close_count++;
+        return ansi_restore_identifier_pair(impl, sink);
+    }
     if (marker == '_' && impl->inline_emph_nested_delim == '_' &&
         impl->inline_emph_nested_count == 1 && impl->inline_emph_nested_close_count == 1) {
         /* Both underscores are identifier bytes, or the first closes
@@ -9324,6 +9359,7 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
 {
     if (impl->inline_emph_nested_delim != 0 && impl->inline_emph_nested_count > 0) {
         if (c == ' ' || c == '\t' || c == '\n') {
+            if (ansi_attached_identifier_pair(impl) && ansi_restore_identifier_pair(impl, sink) != 0) return -1;
             /* Commit only this word. Once it reaches the sink, unmatched
              * nested openers cannot be reinserted before earlier content. */
             if (ansi_emphasis_has_content(impl)) ansi_commit_nested_content(impl);
@@ -10163,7 +10199,8 @@ process_inline_input:
         case 0:
 reprocess_inline_char:
             if (impl->inline_outer_paren_candidate) {
-                if (impl->inline_emph_pending && ((c == '[' && !literal_brackets) || c == '`')) {
+                if (impl->inline_emph_pending && ((c == '[' && !literal_brackets) ||
+                    (c == '`' && !impl->inline_code_recovering))) {
                     if (ansi_emit_emphasis_before_suffix(impl, sink, '(') != 0 ||
                         ansi_resolve_pending_punctuation(impl, sink, '(', 0) < 0) return -1;
                 }
@@ -10172,7 +10209,7 @@ reprocess_inline_char:
                     ansi_begin_inline_link_text(impl, 1);
                     break;
                 }
-                if (c == '`') {
+                if (c == '`' && !impl->inline_code_recovering) {
                     impl->inline_outer_paren_candidate = 0;
                     impl->inline_outer_paren_pending = 1;
                     goto reprocess_inline_char;
@@ -10232,7 +10269,7 @@ reprocess_inline_char:
                 impl->inline_outer_paren_candidate = 1;
             } else if (c == '[') {
                 ansi_begin_inline_link_text(impl, 0);
-            } else if (c == '`') {
+            } else if (c == '`' && !impl->inline_code_recovering) {
                 ansi_begin_inline_code_open(impl);
             } else if (literal_underscore) {
                 /* An intraword underscore run cannot open emphasis. Keep it
@@ -10646,6 +10683,10 @@ ansi_case5_content:
                     if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
                     if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
                     break;
+                } else if (c == '_' && impl->inline_emph_nested_close_count == 1 &&
+                           ansi_attached_identifier_pair(impl) && inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
+                    impl->ansi_emph_marker_pending = c;
+                    break;
                 } else if (c == '_' && impl->inline_emph_nested_delim == '_' &&
                            impl->inline_emph_nested_count == 1 && impl->inline_emph_nested_close_count == 1 &&
                            inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
@@ -10717,7 +10758,7 @@ ansi_case5_content:
                     break;
                 }
                 if (ansi_inline_emit_streamed_emphasis_char(impl, sink, c) != 0) return -1;
-            } else if (c == '`') {
+            } else if (c == '`' && !impl->inline_code_recovering) {
                 if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0 ||
                     ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
                 impl->inline_emph_streaming = ANSI_EMPH_IN_CODE;
