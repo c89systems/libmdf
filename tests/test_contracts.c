@@ -2219,6 +2219,7 @@ static int test_wrap_progress(void)
         {"[https://a.com](x)", "https://a.com"},
         {"[https://界́.com](x)", "https://界́.com"},
         {"https://a.com", "https://a.com"},
+        {"*https://abc*。 next", "https://abc。next"},
         {"[hello](x)", "hello"}, {"[**hello** there](x)", "hellothere"},
         {"([hello](a))", "(hello"}, {"([a界́bc](a))", "(a界́bc"},
         {"*hello*", "hello"}, {"**a界́b**", "a界́b"}, {"one!two", "one!two"},
@@ -2508,6 +2509,14 @@ static int test_punctuation_and_attached_wrapping(void)
         {"**See _https://example.com_.** Done", 80, 7,
          {"\033[1m\033[1;37mSee", " ", "\033[0m\033[1m\033[3m\033[1;35mhttps://example.com",
           "\033[0m\033[1m\033[1;37m.", "\033[0m ", "Done", "\n"}},
+        {"**See _https://example.com_。** Done", 80, 7,
+         {"\033[1m\033[1;37mSee", " ", "\033[0m\033[1m\033[3m\033[1;35mhttps://example.com",
+          "\033[0m\033[1m\033[1;37m。", "\033[0m ", "Done", "\n"}},
+        {"*https://abc*， next", 80, 4,
+         {"\033[3m\033[34mhttps://abc\033[0m，", " ", "next", "\n"}},
+        {"*https://abc*…", 80, 2, {"\033[3m\033[34mhttps://abc\033[0m…", "\n"}},
+        {"*https://abc/a*。b* next", 80, 4,
+         {"\033[3m\033[34mhttps://abc/a*。b\033[0m", " ", "next", "\n"}},
         {"***https://x**.* Done", 80, 5,
          {"\033[1m\033[3m\033[1;35mhttps://x", "\033[0m\033[3m\033[34m.", "\033[0m ", "Done", "\n"}},
         {"What?_yes_ next", 80, 4, {"What?\033[3m\033[34myes", "\033[0m ", "next", "\n"}},
@@ -4323,7 +4332,8 @@ static int test_nested_url_markers(mdf_options *opts)
     static const char *const styles[] = {"*", "_", "**", "__"};
     static const char *const markers[] = {
         "*", "_", "*_", "_*", "***", "___", "__*", "**_", "*__", "_**",
-        "*_*", "_*_", "__**", "**__", "*.*", "(*)", "[*]", "*.md", "**/a", "_*?q=1"
+        "*_*", "_*_", "__**", "**__", "*.*", "(*)", "[*]", "*.md", "**/a", "_*?q=1",
+        "*。b", "_，x", "**…/", "*界", "_𐄀x"
     };
     char url[48];
     char markdown[96];
@@ -10373,6 +10383,7 @@ static int test_html_prefixed_line_endings(void)
         {"```\n> > ### comment\n```\n", "### comment</span></span></span>\n</main>"},
         {"```text\n> # comment", "# comment</span></span></span>\n</main>"},
         {"> quoted", "quoted</span></span></span>\n</main>"},
+        {"> *https://abc*。 next", "font-style:italic;\">https://abc</span><span style="},
         {"- [ ] task\n", "task</span></span></span>\n</main>"},
         {"- first\n\n  second", "second</span></span></span>\n</main>"},
         {"> [docs](x)", "docs</span></span></span></a>\n</main>"},
