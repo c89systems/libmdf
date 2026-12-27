@@ -2223,6 +2223,11 @@ static int test_wrap_progress(void)
         {"([hello](a))", "(hello"}, {"([a界́bc](a))", "(a界́bc"},
         {"*hello*", "hello"}, {"**a界́b**", "a界́b"}, {"one!two", "one!two"},
         {"abc", "abc"}, {"[abc](x)", "abc"}, {"a界c", "a界c"},
+        {"**_foo__bar__baz_** next", "foo__bar__baznext"},
+        {"**see _foo__bar__baz_ more** next", "seefoo__bar__bazmorenext"},
+        {"*see _foo__bar__baz_ more* next", "seefoo__bar__bazmorenext"},
+        {"__see _foo__bar__baz___ next", "seefoo__bar__baznext"},
+        {"*a **b _foo__bar__baz_** c* end", "abfoo__bar__bazcend"},
         {"_foo__bar__baz_ next", "foo__bar__baznext"},
         {"_see x1__y2__z_ next", "seex1__y2__znext"},
         {"__See *foo_bar* now__", "Seefoo_barnow"},
@@ -4139,6 +4144,7 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "**a*b*c**!", "abc!");
     fails += test_styled_word_limits(opts, "__snake_case__", "snake_case");
     fails += test_styled_word_limits(opts, "_c_suffix", "csuffix");
+    fails += test_styled_word_limits(opts, "**_foo__bar__baz_**", "foo__bar__baz");
     fails += test_styled_word_limits(opts, "___abc_123_def___", "abc_123_def");
     fails += test_styled_word_limits(opts, "**Note:***important*", "Note:important");
     fails += test_styled_word_limits(opts, "**Note:****bold**", "Note:bold");

@@ -9027,6 +9027,22 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
     char marker;
 
     marker = impl->ansi_emph_marker_pending;
+    if (marker == '_' && impl->inline_emph_nested_delim == '_' &&
+        impl->inline_emph_nested_count == 1 && impl->inline_emph_nested_close_count == 1) {
+        /* Both underscores are identifier bytes, or the first closes
+         * italics and the parent gets the second (e.g. _world___). */
+        impl->ansi_emph_marker_pending = 0;
+        if (next < 128 && ascii_is_alnum_char((char)next))
+            return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
+        /* With a different parent delimiter the existing surplus-run
+         * rule consumes both underscores in *foo _bar__ baz*. */
+        if ((impl->inline_emph_parent_count ? impl->inline_emph_parent_delim : impl->inline_emph_delim) != marker)
+            return ansi_close_nested_emphasis(impl, sink, 1);
+        if (ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
+        if (impl->inline_emph_nested_delim == marker)
+            return ansi_inline_emit_streamed_emphasis_char(impl, sink, marker);
+        return ansi_inline_handle_streamed_emphasis_delim(impl, sink, 0);
+    }
     if (ansi_nested_after_space(impl)) {
         impl->ansi_emph_marker_pending = 0;
         if (mdf_unicode_is_whitespace(next))
@@ -10490,6 +10506,14 @@ ansi_case5_content:
                 if (mdf_markdown_escapable_char(c) && ansi_inline_pop_pending_word_backslash(impl)) {
                     if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
                     if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
+                    break;
+                } else if (c == '_' && impl->inline_emph_nested_delim == '_' &&
+                           impl->inline_emph_nested_count == 1 && impl->inline_emph_nested_close_count == 1 &&
+                           ascii_is_alnum_char(ansi_inline_previous(impl))) {
+                    /* Commit the known prefix at the second underscore
+                     * but keep both markers pending until the next byte. */
+                    if (ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
+                    impl->ansi_emph_marker_pending = c;
                     break;
                 } else if (impl->inline_emph_nested_close_count == impl->inline_emph_nested_count &&
                     !isalnum((unsigned char)c) &&

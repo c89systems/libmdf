@@ -304,7 +304,9 @@ unmatched marker stays with its own word before the separator.
 In single underscore italics, an underscore pair between ASCII letters or
 digits stays literal. In `_foo__bar__baz_`, the second underscore of the
 first pair still commits `foo`. The next letter confirms that both
-underscores belong to the identifier. A single closer can still end the
+underscores belong to the identifier. Nested italics follow the same rule.
+In `**_foo__bar__baz_**`, each pair commits the text before it without
+changing the style of the identifier. A single closer can still end the
 style before an attached suffix, as in `_c_suffix`.
 One underscore between ASCII letters or digits stays literal inside
 double or triple underscore emphasis. In `__snake_case__`, the full identifier is bold.
