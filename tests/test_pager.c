@@ -3283,6 +3283,81 @@ fail:
     return -1;
 }
 
+/* The selected space is at the end of a tab stop. Its distance from
+ * the start of the row changes as the preceding word wraps. */
+static int check_tab_match_resize(void)
+{
+    static const struct {
+        const char *line;
+        const char *query;
+        size_t chunk;
+        mdf_pager_format format;
+    } cases[] = {
+        {"aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbb\tfind", " find", 512, MDF_PAGER_FORMAT_TEXT},
+        {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbb\tfind", "  find", 1, MDF_PAGER_FORMAT_TEXT},
+        {"aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbb\t\tfind", "   find", 7, MDF_PAGER_FORMAT_TEXT},
+        {"aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbb\tfind", " find", 1, MDF_PAGER_FORMAT_RAW},
+        {"aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbb\tmore  find", "  find", 7, MDF_PAGER_FORMAT_TEXT}
+    };
+    static const unsigned short widths[] = {40, 32, 40, 36, 32};
+    struct winsize size;
+    capture out;
+    char data[160];
+    char keys[32];
+    size_t i;
+    size_t w;
+    int master;
+    pid_t pid;
+    const char *stage;
+
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_row = 6;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        sprintf(data, "first   find\none\ntwo\nthree\nfour\n%s\nsix\nseven\neight\nnine\nlast   find\n", cases[i].line);
+        sprintf(keys, "/%s\rn", cases[i].query);
+        size.ws_col = widths[0];
+        master = -1;
+        stage = "initial frame";
+        pid = start_resize_passage(&master, &size, data, strlen(data), cases[i].chunk, cases[i].format, 65536);
+        if (pid < 0 || wait_for_redraw(master, &out, "first   find") != 0) goto fail;
+        stage = "select second match";
+        clear_capture(&out);
+        if (write_all(master, keys, strlen(keys)) != 0 || wait_for_redraw(master, &out, "  2/3") != 0) goto fail;
+        for (w = 1; w < sizeof(widths) / sizeof(widths[0]); w++) {
+            stage = "move viewport away from selection";
+            clear_capture(&out);
+            if (write_all(master, "g", 1) != 0 || wait_for_redraw(master, &out, "\033[Hfirst") != 0) goto fail;
+            stage = "preserve selected occurrence";
+            size.ws_col = widths[w];
+            clear_capture(&out);
+            if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||
+                wait_for_redraw(master, &out, "/ ") != 0 || require_contains(&out, "  2/3") != 0) goto fail;
+            stage = "next match";
+            clear_capture(&out);
+            if (write_all(master, "n", 1) != 0 || wait_for_redraw(master, &out, "  3/3") != 0) goto fail;
+            stage = "previous match";
+            clear_capture(&out);
+            if (write_all(master, "N", 1) != 0 || wait_for_redraw(master, &out, "  2/3") != 0) goto fail;
+        }
+        stage = "quit";
+        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid) != 0) goto fail;
+        pid = -1;
+        if (!terminal_is_cooked(master)) goto fail;
+        close(master);
+        clear_capture(&out);
+    }
+    free(out.data);
+    return 0;
+fail:
+    fprintf(stderr, "tab resize case %lu at width %u: %s\n", (unsigned long)i, (unsigned)size.ws_col, stage);
+    if (out.len) fwrite(out.data, 1, out.len, stderr);
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    if (master >= 0) close(master);
+    free(out.data);
+    return -1;
+}
+
 static int check_repeated_resize(int compact)
 {
     static const struct resize_passage {
@@ -3314,7 +3389,7 @@ static int check_repeated_resize(int compact)
     pid_t pid;
     const char *stage;
 
-    if (check_cr_resize() != 0) return -1;
+    if (check_tab_match_resize() != 0 || check_cr_resize() != 0) return -1;
     memset(&out, 0, sizeof(out));
     memset(&size, 0, sizeof(size));
     path[0] = '\0';

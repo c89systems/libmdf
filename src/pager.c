@@ -1746,6 +1746,22 @@ static mdf_pager_query_match mdf_pager_search_cached_match(const mdf_pager_view 
     return match;
 }
 
+static size_t mdf_pager_search_index(const mdf_pager_view *view, size_t raw_offset)
+{
+    size_t low;
+    size_t high;
+    size_t mid;
+
+    low = 0;
+    high = view->searchable.len;
+    while (low < high) {
+        mid = low + (high - low) / 2;
+        if (view->search_offsets[mid] < raw_offset) low = mid + 1;
+        else high = mid;
+    }
+    return low;
+}
+
 /* Keep at most 128 visible bytes around a passage. Include preceding context
  * so a continuation row can still identify its source paragraph after reflow.
  * Blank lines bound paragraphs; terminal soft wraps add no searchable bytes. */
@@ -1782,8 +1798,7 @@ static int mdf_pager_anchor_capture(mdf_pager_anchor *anchor, const mdf_pager_vi
         }
         return 0;
     }
-    at = 0;
-    while (at < view->searchable.len && view->search_offsets[at] < raw_offset) at++;
+    at = mdf_pager_search_index(view, raw_offset);
     start = at > 64 ? at - 64 : 0;
     while (start < at && ((unsigned char)view->searchable.data[start] & 0xc0) == 0x80) start++;
     for (i = start + 1; i < at; i++) {
@@ -1824,7 +1839,8 @@ static int mdf_pager_anchor_find(const mdf_pager_anchor *anchor, const mdf_pager
     expected = target <= first ? 0 : (target - first < view->searchable.len ?
         (size_t)(target - first) : view->searchable.len);
     if (anchor->literal) {
-        *offset = expected;
+        if (expected < anchor->prefix) return 0;
+        *offset = expected - anchor->prefix;
         return target >= first && target < view->retained_text_end;
     }
     start = expected > anchor->prefix ? expected - anchor->prefix : 0;
@@ -3230,6 +3246,21 @@ static mdf_status mdf_pager_document_resize(mdf_pager_document *doc, uint64_t *t
             }
         }
         raw_offset = mdf_pager_search_offset(view, selected.start);
+        if (!doc->markdown && view->tab_count && search->query.len && search->query.data[0] == ' ') {
+            size_t at;
+            size_t spaces;
+
+            /* A match can begin inside a tab whose expansion changes on
+             * resize. Anchor its first non-space byte, then step back in
+             * searchable text so soft wraps never count as spaces. */
+            at = mdf_pager_search_index(view, raw_offset);
+            spaces = 1;
+            while (spaces < search->query.len && search->query.data[spaces] == ' ') spaces++;
+            if (spaces < search->query.len && spaces < view->searchable.len - at) {
+                raw_offset = view->search_offsets[at + spaces];
+                selected_anchor.prefix = spaces;
+            }
+        }
         st = MDF_ERROR_NOMEM;
         if (mdf_pager_anchor_capture(&selected_anchor, view, raw_offset, !doc->markdown) != 0) goto done;
     }
