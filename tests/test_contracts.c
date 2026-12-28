@@ -5804,6 +5804,9 @@ static int test_quoted_fence_prefixes(void)
         {"> ```\n>   > hello\n> world\n> ```\n", ">   > hello\n> world\n", 3},
         {"> ```\n> > hello\n> > world\n> ```\n", "> > hello\n> > world\n", 4},
         {"> a\n>     alpha\n>     beta\n", "> a\n> alpha\n> beta\n", 3},
+        {">     hello\noutside\n", "> hello\n\noutside\n", 1},
+        {"> >     hello\noutside\n", "> > hello\n\noutside\n", 2},
+        {">     hello\n> inside\n", "> hello\n\n> inside\n", 2},
         {"  > ```\n  > hello\n   > hello\n  > ```\n", "> hello\n> hello\n", 2},
         {"  > ```\n  >   hello\n >   hello\n  > ```\n", ">   hello\n>   hello\n", 2},
         {">     > hello\n", "> > hello\n", 2}
@@ -10753,6 +10756,7 @@ static int test_html_prefixed_line_endings(void)
 static int test_html_inline_boundaries(void)
 {
     static const char recovery[] = "__See *foo_β* now__ end\n\n"
+                                 "**Use *open(* to start** here\n\n"
                                  "**`abc` and `def`** plain\n\n"
                                  "*`xyz`* plain\n\n"
                                  "**Use the ` character** then continue\n\n"
@@ -10842,6 +10846,10 @@ static int test_html_inline_boundaries(void)
 
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, recovery, fragments[i], &cap) == MDF_OK,
                         "HTML delimiter recovery renders");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">open(</span>"
+                                 "<span style=\"color:rgb(229,229,229);font-weight:700;\"> to start</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> here</span>",
+                                 "nested closer after a bracket restores the enclosing style");
         fails += expect_contains(cap.out, "color:rgb(205,0,205);font-weight:700;\">abc</span>",
                                  "code opens in strong emphasis even without preceding styled text");
         fails += expect_contains(cap.out, "color:rgb(205,0,205);font-weight:700;\">def</span>"
@@ -13073,6 +13081,12 @@ static int test_inline_token_splits(void)
         {"*hello world*-test** next", "hello world-test** next\n"},
         {"*hello world**", "hello world\n"},
         {"*hello world** next", "hello world next\n"},
+        {"**Use *open(* to start** here", "Use open( to start here\n"},
+        {"**Use _open（_ to start** here", "Use open（ to start here\n"},
+        {"*Use **open(** to start* here", "Use open( to start here\n"},
+        {"*Use __open(__ to start* here", "Use open( to start here\n"},
+        {"**Use *open(*\302\240to start** here", "Use open(\302\240to start here\n"},
+        {"**Use *open(***bold*** now* more** end", "Use open(bold now more end\n"},
         {"See _first word__. Plain", "See first word_. Plain\n"},
         {"See *first word**! Plain", "See first word*! Plain\n"},
         {"See _first word__” Plain", "See first word_” Plain\n"},

@@ -9106,7 +9106,8 @@ static int ansi_nested_opener_context(mdf_impl *impl)
 {
     unsigned long prev;
 
-    if (!impl->inline_emph_nested_count || impl->inline_emph_nested_close_count) return ANSI_EMPH_LEFT_TEXT;
+    if (!impl->inline_emph_nested_count ||
+        (impl->inline_emph_nested_close_count && !impl->ansi_emph_marker_pending)) return ANSI_EMPH_LEFT_TEXT;
     if (!ansi_emphasis_has_content(impl))
         return impl->ansi_pending_space && !impl->word.emitted ? ANSI_EMPH_LEFT_SPACE : ANSI_EMPH_LEFT_TEXT;
     prev = ansi_emphasis_previous_codepoint(impl);
@@ -9283,6 +9284,21 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
     left = ansi_nested_opener_context(impl);
     if (left != ANSI_EMPH_LEFT_TEXT) {
         impl->ansi_emph_marker_pending = 0;
+        /* In **Use *open(* to start** the space rules out an opener.
+         * Only a full matching run can close the active span here. */
+        if (left == ANSI_EMPH_LEFT_PUNCT && marker == impl->inline_emph_nested_delim) {
+            int run;
+
+            run = ++impl->inline_emph_nested_close_count;
+            if (mdf_unicode_is_whitespace(next) && run == impl->inline_emph_nested_count)
+                return ansi_close_nested_emphasis(impl, sink, 0);
+            if (impl->inline_emph_parent_count || mdf_unicode_is_whitespace(next))
+                return ansi_flush_nested_markers(impl, sink);
+            impl->inline_emph_nested_close_count = 0;
+            if (ansi_begin_nested_style(impl, sink, marker) != 0) return -1;
+            impl->inline_emph_nested_close_count = run;
+            return 0;
+        }
         /* Between a bracket and another boundary, a lone outer marker
          * can still close the span. Recover the inner opener first. */
         if (left == ANSI_EMPH_LEFT_PUNCT && marker == impl->inline_emph_delim &&
@@ -10484,8 +10500,17 @@ reprocess_inline_char:
                 impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
                 break;
             }
-            if (impl->ansi_emph_marker_pending && ansi_nested_opener_context(impl) != ANSI_EMPH_LEFT_TEXT) {
-                if (ansi_resolve_emph_marker(impl, sink, (unsigned char)c) != 0) return -1;
+            if (impl->ansi_emph_marker_pending) {
+                int left;
+
+                left = ansi_nested_opener_context(impl);
+                if (left == ANSI_EMPH_LEFT_PUNCT && c == impl->ansi_emph_marker_pending &&
+                    c == impl->inline_emph_nested_delim &&
+                    impl->inline_emph_nested_close_count + 1 < impl->inline_emph_nested_count) {
+                    impl->inline_emph_nested_close_count++;
+                    break;
+                }
+                if (left != ANSI_EMPH_LEFT_TEXT && ansi_resolve_emph_marker(impl, sink, (unsigned char)c) != 0) return -1;
             }
             if (impl->ansi_emph_marker_pending) {
                 int link_punct;

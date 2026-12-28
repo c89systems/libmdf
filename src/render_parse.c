@@ -5585,6 +5585,10 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
         if (st != MDF_OK) return st;
         impl->in_indent_code = 0;
+        /* Lazy continuation belongs to paragraph text. Any explicit
+         * quote on this line has its own pending prefix. */
+        impl->prev_quote_depth = 0;
+        impl->prev_quote_line_text = 0;
     }
     /* Four spaces inside a quote start indented code, even when
      * the first literal character could itself be another marker. */
