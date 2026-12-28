@@ -1552,6 +1552,12 @@ static int test_line_boundaries(void)
                 sprintf(input, "- a\n  - b\n    > q\n  >%*s\nend\n\nmore", pad, "");
                 if (check_line_boundary(&opts, input, "- a\n  - b\n    > q\n\nend\n\nmore\n")) return 1;
             }
+            if (check_line_boundary(&opts, "> **a `b\n> def** end", "> a `b def end\n") ||
+                check_line_boundary(&opts, "> **a ``b`\n> def** end", "> a ``b` def end\n") ||
+                check_line_boundary(&opts, "> **a `b`\n> def** end", "> a b def end\n") ||
+                check_line_boundary(&opts, "> **a `b**\n> def", "> a `b def\n") ||
+                check_line_boundary(&opts, "> **a `b\n# def", "> a `b\n# def\n") ||
+                check_line_boundary(&opts, "> **a `b\n\ndef", "> a `b\n\ndef\n")) return 1;
             if (check_line_boundary(&opts, "- a\n  > 100. b  \n  text\n  > 9. c\n- d",
                                     "- a\n  > 100. b\n  text\n  > 9. c\n- d\n") ||
                 check_line_boundary(&opts, "1. a\n   > 100. b  \n   text\n   > 9. c\n1. d",
@@ -1843,6 +1849,12 @@ static int test_line_boundaries(void)
                     check_line_boundary(&opts,
                         "1. outer\n   5. sub\n      > 8. inner\n      >    | h |\n      >    |---|\n      >    | r |\n   1. next\n1. end",
                         "1. outer\n  5. sub\n     > 8. inner\n     >    +---+\n     >    | h |\n     >    +---+\n     >    | r |\n     >    +---+\n  6. next\n2. end\n")) return 1;
+                if (check_line_boundary(&opts, ">\t|a|b|\n>\t|---|---|\n>\t|1|2|",
+                        ">   +---+---+\n>   | a | b |\n>   +---+---+\n>   | 1 | 2 |\n>   +---+---+\n") ||
+                    check_line_boundary(&opts, ">\t>\t|h|\n>\t>\t|---|\n>\t>\t|b|",
+                        "> >   +---+\n> >   | h |\n> >   +---+\n> >   | b |\n> >   +---+\n") ||
+                    check_line_boundary(&opts, "> >\t|h|\n> >\t|---|\n> >\t|b|",
+                        "> > +---+\n> > | h |\n> > +---+\n> > | b |\n> > +---+\n")) return 1;
                 if (check_line_boundary(&opts, "1. *.md files\n   | H |\n   |---|\n   | b |\n1. next",
                         "1. .md files\n   +---+\n   | H |\n   +---+\n   | b |\n   +---+\n2. next\n") ||
                     check_line_boundary(&opts, "> 1. *.md files\n>    | H |\n>    |---|\n>    | b |\n> 1. next",
@@ -11809,6 +11821,12 @@ static int test_html_inline_boundaries(void)
     mdf_options_init(&opts);
     opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
     for (i = 0; i < sizeof(fragments) / sizeof(fragments[0]); i++) {
+        fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, "> **a `b\n> def** end",
+                                                   fragments[i], &cap) == MDF_OK, "quoted unmatched code renders");
+        fails += expect_contains(cap.out, "font-weight:700;\">a `b def</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> end</span>",
+                                 "unmatched code preserves the enclosing style until its closer");
+        capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, "> a\n\n>     code\n>     more",
                                                    fragments[i], &cap) == MDF_OK, "HTML resumed quoted code renders");
         fails += expect(count_text(cap.out, "&gt;") == 3 && count_text(cap.out, "class=\"mdf-prefix\"") == 3 &&

@@ -440,6 +440,7 @@ typedef struct table_row {
 typedef struct table_prefix {
     size_t start;
     size_t columns;
+    size_t tab_origin;
     size_t level;
     size_t indent;
     int depth;
@@ -3759,9 +3760,18 @@ static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
     table_prefix *p;
     const mdf_list_level *lists;
     const mdf_list_level *list;
+    size_t separator;
 
     p = &tf->prefix;
     if (!tf->line_len) memset(p, 0, sizeof(*p));
+    /* Only a tab directly after '>' spans the quote separator.
+     * Further indentation starts at the container's own tab stops,
+     * as it does for hanging text and fences. */
+    separator = 0;
+    if (ch == '\t') {
+        separator = 3 - (tf->line_len - p->tab_origin) % 4;
+        p->tab_origin = tf->line_len + 1;
+    }
     lists = impl->list_stack;
     while (p->level < impl->list_stack_len && lists[p->level + 1].quote_depth == p->depth &&
            p->columns >= lists[p->level + 1].content) p->level++;
@@ -3784,10 +3794,10 @@ static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
         if (p->depth == tf->quote_prefix) p->cell_start = p->start;
         p->depth++;
         p->start = tf->line_len;
-        p->columns = 0;
+        p->columns = separator;
         if (ch == '>') return 0;
     } else if (ch == ' ') p->columns++;
-    if (ch == '\t') p->columns += 4 - p->columns % 4;
+    else if (ch == '\t') p->columns += 4 - p->columns % 4;
     if (ch != ' ' && ch != '\t' && ch != '\r') return 1;
     p->start++;
     /* A comparison operand can follow arbitrary spacing. Check code

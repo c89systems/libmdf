@@ -5554,8 +5554,10 @@ static int ansi_restore_emphasis_code(mdf_impl *impl, mdf_sink *sink)
 
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
 {
-    if (impl->inline_emph_streaming == ANSI_EMPH_IN_CODE && !ansi_code_run_matches(impl) &&
-        ansi_restore_emphasis_code(impl, sink) != 0) return -1;
+    int resume_emphasis;
+
+    resume_emphasis = ansi_code_in_emphasis(impl);
+    if (resume_emphasis && !ansi_code_run_matches(impl) && ansi_restore_emphasis_code(impl, sink) != 0) return -1;
     /* At a block boundary even an unclosed label belongs to the URL.
      * Return its undecided bytes (including a trailing escape) first.
      * They can end in an entity, punctuation or a closing style run. */
@@ -5594,6 +5596,9 @@ static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
     if (impl->inline_mode == ANSI_EMPHASIS) {
         int i;
 
+        /* Recover just the inline item, like a rejected link below.
+         * Only the block owner can decide whether the span ends here. */
+        if (resume_emphasis) return 0;
         /* Plain text ends the closer. In *hello world*-test* the final
          * star is literal. Malformed mixed runs have no supported parse.
          * Keep the local escape recovery (_*(_\*__ ] renders as *(*])
