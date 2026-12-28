@@ -10265,10 +10265,10 @@ reprocess_inline_char:
                 if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
                 break;
             }
-            /* Classify once in source order. In *a*&nbsp;_label_ the
-             * NBSP opens a new lexical word even though emitting the
-             * earlier style makes 'a' the last byte at the sink. */
-            literal_underscore = c == '_' && ansi_literal_underscore(impl);
+            /* Classify in source order. A discarded punctuation mark or
+             * a pending NBSP can separate the underscore from the last
+             * alphanumeric byte that actually reached the sink. */
+            literal_underscore = c == '_' && !after_punctuation && ansi_literal_underscore(impl);
             if (impl->inline_emph_pending) {
                 if (impl->inline_emph_after_word || c == ' ' || c == '\n' ||
                     c == '<' || c == '[' || c == '`' || c == '*' || (c == '_' && !literal_underscore)) {
