@@ -1457,6 +1457,10 @@ static int test_line_boundaries(void)
     opts.osc8 = 0;
     for (styled = 0; styled < 2; styled++) {
         opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        opts.width = 22;
+        opts.margin_left = 3;
+        if (check_line_boundary(&opts, "  - a\n\n    > q\n\n    > r",
+                                "     - a\n\n       > q\n         >\n       > r\n")) return 1;
         opts.width = 14;
         opts.margin_left = 6;
         opts.margin_right = 2;
@@ -1504,6 +1508,22 @@ static int test_line_boundaries(void)
             if (failed) return 1;
         }
         opts.margin_right = 0;
+        for (opts.width = 19; opts.width <= 21; opts.width++) {
+            const char *phrase;
+            const char *wrapped;
+            capture code;
+            int failed;
+
+            phrase = "(`type(scope): summary`).";
+            wrapped = opts.width < 21 ? "(type(scope):\n summary).\n" : "(type(scope): summary\n).\n";
+            if (check_line_boundary(&opts, phrase, wrapped)) return 1;
+            failed = incremental_capture(&opts, phrase, 1, &code) != MDF_OK;
+            failed |= expect(code.out && !strcmp(code.out, styled && opts.width == 21 ?
+                             "(\033[35mtype(scope): summary\033[0m\n).\n" : wrapped),
+                             "only an overlong standalone parenthesized phrase wraps in plain style");
+            capture_free(&code);
+            if (failed) return 1;
+        }
         for (opts.width = 16; opts.width <= 20; opts.width++) {
             if (check_line_boundary(&opts, "> 1. item\n>    > text more text more",
                                     "> 1. item\n>    > text more\n>    > text more\n")) return 1;

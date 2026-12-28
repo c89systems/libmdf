@@ -269,6 +269,10 @@ when the current tick count could end it.
 It cannot close the run or emit a speculative separator.
 If the code consumes an adjacent opening parenthesis,
 retain the same visible ordering on reflow.
+A standalone opening parenthesis and multiword code
+use plain style when they cannot fit on a fresh line.
+Code following an attached word retains its own style.
+Both use the same segment boundaries.
 
 Use structural prefix width, excluding the margin,
 to decide when a prefix must stay with code.
