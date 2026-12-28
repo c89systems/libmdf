@@ -8859,17 +8859,6 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
     return 0;
 }
 
-static int ansi_inline_pop_pending_word_backslash(mdf_impl *impl)
-{
-    if (impl->word.len == 0 || impl->word.escaped_tail ||
-        ((char)mdf_word_byte(impl, &impl->word, impl->word.len - 1)) != '\\') {
-        return 0;
-    }
-    if (mdf_word_shrink(impl, &impl->word, impl->word.len - 1) != 0) return -1;
-    impl->ansi_prev_char = impl->word.len > 0 ? ((char)mdf_word_byte(impl, &impl->word, impl->word.len - 1)) : 0;
-    return 1;
-}
-
 /* The last visible byte may be ahead of the sink or beyond the word cut. */
 static char ansi_inline_previous(mdf_impl *impl)
 {
@@ -9023,7 +9012,7 @@ static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink, unsigned long
      * Whitespace cannot start the payload. After ordinary text the
      * same run still closes one style, as in ***abc**(def)*. */
     if (inline_emphasis_punctuation(previous) &&
-        (mdf_unicode_is_opening_punctuation(next) ||
+        (mdf_unicode_is_opening_punctuation(next) || (next < 128 && ansi_is_quote_char((char)next)) ||
          (ansi_emphasis_opening_punctuation(impl, previous) && !mdf_unicode_is_whitespace(next))))
         return ansi_start_nested_run(impl, sink);
     return ansi_close_triple_part(impl, sink, impl->inline_emph_close_count);
@@ -9420,14 +9409,6 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
             return 0;
         }
         if (c == impl->inline_emph_nested_delim &&
-            !impl->word.escaped_tail &&
-            impl->word.len > 0 &&
-            ((char)mdf_word_byte(impl, &impl->word, impl->word.len - 1)) == '\\' &&
-            impl->inline_emph_nested_close_count == 0) {
-            if (mdf_word_shrink(impl, &impl->word, impl->word.len - 1) != 0) return -1;
-            return ansi_write_visible_char(impl, sink, c);
-        }
-        if (c == impl->inline_emph_nested_delim &&
             impl->word.len == 0 &&
             impl->ansi_prev_char == 0 &&
             impl->inline_emph_nested_close_count == 0 &&
@@ -9477,15 +9458,6 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
             !(impl->inline_emph_count == 2 &&
               impl->inline_emph_nested_delim == c &&
               impl->inline_emph_nested_count == 0)) {
-            if (impl->emph_word.len > 0 && !impl->emph_word.escaped_tail &&
-                ((char)mdf_word_byte(impl, &impl->emph_word, impl->emph_word.len - 1)) == '\\') {
-                if (mdf_word_shrink(impl, &impl->emph_word, impl->emph_word.len - 1) != 0) return -1;
-                if (ansi_inline_append(impl, &impl->emph_word.data, &impl->emph_word.len, &impl->emph_word.cap, &c, 1) != 0) {
-                    return -1;
-                }
-                impl->inline_emph_streaming = 1;
-                return 0;
-            }
             /* Whitespace rejects this opener through the pending marker
              * state, whether it arrives in this TEXT token or the next. */
             return ansi_begin_nested_style(impl, sink, c);
@@ -9534,9 +9506,6 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
         !(impl->inline_emph_count == 2 &&
           impl->inline_emph_nested_delim == c &&
           impl->inline_emph_nested_count == 0)) {
-        if (ansi_inline_pop_pending_word_backslash(impl)) {
-            return ansi_write_visible_char(impl, sink, c);
-        }
         return ansi_begin_nested_style(impl, sink, c);
     }
     return ansi_write_visible_char(impl, sink, c);
@@ -10787,12 +10756,8 @@ ansi_case5_content:
                     impl->ansi_emph_marker_pending = c;
                     break;
                 }
-                if (mdf_markdown_escapable_char(c) && ansi_inline_pop_pending_word_backslash(impl)) {
-                    if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
-                    if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
-                    break;
-                } else if (c == '_' && impl->inline_emph_nested_close_count == 1 &&
-                           ansi_attached_identifier_pair(impl) && inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
+                if (c == '_' && impl->inline_emph_nested_close_count == 1 &&
+                    ansi_attached_identifier_pair(impl) && inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
                     impl->ansi_emph_marker_pending = c;
                     break;
                 } else if (c == '_' && impl->inline_emph_nested_delim == '_' &&
@@ -10832,11 +10797,6 @@ ansi_case5_content:
                     if (ansi_inline_handle_streamed_emphasis_delim(impl, sink, after_item) != 0) return -1;
                     break;
                 }
-            }
-            if (mdf_markdown_escapable_char(c) && ansi_inline_pop_pending_word_backslash(impl)) {
-                if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
-                if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
-                break;
             }
             if (c == impl->inline_emph_delim) {
                 if (ansi_inline_handle_streamed_emphasis_delim(impl, sink, after_item) != 0) return -1;
@@ -10891,8 +10851,9 @@ ansi_case5_content:
                 impl->inline_mode = 13;
                 impl->inline_url_len = 0;
             } else if (c == '\\') {
-                /* The closer/nesting decisions above precede the escape,
-                 * including when its literal byte arrives in another feed. */
+                /* Only source bytes introduce escapes. A backslash in a
+                 * rendered word is already literal and may be far behind
+                 * the cursor if the rest of that word was discarded. */
                 if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
                 impl->ansi_escape_pending = 1;
             } else if (c == '\n') {

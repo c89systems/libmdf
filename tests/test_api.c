@@ -3032,6 +3032,12 @@ int main(void)
         fails += expect(st == MDF_OK && renderer != NULL, "default renderer restore after chart trace");
     }
     st = renderer->render_cstr(renderer, "* If `.golangci.yml` exists:\n\n```yaml\nversion: \"2\"\nlinters:\n  disable:\n    - errcheck\n```\n", &out);
+    fails += expect(st == MDF_OK && out != NULL && !strcmp(out,
+                    "- If .golangci.yml exists:\n\nversion: \"2\"\nlinters:\n  disable:\n    - errcheck\n"),
+                    "top-level fence after a list keeps only the source indentation");
+    renderer->string_free(renderer, out);
+    out = NULL;
+    st = renderer->render_cstr(renderer, "* If `.golangci.yml` exists:\n\n  ```yaml\n  version: \"2\"\n  linters:\n    disable:\n      - errcheck\n  ```\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "list fenced code render");
     fails += expect(strstr(out, "yamlversion") == NULL && strstr(out, "  version: \"2\"\n  linters:\n    disable:\n      - errcheck") != NULL, "list fenced code strips info and indents");
     renderer->string_free(renderer, out);

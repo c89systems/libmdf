@@ -1469,6 +1469,10 @@ static int test_line_boundaries(void)
                                      "1. A\n  1. C\n    1. D\n\n     after\n\n  2. D\n2. B\n") ||
                 check_line_boundary(&opts, "1. A\n   - [x] foo\n\n   after\n\n1. B",
                                      "1. A\n\n   - [x] foo\n\n   after\n\n2. B\n") ||
+                check_line_boundary(&opts, "10. first\n    > - item\n    > - next\n1. second\n",
+                                     "10. first\n    > - item\n    > - next\n11. second\n") ||
+                check_line_boundary(&opts, "10. first\n    > - [x] item\n    > 1. next\n1. second\n",
+                                     "10. first\n    > - [x] item\n    > 1. next\n11. second\n") ||
                 check_line_boundary(&opts, "1. A\n\n   # part\n\n1. B", "1. A\n\n   # part\n\n2. B\n") ||
                 check_line_boundary(&opts, "1. A\n   1. C\n\noutside\n\n1. B",
                                      "1. A\n  1. C\n\noutside\n\n1. B\n") ||
@@ -1946,7 +1950,7 @@ static int test_stream_overlong_code(void)
     opts.margin_right = 0;
     fails += expect(incremental_capture(&opts, "- item\n\n```\nabcdefgh/abcdef\n```\n", 1, &cap) == MDF_OK,
                     "fenced code after a list renders with margins");
-    fails += expect_output_equals(&cap, "  - item\n\n    abcd…\n  abcdef\n", "reserve list indent only where emitted");
+    fails += expect_output_equals(&cap, "  - item\n\n  abcdef…\n  abcdef\n", "an outside fence reserves only the margin");
     fails += expect_trace_matches_writes(&cap, "indented code trace matches writes");
     capture_free(&cap);
     return fails;
@@ -2481,6 +2485,8 @@ static int test_wrap_progress(void)
         {"Required;__ this field", "Required;__thisfield"},
         {"Required,**now** please", "Required,nowplease"},
         {"`hello`", NULL}, {"<https://hello.com>", NULL}, {"plain text", "plaintext"},
+        {"***Use:**\"yes\"** now*** end", "Use:\"yes\"nowend"},
+        {"***Use:**'yes'** now*** end", "Use:'yes'nowend"},
         {"***Use:**“yes”** now*** end", "Use:“yes”nowend"},
         {"***Use:*«yes»* now*** end", "Use:«yes»nowend"},
         {"***例：**「はい」** 次*** end", "例：「はい」次end"},
@@ -4405,6 +4411,9 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "___abc_123_def___", "abc_123_def");
     fails += test_styled_word_limits(opts, "**Note:***important*", "Note:important");
     fails += test_styled_word_limits(opts, "**Note:****bold**", "Note:bold");
+    fails += test_styled_word_limits(opts, "*C:\\temp*", "C:\\temp");
+    fails += test_styled_word_limits(opts, "**C:\\\\temp**", "C:\\temp");
+    fails += test_styled_word_limits(opts, "*C:\\tmp\\*xy*", "C:\\tmp*xy");
     fails += test_styled_word_limits(opts, "a**_ab_**", "aab");
     fails += test_styled_word_limits(opts, "a**_ab_**cdefg", "aabcdefg");
     fails += test_styled_word_limits(opts, "a**_ab**", "a_ab");
@@ -5389,9 +5398,9 @@ static int test_table_filter_after_fence(void)
         {"```text\n```not-a-close\n| Code |\n| --- |\n| Raw |\n```\n" TABLE_AFTER_FENCE,
          "```not-a-close\n| Code |\n| --- |\n| Raw |\n"},
         {"- item\n\n```text\n    ```\n**literal**\n```\n" TABLE_AFTER_FENCE,
-         "    ```\n  **literal**\n"},
+         "\n    ```\n**literal**\n"},
         {"100. item\n\n  ```text\n     ```\n**literal**\n   ```\n" TABLE_AFTER_FENCE,
-         "     ```\n    **literal**\n"},
+         "\n     ```\n**literal**\n"},
         {"- item\n  ```text\n      ```\n**literal**\n     ```\n" TABLE_AFTER_FENCE,
          "      ```\n  **literal**\n"},
         {"100. item\n\n     > ```text\n     > | Code |\n     > ```\n\n" TABLE_AFTER_FENCE,
@@ -13504,6 +13513,8 @@ static int test_inline_token_splits(void)
         {"***abc**{def}* rest", "abc{def} rest\n"},
         {"***abc**[def]* rest", "abc[def] rest\n"},
         {"***Use:**(yes)** now*** end", "Use:(yes) now end\n"},
+        {"***Use:**\"yes\"** now*** end", "Use:\"yes\" now end\n"},
+        {"***Use:**'yes'** now*** end", "Use:'yes' now end\n"},
         {"***see (**$10**) last*** end", "see ($10) last end\n"},
         {"***see (*$10*) last*** end", "see ($10) last end\n"},
         {"***see （**$10**） last*** end", "see （$10） last end\n"},
