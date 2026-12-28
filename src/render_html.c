@@ -997,37 +997,26 @@ static void html_state_parse_sgr(html_state *state, const char *buf, size_t len)
     }
 }
 
-static void html_state_parse_osc(mdf_impl *impl, html_state *state)
+static int html_state_parse_osc(mdf_impl *impl, html_state *state)
 {
-    if (state->osc_len >= 3 &&
-        state->osc_buf[0] == '8' &&
-        state->osc_buf[1] == ';' &&
-        state->osc_buf[2] == ';') {
-        if (state->osc_len == 3 ||
-            !html_link_url_is_safe(state->osc_buf + 3, state->osc_len - 3)) {
+    if (state->osc_len >= 3 && memcmp(state->osc_buf, "8;;", 3) == 0) {
+        const char *url;
+        size_t len;
+
+        url = state->osc_buf + 3;
+        len = state->osc_len - 3;
+        if (!len || !html_link_url_is_safe(url, len)) {
             html_state_clear_link(state);
-            state->osc_len = 0;
-            if (state->osc_buf != NULL) {
-                state->osc_buf[0] = '\0';
-            }
-            return;
+        } else {
+            if (html_buf_assign(&impl->allocator, &state->link, &state->link_len,
+                                &state->link_cap, url, len) != 0) return -1;
+            /* Each opener is a distinct link, even for equal targets. */
+            if (++state->link_id == 0) state->link_id++;
         }
-        if (html_buf_assign(&impl->allocator,
-                            &state->link,
-                            &state->link_len,
-                            &state->link_cap,
-                            state->osc_buf + 3,
-                            state->osc_len - 3) != 0) {
-            return;
-        }
-        /* An OSC8 opener, not a style change or a URL comparison,
-         * identifies a new link. Adjacent links may share a target. */
-        if (++state->link_id == 0) state->link_id++;
     }
     state->osc_len = 0;
-    if (state->osc_buf != NULL) {
-        state->osc_buf[0] = '\0';
-    }
+    if (state->osc_buf) state->osc_buf[0] = '\0';
+    return 0;
 }
 
 static const char *html_xterm_rgb(int index, char *buf, size_t buf_len)
@@ -1109,16 +1098,6 @@ static const char *html_rgb_for_fg(mdf_impl *impl, int fg, int bold, char *buf, 
     }
 }
 
-static const char *html_fg_rgb(mdf_impl *impl, const html_segment *seg, char *buf, size_t buf_len)
-{
-    return html_rgb_for_fg(impl, seg->fg, seg->bold, buf, buf_len);
-}
-
-static const char *html_bg_rgb(mdf_impl *impl, const html_segment *seg, char *buf, size_t buf_len)
-{
-    return html_rgb_for_fg(impl, seg->bg, 0, buf, buf_len);
-}
-
 const char *html_theme_quote_rgb(mdf_impl *impl, char *buf, size_t buf_len)
 {
     html_state quote;
@@ -1133,64 +1112,6 @@ const char *html_theme_heading_rgb(mdf_impl *impl, int level, char *buf, size_t 
 
     html_parse_style_prefix(&heading, mdf_theme_heading(impl, level));
     return html_rgb_for_fg(impl, heading.fg, heading.bold, buf, buf_len);
-}
-
-int html_write_style(mdf_impl *impl, mdf_sink *sink, const html_segment *seg, int list_marker)
-{
-    char buf[320];
-    char rgb_buf[32];
-    char bg_buf[32];
-    int heading_level;
-    int marker_heading_level;
-    int body_sized_heading_style;
-    size_t len;
-
-    len = 0;
-    heading_level = list_marker ? 0 : html_semantic_heading_level(impl, seg->fg, seg->bold, seg->italic, seg->underline, 0);
-    marker_heading_level = list_marker ? html_style_heading_level(impl, seg->fg, seg->bold, seg->italic, seg->underline) : 0;
-    body_sized_heading_style = marker_heading_level;
-    if (body_sized_heading_style == 0 && !list_marker) {
-        body_sized_heading_style = html_code_heading_style_level(impl, seg->fg, seg->bold, seg->italic, seg->underline);
-    }
-    if (snprintf(buf, sizeof(buf), "color:rgb(%s);", html_fg_rgb(impl, seg, rgb_buf, sizeof(rgb_buf))) < 0) return -1;
-    len = strlen(buf);
-    if (seg->bg != -1) {
-        const char *bg;
-
-        bg = html_bg_rgb(impl, seg, bg_buf, sizeof(bg_buf));
-        len += (size_t)snprintf(buf + len, sizeof(buf) - len, "background-color:rgb(%s);", bg);
-        if (len >= sizeof(buf)) return -1;
-        if (len + strlen(MDF_HTML_BG_CELL_STYLE) >= sizeof(buf)) return -1;
-        memcpy(buf + len, MDF_HTML_BG_CELL_STYLE, strlen(MDF_HTML_BG_CELL_STYLE));
-        len += strlen(MDF_HTML_BG_CELL_STYLE);
-    }
-    if (heading_level > 0) {
-        const char *size_css;
-        size_css = html_heading_span_size(heading_level);
-        if (len + strlen(size_css) >= sizeof(buf)) return -1;
-        memcpy(buf + len, size_css, strlen(size_css));
-        len += strlen(size_css);
-    } else if (body_sized_heading_style > 0) {
-        if (len + strlen("font-size:12pt;") >= sizeof(buf)) return -1;
-        memcpy(buf + len, "font-size:12pt;", strlen("font-size:12pt;"));
-        len += strlen("font-size:12pt;");
-    }
-    if (seg->bold || heading_level > 0 || body_sized_heading_style > 0) {
-        if (len + strlen("font-weight:700;") >= sizeof(buf)) return -1;
-        memcpy(buf + len, "font-weight:700;", strlen("font-weight:700;"));
-        len += strlen("font-weight:700;");
-    }
-    if (seg->italic) {
-        if (len + strlen("font-style:italic;") >= sizeof(buf)) return -1;
-        memcpy(buf + len, "font-style:italic;", strlen("font-style:italic;"));
-        len += strlen("font-style:italic;");
-    }
-    if (seg->underline) {
-        if (len + strlen("text-decoration:underline;") >= sizeof(buf)) return -1;
-        memcpy(buf + len, "text-decoration:underline;", strlen("text-decoration:underline;"));
-        len += strlen("text-decoration:underline;");
-    }
-    return mdf_write_all(sink, buf, len);
 }
 
 static int html_write_style_effective(mdf_impl *impl, mdf_sink *sink, int fg, int bg, int bold, int italic, int underline, int list_marker)
@@ -1250,6 +1171,12 @@ static int html_write_style_effective(mdf_impl *impl, mdf_sink *sink, int fg, in
         len += strlen("text-decoration:underline;");
     }
     return mdf_write_all(sink, buf, len);
+}
+
+int html_write_style(mdf_impl *impl, mdf_sink *sink, const html_segment *seg, int list_marker)
+{
+    return html_write_style_effective(impl, sink, seg->fg, seg->bg, seg->bold,
+                                      seg->italic, seg->underline, list_marker);
 }
 
 static int html_select_link(mdf_impl *impl, mdf_sink *sink, size_t *active, size_t id,
@@ -2634,6 +2561,65 @@ int html_flush_pending_lines(mdf_renderer *self, mdf_sink *sink, int final_line,
     return 0;
 }
 
+/* Document lines and table cells interpret the same terminal framing.
+ * Only visible bytes go to their respective line or cell consumers. */
+static int html_consume_control(mdf_impl *impl, html_state *state, char ch)
+{
+    switch (state->mode) {
+    case 0:
+        state->mode = 1;
+        break;
+    case 1:
+        if (ch == '[') {
+            state->mode = 2;
+            state->csi_len = 0;
+        } else if (ch == ']') {
+            state->mode = 3;
+            state->osc_len = 0;
+            if (state->osc_buf != NULL) {
+                state->osc_buf[0] = '\0';
+            }
+        } else {
+            state->mode = 0;
+        }
+        break;
+    case 2:
+        if (state->csi_len + 1 < sizeof(state->csi_buf)) {
+            state->csi_buf[state->csi_len++] = ch;
+            state->csi_buf[state->csi_len] = '\0';
+        }
+        if (ch >= '@' && ch <= '~') {
+            if (ch == 'm' && state->csi_len > 0) {
+                html_state_parse_sgr(state, state->csi_buf, state->csi_len - 1);
+            }
+            state->mode = 0;
+            state->csi_len = 0;
+        }
+        break;
+    case 3:
+        if (ch == '\007') {
+            if (html_state_parse_osc(impl, state) != 0) return -1;
+            state->mode = 0;
+        } else if (ch == '\033') {
+            state->mode = 4;
+        } else if (html_buf_append(&impl->allocator, &state->osc_buf, &state->osc_len, &state->osc_cap, &ch, 1) != 0) {
+            return -1;
+        }
+        break;
+    case 4:
+        if (ch == '\\') {
+            if (html_state_parse_osc(impl, state) != 0) return -1;
+            state->mode = 0;
+        } else {
+            if (html_buf_append(&impl->allocator, &state->osc_buf, &state->osc_len, &state->osc_cap, "\033", 1) != 0) return -1;
+            if (html_buf_append(&impl->allocator, &state->osc_buf, &state->osc_len, &state->osc_cap, &ch, 1) != 0) return -1;
+            state->mode = 3;
+        }
+        break;
+    }
+    return 0;
+}
+
 static int html_bridge_consume(mdf_renderer *self, mdf_sink *sink, const char *src, size_t len)
 {
     mdf_impl *impl;
@@ -2652,75 +2638,24 @@ static int html_bridge_consume(mdf_renderer *self, mdf_sink *sink, const char *s
         if (state->pending_newline) {
             if (html_flush_pending_lines(self, sink, 0, ch) != 0) return -1;
         }
-        switch (state->mode) {
-        case 0:
-            if (ch == '\033') {
-                state->mode = 1;
-            } else if (ch == '\n') {
-                if (state->stream_mode != 0) {
-                    state->pending_newline = 1;
-                } else if (state->line_plain_len == 0) {
-                    if (html_flush_line(self, sink, 0, '\n') != 0) return -1;
-                    html_state_clear_line(impl, state);
-                } else {
-                    state->pending_newline = 1;
-                }
-            } else if (ch != '\r') {
-                if (state->stream_mode != 0) {
-                    if (html_stream_emit_current_char(impl, state, sink, ch) != 0) return -1;
-                } else {
-                    if (html_state_append_text(impl, state, &ch, 1) != 0) return -1;
-                    if (html_maybe_start_stream_line(self, sink) != 0) return -1;
-                }
-            }
-            break;
-        case 1:
-            if (ch == '[') {
-                state->mode = 2;
-                state->csi_len = 0;
-            } else if (ch == ']') {
-                state->mode = 3;
-                state->osc_len = 0;
-                if (state->osc_buf != NULL) {
-                    state->osc_buf[0] = '\0';
-                }
+        if (state->mode || ch == '\033') {
+            if (html_consume_control(impl, state, ch) != 0) return -1;
+        } else if (ch == '\n') {
+            if (state->stream_mode != 0) {
+                state->pending_newline = 1;
+            } else if (state->line_plain_len == 0) {
+                if (html_flush_line(self, sink, 0, '\n') != 0) return -1;
+                html_state_clear_line(impl, state);
             } else {
-                state->mode = 0;
+                state->pending_newline = 1;
             }
-            break;
-        case 2:
-            if (state->csi_len + 1 < sizeof(state->csi_buf)) {
-                state->csi_buf[state->csi_len++] = ch;
-                state->csi_buf[state->csi_len] = '\0';
-            }
-            if (ch >= '@' && ch <= '~') {
-                if (ch == 'm' && state->csi_len > 0) {
-                    html_state_parse_sgr(state, state->csi_buf, state->csi_len - 1);
-                }
-                state->mode = 0;
-                state->csi_len = 0;
-            }
-            break;
-        case 3:
-            if (ch == '\007') {
-                html_state_parse_osc(impl, state);
-                state->mode = 0;
-            } else if (ch == '\033') {
-                state->mode = 4;
-            } else if (html_buf_append(&impl->allocator, &state->osc_buf, &state->osc_len, &state->osc_cap, &ch, 1) != 0) {
-                return -1;
-            }
-            break;
-        case 4:
-            if (ch == '\\') {
-                html_state_parse_osc(impl, state);
-                state->mode = 0;
+        } else if (ch != '\r') {
+            if (state->stream_mode != 0) {
+                if (html_stream_emit_current_char(impl, state, sink, ch) != 0) return -1;
             } else {
-                if (html_buf_append(&impl->allocator, &state->osc_buf, &state->osc_len, &state->osc_cap, "\033", 1) != 0) return -1;
-                if (html_buf_append(&impl->allocator, &state->osc_buf, &state->osc_len, &state->osc_cap, &ch, 1) != 0) return -1;
-                state->mode = 3;
+                if (html_state_append_text(impl, state, &ch, 1) != 0) return -1;
+                if (html_maybe_start_stream_line(self, sink) != 0) return -1;
             }
-            break;
         }
     }
     return 0;
@@ -2774,7 +2709,7 @@ static void html_bridge_scope_end(html_bridge_scope *scope)
 static int html_should_flush_ansi_word_after_text(const mdf_impl *impl, const mdf_token *token)
 {
     return token->type == MDF_TOKEN_TEXT &&
-           impl->inline_mode == 0 &&
+           impl->inline_mode == ANSI_TEXT &&
            !impl->in_pre &&
            impl->inline_text_len == 0 &&
            impl->inline_url_len == 0 &&
@@ -2942,61 +2877,10 @@ int html_parse_ansi_inline(mdf_impl *impl, html_state *state, const char *src, s
 
     for (i = 0; i < len; i++) {
         ch = src[i];
-        switch (state->mode) {
-        case 0:
-            if (ch == '\033') {
-                state->mode = 1;
-            } else if (ch != '\r') {
-                if (html_state_append_text(impl, state, &ch, 1) != 0) return -1;
-            }
-            break;
-        case 1:
-            if (ch == '[') {
-                state->mode = 2;
-                state->csi_len = 0;
-            } else if (ch == ']') {
-                state->mode = 3;
-                state->osc_len = 0;
-                if (state->osc_buf != NULL) {
-                    state->osc_buf[0] = '\0';
-                }
-            } else {
-                state->mode = 0;
-            }
-            break;
-        case 2:
-            if (state->csi_len + 1 < sizeof(state->csi_buf)) {
-                state->csi_buf[state->csi_len++] = ch;
-                state->csi_buf[state->csi_len] = '\0';
-            }
-            if (ch >= '@' && ch <= '~') {
-                if (ch == 'm' && state->csi_len > 0) {
-                    html_state_parse_sgr(state, state->csi_buf, state->csi_len - 1);
-                }
-                state->mode = 0;
-                state->csi_len = 0;
-            }
-            break;
-        case 3:
-            if (ch == '\007') {
-                html_state_parse_osc(impl, state);
-                state->mode = 0;
-            } else if (ch == '\033') {
-                state->mode = 4;
-            } else if (html_buf_append(&impl->allocator, &state->osc_buf, &state->osc_len, &state->osc_cap, &ch, 1) != 0) {
-                return -1;
-            }
-            break;
-        case 4:
-            if (ch == '\\') {
-                html_state_parse_osc(impl, state);
-                state->mode = 0;
-            } else {
-                if (html_buf_append(&impl->allocator, &state->osc_buf, &state->osc_len, &state->osc_cap, "\033", 1) != 0) return -1;
-                if (html_buf_append(&impl->allocator, &state->osc_buf, &state->osc_len, &state->osc_cap, &ch, 1) != 0) return -1;
-                state->mode = 3;
-            }
-            break;
+        if (state->mode || ch == '\033') {
+            if (html_consume_control(impl, state, ch) != 0) return -1;
+        } else if (ch != '\r' && html_state_append_text(impl, state, &ch, 1) != 0) {
+            return -1;
         }
     }
     return 0;

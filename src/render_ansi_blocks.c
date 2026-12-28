@@ -206,18 +206,18 @@ int ansi_handle_pending_quote_block_start(mdf_impl *impl, mdf_sink *sink, const 
             impl->pending_quote_reopen_prefix = 0;
             return 1;
         }
-        if (impl->inline_mode != 5 &&
+        if (impl->inline_mode != ANSI_EMPHASIS &&
             visible_col == impl->quote_prefix_indent + 2 &&
             impl->ansi_prev_char == ' ' &&
             !impl->ansi_pending_space) {
             return 1;
         }
-        if (impl->inline_mode == 5 && !impl->inline_emph_streaming) {
+        if (impl->inline_mode == ANSI_EMPHASIS && !impl->inline_emph_streaming) {
             /* The separator rejects a dangling attached opener. Recover
              * it before the separator can move to the next line. */
             if (ansi_inline_flush_literal(impl, sink) != 0 || ansi_flush_word(impl, sink) != 0) return -1;
         }
-        if (impl->inline_mode == 5) {
+        if (impl->inline_mode == ANSI_EMPHASIS) {
             if (ansi_inline_emit_streamed_emphasis_char(impl, sink, ' ') != 0) return -1;
             /* Like the plain separator below, this can still become a
              * line break if the resumed quote starts a new block. */
@@ -305,7 +305,7 @@ int ansi_end_blockquote(mdf_impl *impl, mdf_sink *sink)
     if (ansi_flush_pre_code_if_active(impl, sink) != 0) return -1;
     /* Quote ends are also issued at soft line breaks. The word is
      * decided here, even if its emphasis continues on the next line. */
-    if (impl->inline_mode == 5 && (impl->inline_emph_streaming || impl->inline_emph_after_word)) {
+    if (impl->inline_mode == ANSI_EMPHASIS && (impl->inline_emph_streaming || impl->inline_emph_after_word)) {
         if (ansi_resolve_emphasis_line_end(impl, sink) != 0) return -1;
         if (impl->inline_emph_streaming && ansi_emit_space_boundary_word(impl, sink) < 0) return -1;
     } else if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
@@ -315,7 +315,7 @@ int ansi_end_blockquote(mdf_impl *impl, mdf_sink *sink)
     }
     impl->quote_open = impl->quote_depth > 0;
     if (impl->source_hard_break) impl->quote_wrap_active = ANSI_QUOTE_CONTINUATION;
-    if (impl->inline_mode == 5 || impl->source_hard_break) {
+    if (impl->inline_mode == ANSI_EMPHASIS || impl->source_hard_break) {
         impl->pending_quote_end = 1;
         return 0;
     }

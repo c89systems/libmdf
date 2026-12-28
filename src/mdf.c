@@ -91,10 +91,9 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     impl->ansi_pending_emit_offsets_len = 0;
     impl->ansi_pending_emit_start_col = 0;
     impl->ansi_pending_emit_valid = 0;
-    impl->ansi_pending_link_len = 0;
-    impl->ansi_pending_link_kind = 0;
-    impl->ansi_pending_code_len = 0;
-    impl->ansi_pending_code_valid = 0;
+    impl->ansi_pending_emit_leading_space = 0;
+    impl->placement.len = 0;
+    impl->placement.kind = ANSI_PLACEMENT_NONE;
     impl->ansi_owned_inline_style[0] = '\0';
     impl->ansi_link_tail_cols = 0;
     impl->ansi_link_tail_literal_prefix_len = 0;
@@ -2551,8 +2550,7 @@ static void mdf_impl_release_heap_state(mdf_impl *impl)
     mdf_free_mem(allocator,
                  impl->ansi_pending_emit_offsets,
                  impl->ansi_pending_emit_offsets_cap * sizeof(impl->ansi_pending_emit_offsets[0]));
-    mdf_free_mem(allocator, impl->ansi_pending_code, impl->ansi_pending_code_cap);
-    mdf_free_mem(allocator, impl->ansi_pending_link, impl->ansi_pending_link_cap);
+    mdf_free_mem(allocator, impl->placement.text, impl->placement.cap);
     mdf_word_destroy(impl, &impl->emph_word);
     mdf_free_mem(allocator, impl->inline_entity, impl->inline_entity_cap);
     mdf_word_destroy(impl, &impl->word);
@@ -3129,7 +3127,7 @@ mdf_status mdf_set_word_buffer(mdf *renderer, size_t memory_limit, int disable_s
     if (impl->format == MDF_FORMAT_HTML_DECK || impl->render_active ||
         impl->incremental_state == MDF_INCREMENTAL_FAILED ||
         mdf_word_active(&impl->word) || mdf_word_active(&impl->emph_word) ||
-        impl->inline_mode != 0 || impl->inline_emph_pending || impl->ansi_escape_pending) {
+        impl->inline_mode != ANSI_TEXT || impl->inline_emph_pending || impl->ansi_escape_pending) {
         mdf_set_error(renderer, "word buffer configuration requires an idle inline renderer");
         return MDF_ERROR_INVALID;
     }
@@ -3188,12 +3186,9 @@ mdf_status mdf_set_geometry(mdf *renderer, int width, int margin_left, int margi
     quote_visible_indent = old_quote_prefix_indent;
     committed_col = impl->ansi_col;
     committed_margin_pending = impl->ansi_pending_left_margin;
-    if (impl->ansi_pending_emit_valid && impl->ansi_pending_code_valid) {
-        committed_col = impl->ansi_pending_code_col;
-        committed_margin_pending = impl->ansi_pending_code_left_margin;
-    } else if (impl->ansi_pending_emit_valid && impl->ansi_pending_link_kind != 0) {
-        committed_col = impl->ansi_pending_link_state.col;
-        committed_margin_pending = impl->ansi_pending_link_state.left_margin;
+    if (impl->ansi_pending_emit_valid && impl->placement.kind) {
+        committed_col = impl->placement.origin.col;
+        committed_margin_pending = impl->placement.origin.left_margin;
     }
     if (impl->format == MDF_FORMAT_ANSI && quote_visible_indent > 0) {
         if (old_margin_left > 0 && quote_visible_indent >= old_margin_left) {
@@ -3213,11 +3208,8 @@ mdf_status mdf_set_geometry(mdf *renderer, int width, int margin_left, int margi
          * reporting its margin as pending.  Never insert the new margin in
          * that line, including when a retained decision is reflowed. */
         impl->ansi_suppress_left_margin = 1;
-        if (impl->ansi_pending_emit_valid && impl->ansi_pending_code_valid) {
-            impl->ansi_pending_code_suppress_left_margin = 1;
-        } else if (impl->ansi_pending_emit_valid && impl->ansi_pending_link_kind != 0) {
-            impl->ansi_pending_link_state.suppress_left_margin = 1;
-        }
+        if (impl->ansi_pending_emit_valid && impl->placement.kind)
+            impl->placement.origin.suppress_left_margin = 1;
     }
     if (impl->format == MDF_FORMAT_ANSI && old_quote_prefix_indent > 0) {
         /* This cached column includes the margin at quote entry.  Keep its
@@ -3225,7 +3217,7 @@ mdf_status mdf_set_geometry(mdf *renderer, int width, int margin_left, int margi
         impl->quote_prefix_indent = quote_visible_indent + margin_left;
     }
     if (impl->format == MDF_FORMAT_ANSI &&
-        (ansi_reflow_pending_code(impl) != 0 || ansi_reflow_pending_link(impl, 0) != 0)) {
+        ansi_reflow_placement(impl, 0) != 0) {
         /* Reflow may have consumed the old decision buffer before an
          * allocation failure.  Do not allow later calls to continue with
          * silently lost input; reset lets the caller replay its source. */
@@ -4004,82 +3996,6 @@ void mdf_sink_callback_guard_init(mdf_sink_callback_guard *guard,
     wrapped->write = mdf_sink_callback_guard_write;
 }
 
-int mdf_emit_all(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len)
-{
-    char *next;
-    size_t next_cap;
-
-    if (impl == NULL) {
-        return mdf_write_all(sink, src, len);
-    }
-    if (impl->word_error != MDF_OK) return -1;
-    if (src == NULL && len != 0) {
-        return -1;
-    }
-    if (len == 0) {
-        return 0;
-    }
-    mdf_impl_ensure_emit_buffer_initialized(impl);
-    if (impl->emit_max_cap > 0 && len > impl->emit_max_cap) {
-        mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
-        return -1;
-    }
-    if (len > impl->emit_cap) {
-        if (impl->emit_fixed_mode || (impl->emit_buf != impl->emit_fixed && !impl->emit_owns_buf)) {
-            mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
-            return -1;
-        }
-        next_cap = impl->emit_cap == 0 ? sizeof(impl->emit_fixed) : impl->emit_cap;
-        while (next_cap < len) {
-            if (next_cap > ((size_t)-1) / 2) {
-                next_cap = len;
-                break;
-            }
-            next_cap *= 2;
-            if (impl->emit_max_cap > 0 && next_cap > impl->emit_max_cap) {
-                next_cap = impl->emit_max_cap;
-            }
-        }
-        if (next_cap < len) {
-            mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
-            return -1;
-        }
-        if (impl->emit_using_heap && impl->emit_workspace_owned) {
-            next = (char *)mdf_realloc_mem(&impl->allocator, impl->emit_buf, impl->emit_cap, next_cap);
-        } else if (impl->emit_using_heap) {
-            next = (char *)mdf_realloc_mem(&impl->user_allocator, impl->emit_buf, impl->emit_cap, next_cap);
-        } else {
-            next = (char *)mdf_alloc(&impl->allocator, next_cap);
-            impl->emit_workspace_owned = 1;
-        }
-        if (next == NULL) {
-            mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
-            return -1;
-        }
-        impl->emit_buf = next;
-        impl->emit_cap = next_cap;
-        impl->emit_using_heap = 1;
-        impl->emit_owns_buf = 1;
-    }
-    memmove(impl->emit_buf, src, len);
-    impl->emit_len = len;
-    impl->emission_active++;
-    if (mdf_write_all(sink, impl->emit_buf, len) != 0) {
-        impl->emission_active--;
-        impl->emit_len = 0;
-        return -1;
-    }
-    if (impl->opts.write_trace.emit != NULL &&
-        impl->opts.write_trace.emit(impl->opts.write_trace.userdata, impl->format, impl->emit_buf, len) != 0) {
-        impl->emission_active--;
-        impl->emit_len = 0;
-        return -1;
-    }
-    impl->emission_active--;
-    impl->emit_len = 0;
-    return 0;
-}
-
 int mdf_emit_cstr(mdf_impl *impl, mdf_sink *sink, const char *src)
 {
     if (src == NULL) {
@@ -4104,7 +4020,7 @@ int mdf_emit_buffer_append(mdf_impl *impl, const char *src, size_t len)
     size_t next_cap;
     char *next;
 
-    if (impl == NULL || (src == NULL && len != 0)) {
+    if (impl == NULL || impl->word_error != MDF_OK || (src == NULL && len != 0)) {
         return -1;
     }
     if (len == 0) {
@@ -4164,7 +4080,7 @@ int mdf_emit_buffer_append(mdf_impl *impl, const char *src, size_t len)
         impl->emit_using_heap = 1;
         impl->emit_owns_buf = 1;
     }
-    memcpy(impl->emit_buf + impl->emit_len, src, len);
+    memmove(impl->emit_buf + impl->emit_len, src, len);
     impl->emit_len += len;
     return 0;
 }
@@ -4177,21 +4093,32 @@ int mdf_emit_buffer_append_cstr(mdf_impl *impl, const char *src)
     return mdf_emit_buffer_append(impl, src, strlen(src));
 }
 
+/* Direct and composed groups cross the same irreversible boundary. */
 int mdf_emit_buffer_commit(mdf_impl *impl, mdf_sink *sink)
 {
     size_t len;
     int rc;
 
-    if (impl == NULL || impl->emit_buf == NULL) {
-        return -1;
-    }
+    if (!impl || !impl->emit_buf || impl->word_error != MDF_OK) return -1;
     len = impl->emit_len;
-    if (len == 0) {
-        return 0;
-    }
-    rc = mdf_emit_all(impl, sink, impl->emit_buf, len);
+    if (!len) return 0;
+    impl->emission_active++;
+    rc = mdf_write_all(sink, impl->emit_buf, len);
+    if (!rc && impl->opts.write_trace.emit)
+        rc = impl->opts.write_trace.emit(impl->opts.write_trace.userdata, impl->format, impl->emit_buf, len);
+    impl->emission_active--;
     impl->emit_len = 0;
-    return rc;
+    return rc ? -1 : 0;
+}
+
+int mdf_emit_all(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len)
+{
+    if (!impl) return mdf_write_all(sink, src, len);
+    if (impl->word_error != MDF_OK) return -1;
+    if (!len) return 0;
+    impl->emit_len = 0;
+    if (mdf_emit_buffer_append(impl, src, len) != 0) return -1;
+    return mdf_emit_buffer_commit(impl, sink);
 }
 
 /* Input normalization runs before Markdown parsing. Runs of visible bytes are

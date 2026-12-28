@@ -441,6 +441,7 @@ typedef struct table_prefix {
     size_t level;
     size_t indent;
     int depth;
+    int extra_quotes;
 } table_prefix;
 
 typedef struct table_filter {
@@ -514,7 +515,7 @@ static void table_filter_destroy(table_filter *tf)
     memset(tf, 0, sizeof(*tf));
 }
 
-static int table_filter_append_mem(table_filter *tf, char **buf, size_t *len, size_t *cap, const char *src, size_t n)
+static int table_buf_append(mdf_allocator *allocator, char **buf, size_t *len, size_t *cap, const char *src, size_t n)
 {
     char *next;
     size_t new_cap;
@@ -529,7 +530,7 @@ static int table_filter_append_mem(table_filter *tf, char **buf, size_t *len, si
         while (new_cap < need) {
             new_cap *= 2;
         }
-        next = (char *)mdf_realloc_mem(tf->allocator, *buf, *cap, new_cap);
+        next = (char *)mdf_realloc_mem(allocator, *buf, *cap, new_cap);
         if (next == NULL) {
             return -1;
         }
@@ -548,7 +549,7 @@ static int table_filter_append_line(table_filter *tf, const char *src, size_t n)
         tf->retention_limit_exceeded = 1;
         return -1;
     }
-    if (table_filter_append_mem(tf, &tf->line, &tf->line_len, &tf->line_cap, src, n) != 0) {
+    if (table_buf_append(tf->allocator, &tf->line, &tf->line_len, &tf->line_cap, src, n) != 0) {
         return -1;
     }
     tf->retained_bytes += n;
@@ -642,19 +643,6 @@ static int table_row_bounds(const char *line, size_t len, size_t *start, size_t 
         return e > s;
     }
     return 0;
-}
-
-static int table_delimited_bounds(const char *line, size_t len, size_t *start, size_t *end)
-{
-    size_t s;
-    size_t e;
-
-    if (!table_row_bounds(line, len, &s, &e)) {
-        return 0;
-    }
-    *start = s;
-    *end = e;
-    return 1;
 }
 
 static int table_is_ascii_letter(char c)
@@ -1075,7 +1063,7 @@ static size_t table_count_cells(const char *line, size_t len)
     size_t i;
     size_t count;
 
-    if (!table_delimited_bounds(line, len, &start, &end)) {
+    if (!table_row_bounds(line, len, &start, &end)) {
         return 0;
     }
     count = 1;
@@ -1100,7 +1088,7 @@ static void table_cell_bounds_clamped(const char *line, size_t len, size_t cell,
 
     *out_start = 0;
     *out_end = 0;
-    if (!table_delimited_bounds(line, len, &start, &end)) {
+    if (!table_row_bounds(line, len, &start, &end)) {
         return;
     }
     c = 0;
@@ -1251,19 +1239,15 @@ typedef struct table_text_line {
 typedef struct table_rendered_cell {
     char *buf;
     size_t len;
-    char *plain;
-    size_t plain_len;
-    size_t plain_cap;
+    size_t cap;
     table_text_piece *pieces;
     size_t piece_count;
     size_t piece_cap;
     table_text_line *lines;
     size_t line_count;
     size_t line_cap;
-    size_t *line_widths;
 } table_rendered_cell;
 
-static int table_buf_append(mdf_allocator *allocator, char **buf, size_t *len, size_t *cap, const char *src, size_t n);
 static int table_ansi_seq_is_reset(const char *s, size_t len);
 
 static char *table_strdup_span(mdf_allocator *allocator, const char *src, size_t len)
@@ -1335,20 +1319,6 @@ static int table_cell_append_line(mdf_allocator *allocator, table_rendered_cell 
 static void table_text_line_destroy(mdf_allocator *allocator, table_text_line *line)
 {
     mdf_free_mem(allocator, line->pieces, line->piece_cap * sizeof(line->pieces[0]));
-    memset(line, 0, sizeof(*line));
-}
-
-static void table_cell_pop_last_line(mdf_allocator *allocator, table_rendered_cell *cell, table_text_line *out)
-{
-    table_text_line *line;
-
-    if (cell->line_count == 0) {
-        return;
-    }
-    table_text_line_destroy(allocator, out);
-    cell->line_count--;
-    line = &cell->lines[cell->line_count];
-    *out = *line;
     memset(line, 0, sizeof(*line));
 }
 
@@ -1548,12 +1518,6 @@ static int table_render_cell_markdown_to_ansi(mdf_impl *impl,
         st = tmp->write_token(tmp, &tok);
     }
     if (st == MDF_OK) {
-        tok.type = MDF_TOKEN_DOCUMENT_END;
-        tok.text = NULL;
-        tok.len = 0;
-        st = tmp->write_token(tmp, &tok);
-    }
-    if (st == MDF_OK) {
         st = tmp->finish(tmp);
     }
     if (st == MDF_ERROR_IO && !mem->oom) {
@@ -1570,6 +1534,26 @@ static int table_render_cell_markdown_to_ansi(mdf_impl *impl,
     while (mem->len > 0 && mem->buf[mem->len - 1] == '\n') {
         mem->len--;
         mem->buf[mem->len] = '\0';
+    }
+    return 0;
+}
+
+static int table_add_piece(mdf_allocator *allocator, table_rendered_cell *cell, const char *text,
+                           size_t len, size_t width, int space, const char *style, size_t style_len)
+{
+    table_text_piece piece;
+
+    memset(&piece, 0, sizeof(piece));
+    piece.text = text;
+    piece.len = len;
+    piece.width = width;
+    piece.space = space;
+    piece.style_len = style_len;
+    piece.style = table_strdup_span(allocator, style, style_len);
+    if (!piece.style) return -1;
+    if (table_piece_append(allocator, &cell->pieces, &cell->piece_count, &cell->piece_cap, &piece) != 0) {
+        mdf_free_mem(allocator, piece.style, style_len + 1);
+        return -1;
     }
     return 0;
 }
@@ -1630,26 +1614,8 @@ static int table_parse_text_pieces(mdf_allocator *allocator, table_rendered_cell
             part_start = i;
             part_width = 0;
         } else if (space != in_space) {
-            table_text_piece piece;
-
-            piece.text = src + part_start;
-            piece.len = i - part_start;
-            piece.style = table_strdup_span(allocator, style, style_len);
-            if (piece.style == NULL) {
-                return -1;
-            }
-            piece.style_len = style_len;
-            piece.width = part_width;
-            piece.space = in_space;
-            piece.wrapped_split = 0;
-            piece.wrapped_word = 0;
-            if (table_piece_append(allocator, &cell->pieces, &cell->piece_count, &cell->piece_cap, &piece) != 0) {
-                mdf_free_mem(allocator, piece.style, style_len + 1);
-                return -1;
-            }
-            if (table_buf_append(allocator, &cell->plain, &cell->plain_len, &cell->plain_cap, piece.text, piece.len) != 0) {
-                return -1;
-            }
+            if (table_add_piece(allocator, cell, src + part_start, i - part_start,
+                                part_width, in_space, style, style_len) != 0) return -1;
             in_space = space;
             part_start = i;
             part_width = 0;
@@ -1657,29 +1623,9 @@ static int table_parse_text_pieces(mdf_allocator *allocator, table_rendered_cell
         part_width += utf8_display_width(cp);
         i += adv;
     }
-    if (i > part_start || (len == 0 && in_space >= 0)) {
-        table_text_piece piece;
-
-        piece.text = src + part_start;
-        piece.len = i - part_start;
-        piece.style = table_strdup_span(allocator, style, style_len);
-        if (piece.style == NULL) {
-            return -1;
-        }
-        piece.style_len = style_len;
-        piece.width = part_width;
-        piece.space = in_space > 0;
-        piece.wrapped_split = 0;
-        piece.wrapped_word = 0;
-        if (table_piece_append(allocator, &cell->pieces, &cell->piece_count, &cell->piece_cap, &piece) != 0) {
-            mdf_free_mem(allocator, piece.style, style_len + 1);
-            return -1;
-        }
-        if (table_buf_append(allocator, &cell->plain, &cell->plain_len, &cell->plain_cap, piece.text, piece.len) != 0) {
-            return -1;
-        }
-    }
-    return 0;
+    if (i == part_start) return 0;
+    return table_add_piece(allocator, cell, src + part_start, i - part_start,
+                           part_width, in_space > 0, style, style_len);
 }
 
 static size_t table_osc_seq_len(const char *s, size_t len)
@@ -1806,14 +1752,11 @@ static int table_parse_styled_cell(mdf_allocator *allocator, table_rendered_cell
     return 0;
 }
 
-static int table_wrap_piece_word(mdf_allocator *allocator, table_rendered_cell *cell, table_text_piece *pieces, size_t piece_count, size_t width)
+static int table_wrap_piece_word(mdf_allocator *allocator, table_rendered_cell *cell,
+                                 table_text_line *current, table_text_piece *pieces, size_t piece_count, size_t width)
 {
-    table_text_line current;
     size_t i;
-    int rc;
 
-    memset(&current, 0, sizeof(current));
-    rc = -1;
     for (i = 0; i < piece_count; i++) {
         size_t off;
         size_t run_start;
@@ -1835,8 +1778,8 @@ static int table_wrap_piece_word(mdf_allocator *allocator, table_rendered_cell *
             }
             w = utf8_display_width(cp);
             if (width > 0 &&
-                current.width + run_width + w > width &&
-                (current.width > 0 || run_width > 0)) {
+                current->width + run_width + w > width &&
+                (current->width > 0 || run_width > 0)) {
                 table_text_piece chunk;
 
                 if (off > run_start) {
@@ -1846,12 +1789,12 @@ static int table_wrap_piece_word(mdf_allocator *allocator, table_rendered_cell *
                     chunk.width = run_width;
                     chunk.wrapped_split = chunk.len != piece->len;
                     chunk.wrapped_word = 1;
-                    if (table_line_append_piece(allocator, &current, &chunk) != 0) {
-                        goto done;
+                    if (table_line_append_piece(allocator, current, &chunk) != 0) {
+                        return -1;
                     }
                 }
-                if (table_cell_append_line(allocator, cell, &current) != 0) {
-                    goto done;
+                if (table_cell_append_line(allocator, cell, current) != 0) {
+                    return -1;
                 }
                 run_start = off;
                 run_width = 0;
@@ -1868,171 +1811,67 @@ static int table_wrap_piece_word(mdf_allocator *allocator, table_rendered_cell *
             chunk.width = run_width;
             chunk.wrapped_split = chunk.len != piece->len;
             chunk.wrapped_word = 1;
-            if (table_line_append_piece(allocator, &current, &chunk) != 0) {
-                goto done;
+            if (table_line_append_piece(allocator, current, &chunk) != 0) {
+                return -1;
             }
         }
     }
-    if (current.piece_count > 0 || cell->line_count == 0) {
-        if (table_cell_append_line(allocator, cell, &current) != 0) {
-            goto done;
-        }
-    }
-    rc = 0;
-
-done:
-    table_text_line_destroy(allocator, &current);
-    return rc;
+    return 0;
 }
 
+/* Borrow both runs directly from the cell. The final word takes the
+ * same path as every earlier word, including its style transitions. */
 static int table_wrap_styled_cell(mdf_allocator *allocator, table_rendered_cell *cell, size_t width)
 {
-    table_text_piece *separator;
-    table_text_piece *word;
-    size_t sep_count;
-    size_t sep_cap;
-    size_t word_count;
-    size_t word_cap;
-    size_t sep_width;
-    size_t word_width;
     table_text_line current;
+    table_text_piece *pieces;
     size_t i;
-    int saw_word;
-    int rc;
+    size_t gap;
+    size_t word;
+    size_t gap_width;
+    size_t word_width;
 
-    separator = NULL;
-    word = NULL;
-    sep_count = 0;
-    sep_cap = 0;
-    word_count = 0;
-    word_cap = 0;
-    sep_width = 0;
-    word_width = 0;
-    saw_word = 0;
-    rc = -1;
     memset(&current, 0, sizeof(current));
-    for (i = 0; i < cell->piece_count; i++) {
-        table_text_piece *piece;
-
-        piece = &cell->pieces[i];
-        if (piece->space) {
-            if (word_count > 0) {
-                size_t preserve_separator;
-                size_t j;
-
-                preserve_separator = !saw_word && sep_count > 0;
-                if (width == 0) {
-                    if ((current.width > 0 || preserve_separator) && sep_count > 0) {
-                        for (j = 0; j < sep_count; j++) {
-                            if (table_line_append_piece(allocator, &current, &separator[j]) != 0) goto done;
-                        }
-                    }
-                    for (j = 0; j < word_count; j++) {
-                        if (table_line_append_piece(allocator, &current, &word[j]) != 0) goto done;
-                    }
-                } else if (current.width > 0 && current.width + sep_width + word_width <= width) {
-                    for (j = 0; j < sep_count; j++) {
-                        if (table_line_append_piece(allocator, &current, &separator[j]) != 0) goto done;
-                    }
-                    for (j = 0; j < word_count; j++) {
-                        if (table_line_append_piece(allocator, &current, &word[j]) != 0) goto done;
-                    }
-                } else {
-                    if (current.width > 0) {
-                        if (table_cell_append_line(allocator, cell, &current) != 0) goto done;
-                    }
-                    if (preserve_separator) {
-                        for (j = 0; j < sep_count; j++) {
-                            if (table_line_append_piece(allocator, &current, &separator[j]) != 0) goto done;
-                        }
-                    }
-                    if (word_width <= width || width == 0) {
-                        for (j = 0; j < word_count; j++) {
-                            if (table_line_append_piece(allocator, &current, &word[j]) != 0) goto done;
-                        }
-                    } else {
-                        if (current.width > 0) {
-                            if (table_cell_append_line(allocator, cell, &current) != 0) goto done;
-                        }
-                        if (table_wrap_piece_word(allocator, cell, word, word_count, width) != 0) goto done;
-                        table_cell_pop_last_line(allocator, cell, &current);
-                    }
-                }
-                saw_word = 1;
-                sep_count = 0;
-                sep_width = 0;
-                word_count = 0;
-                word_width = 0;
-            }
-            if (table_piece_append(allocator, &separator, &sep_count, &sep_cap, piece) != 0) goto done;
-            sep_width += piece->width;
-            continue;
+    pieces = cell->pieces;
+    i = 0;
+    while (i < cell->piece_count) {
+        gap = i;
+        gap_width = 0;
+        while (i < cell->piece_count && pieces[i].space) gap_width += pieces[i++].width;
+        if (i == cell->piece_count) break;
+        word = i;
+        word_width = 0;
+        while (i < cell->piece_count && !pieces[i].space) word_width += pieces[i++].width;
+        if (width && current.width && current.width + gap_width + word_width > width) {
+            if (table_cell_append_line(allocator, cell, &current) != 0) goto fail;
         }
-        if (table_piece_append(allocator, &word, &word_count, &word_cap, piece) != 0) goto done;
-        word_width += piece->width;
-    }
-    if (word_count > 0) {
-        size_t preserve_separator;
-        size_t j;
-
-        preserve_separator = !saw_word && sep_count > 0;
-        if (width == 0) {
-            if ((current.width > 0 || preserve_separator) && sep_count > 0) {
-                for (j = 0; j < sep_count; j++) {
-                    if (table_line_append_piece(allocator, &current, &separator[j]) != 0) goto done;
-                }
+        if (current.width || !gap) {
+            for (; gap < word; gap++) {
+                if (table_line_append_piece(allocator, &current, pieces + gap) != 0) goto fail;
             }
-            for (j = 0; j < word_count; j++) {
-                if (table_line_append_piece(allocator, &current, &word[j]) != 0) goto done;
-            }
-        } else if (current.width > 0 && current.width + sep_width + word_width <= width) {
-            for (j = 0; j < sep_count; j++) {
-                if (table_line_append_piece(allocator, &current, &separator[j]) != 0) goto done;
-            }
-            for (j = 0; j < word_count; j++) {
-                if (table_line_append_piece(allocator, &current, &word[j]) != 0) goto done;
-            }
+        }
+        if (width && word_width > width) {
+            if (current.width && table_cell_append_line(allocator, cell, &current) != 0) goto fail;
+            if (table_wrap_piece_word(allocator, cell, &current, pieces + word, i - word, width) != 0) goto fail;
         } else {
-            if (current.width > 0) {
-                if (table_cell_append_line(allocator, cell, &current) != 0) goto done;
-            }
-            if (preserve_separator) {
-                for (j = 0; j < sep_count; j++) {
-                    if (table_line_append_piece(allocator, &current, &separator[j]) != 0) goto done;
-                }
-            }
-            if (word_width <= width || width == 0) {
-                for (j = 0; j < word_count; j++) {
-                    if (table_line_append_piece(allocator, &current, &word[j]) != 0) goto done;
-                }
-            } else {
-                if (current.width > 0) {
-                    if (table_cell_append_line(allocator, cell, &current) != 0) goto done;
-                }
-                if (table_wrap_piece_word(allocator, cell, word, word_count, width) != 0) goto done;
-                table_cell_pop_last_line(allocator, cell, &current);
+            for (; word < i; word++) {
+                if (table_line_append_piece(allocator, &current, pieces + word) != 0) goto fail;
             }
         }
-        saw_word = 1;
     }
-    if (current.piece_count > 0 || (cell->line_count == 0 && !saw_word)) {
-        if (table_cell_append_line(allocator, cell, &current) != 0) goto done;
-    }
-    rc = 0;
-
-done:
+    if ((current.piece_count || !cell->line_count) &&
+        table_cell_append_line(allocator, cell, &current) != 0) goto fail;
+    return 0;
+fail:
     table_text_line_destroy(allocator, &current);
-    mdf_free_mem(allocator, separator, sep_cap * sizeof(separator[0]));
-    mdf_free_mem(allocator, word, word_cap * sizeof(word[0]));
-    return rc;
+    return -1;
 }
 
 static void table_rendered_cell_destroy(mdf_allocator *allocator, table_rendered_cell *cell)
 {
     size_t i;
 
-    mdf_free_mem(allocator, cell->buf, cell->len + 1);
-    mdf_free_mem(allocator, cell->plain, cell->plain_len + 1);
+    mdf_free_mem(allocator, cell->buf, cell->cap);
     for (i = 0; i < cell->piece_count; i++) {
         mdf_free_mem(allocator, cell->pieces[i].style, cell->pieces[i].style_len + 1);
     }
@@ -2041,7 +1880,6 @@ static void table_rendered_cell_destroy(mdf_allocator *allocator, table_rendered
         mdf_free_mem(allocator, cell->lines[i].pieces, cell->lines[i].piece_cap * sizeof(cell->lines[i].pieces[0]));
     }
     mdf_free_mem(allocator, cell->lines, cell->line_cap * sizeof(cell->lines[0]));
-    mdf_free_mem(allocator, cell->line_widths, cell->line_count * sizeof(cell->line_widths[0]));
     memset(cell, 0, sizeof(*cell));
 }
 
@@ -2050,35 +1888,7 @@ static int table_ansi_seq_is_reset(const char *s, size_t len)
     return len == 4 && s[0] == '\033' && s[1] == '[' && s[2] == '0' && s[3] == 'm';
 }
 
-static int table_buf_append(mdf_allocator *allocator, char **buf, size_t *len, size_t *cap, const char *src, size_t n)
-{
-    char *next;
-    size_t new_cap;
-    size_t need;
-
-    if (n > ((size_t)-1) - *len - 1) {
-        return -1;
-    }
-    need = *len + n + 1;
-    if (need > *cap) {
-        new_cap = *cap == 0 ? 128 : *cap;
-        while (new_cap < need) {
-            new_cap *= 2;
-        }
-        next = (char *)mdf_realloc_mem(allocator, *buf, *cap, new_cap);
-        if (next == NULL) {
-            return -1;
-        }
-        *buf = next;
-        *cap = new_cap;
-    }
-    memcpy(*buf + *len, src, n);
-    *len += n;
-    (*buf)[*len] = '\0';
-    return 0;
-}
-
-static int table_normalize_ansi_lines(mdf_allocator *allocator, char **buf, size_t *len)
+static int table_normalize_ansi_lines(mdf_allocator *allocator, char **buf, size_t *len, size_t *cap)
 {
     char *out;
     size_t out_len;
@@ -2151,7 +1961,8 @@ static int table_normalize_ansi_lines(mdf_allocator *allocator, char **buf, size
         out_len = 0;
         out_cap = 1;
     }
-    mdf_free_mem(allocator, *buf, *len + 1);
+    mdf_free_mem(allocator, *buf, *cap);
+    *cap = out_cap;
     *buf = out;
     *len = out_len;
     mdf_free_mem(allocator, active, active_cap);
@@ -2186,66 +1997,24 @@ static void table_count_word(table_word_histogram *histogram, size_t width)
     histogram->overflow += excess;
 }
 
-static size_t table_measure_word_widths(const char *s, size_t len, table_word_histogram *histogram)
+/* Styles can divide a word, but only a separator ends it. The same
+ * pieces determine the width allocation and the subsequent line cuts. */
+static size_t table_measure_word_widths(const table_rendered_cell *cell, table_word_histogram *histogram)
 {
     size_t i;
     size_t word;
-    size_t max_word;
-    size_t adv;
-    unsigned long cp;
+    size_t widest;
 
-    max_word = 1;
-    word = 0;
+    widest = 1;
     i = 0;
-    while (i < len) {
-        if ((unsigned char)s[i] == 0x1b) {
-            if (i + 1 < len && s[i + 1] == '[') {
-                i += 2;
-                while (i < len && (s[i] < '@' || s[i] > '~')) {
-                    i++;
-                }
-                if (i < len) {
-                    i++;
-                }
-                continue;
-            }
-            if (i + 1 < len && s[i + 1] == ']') {
-                i += 2;
-                while (i < len) {
-                    if (s[i] == '\a') {
-                        i++;
-                        break;
-                    }
-                    if ((unsigned char)s[i] == 0x1b && i + 1 < len && s[i + 1] == '\\') {
-                        i += 2;
-                        break;
-                    }
-                    i++;
-                }
-                continue;
-            }
-        }
-        if (s[i] == ' ' || s[i] == '\t' || s[i] == '\n') {
-            table_count_word(histogram, word);
-            if (word > max_word) {
-                max_word = word;
-            }
-            word = 0;
-            i++;
-            continue;
-        }
-        adv = utf8_decode_codepoint(s + i, len - i, &cp);
-        if (adv == 0) {
-            break;
-        }
-        word += utf8_display_width(cp);
-        i += adv;
+    while (i < cell->piece_count) {
+        while (i < cell->piece_count && cell->pieces[i].space) i++;
+        word = 0;
+        while (i < cell->piece_count && !cell->pieces[i].space) word += cell->pieces[i++].width;
+        table_count_word(histogram, word);
+        if (word > widest) widest = word;
     }
-    table_count_word(histogram, word);
-    if (word > max_word) {
-        max_word = word;
-    }
-    return max_word;
+    return widest;
 }
 
 static int table_piece_contains_nbsp(const table_text_piece *piece)
@@ -2339,75 +2108,28 @@ static int table_render_cell_ansi(mdf_renderer *renderer, const char *line, size
     table_mem_sink mem;
     size_t s;
     size_t e;
-    size_t *widths;
-
-    memset(out, 0, sizeof(*out));
-    table_cell_bounds_clamped(line, len, cell, clamp_tail, &s, &e);
-    if (e <= s) {
-        out->buf = (char *)mdf_alloc(&((mdf_impl *)renderer->impl)->allocator, 1);
-        if (out->buf == NULL) {
-            return -1;
-        }
-        out->buf[0] = '\0';
-        out->len = 0;
-        out->plain = (char *)mdf_alloc(&((mdf_impl *)renderer->impl)->allocator, 1);
-        if (out->plain == NULL) {
-            mdf_free_mem(&((mdf_impl *)renderer->impl)->allocator, out->buf, 1);
-            memset(out, 0, sizeof(*out));
-            return -1;
-        }
-        out->plain[0] = '\0';
-        out->plain_len = 0;
-        out->plain_cap = 1;
-        out->line_count = 1;
-        widths = (size_t *)mdf_alloc(&((mdf_impl *)renderer->impl)->allocator, sizeof(size_t));
-        if (widths == NULL) {
-            mdf_free_mem(&((mdf_impl *)renderer->impl)->allocator, out->buf, 1);
-            mdf_free_mem(&((mdf_impl *)renderer->impl)->allocator, out->plain, 1);
-            mdf_free_mem(&((mdf_impl *)renderer->impl)->allocator, widths, sizeof(size_t));
-            memset(out, 0, sizeof(*out));
-            return -1;
-        }
-        widths[0] = 0;
-        out->line_widths = widths;
-        out->lines = (table_text_line *)mdf_alloc(&((mdf_impl *)renderer->impl)->allocator, sizeof(table_text_line));
-        if (out->lines == NULL) {
-            table_rendered_cell_destroy(&((mdf_impl *)renderer->impl)->allocator, out);
-            return -1;
-        }
-        memset(out->lines, 0, sizeof(table_text_line));
-        out->line_cap = 1;
-        return 0;
-    }
 
     impl = (mdf_impl *)renderer->impl;
-    if (table_render_cell_markdown_to_ansi(impl, line + s, e - s, impl->opts.osc8, &mem) != 0) {
-        return -1;
+    memset(out, 0, sizeof(*out));
+    table_cell_bounds_clamped(line, len, cell, clamp_tail, &s, &e);
+    if (e > s) {
+        if (table_render_cell_markdown_to_ansi(impl, line + s, e - s, impl->opts.osc8, &mem) != 0)
+            return -1;
+        if (mem.len && memchr(mem.buf, '\n', mem.len) &&
+            table_normalize_ansi_lines(&impl->allocator, &mem.buf, &mem.len, &mem.cap) != 0) {
+            table_mem_sink_release(&mem);
+            return -1;
+        }
+        out->buf = mem.buf;
+        out->len = mem.len;
+        out->cap = mem.cap;
+        if (table_parse_styled_cell(&impl->allocator, out) != 0) goto fail;
     }
-    if (table_normalize_ansi_lines(&impl->allocator, &mem.buf, &mem.len) != 0) {
-        table_mem_sink_release(&mem);
-        return -1;
-    }
-    out->buf = mem.buf;
-    out->len = mem.len;
-    if (table_parse_styled_cell(&impl->allocator, out) != 0) {
-        table_rendered_cell_destroy(&impl->allocator, out);
-        return -1;
-    }
-    if (table_wrap_styled_cell(&impl->allocator, out, width) != 0) {
-        table_rendered_cell_destroy(&impl->allocator, out);
-        return -1;
-    }
-    widths = (size_t *)mdf_alloc(&impl->allocator, out->line_count * sizeof(size_t));
-    if (widths == NULL) {
-        table_rendered_cell_destroy(&impl->allocator, out);
-        return -1;
-    }
-    for (e = 0; e < out->line_count; e++) {
-        widths[e] = out->lines[e].width;
-    }
-    out->line_widths = widths;
+    if (table_wrap_styled_cell(&impl->allocator, out, width) != 0) goto fail;
     return 0;
+fail:
+    table_rendered_cell_destroy(&impl->allocator, out);
+    return -1;
 }
 
 static void table_html_apply_quote_text(mdf_impl *impl, html_state *state)
@@ -2499,11 +2221,11 @@ static int table_render_cell_metrics(mdf_renderer *renderer, const char *line, s
     }
     max_width = 1;
     for (i = 0; i < rendered.line_count; i++) {
-        if (rendered.line_widths[i] > max_width) {
-            max_width = rendered.line_widths[i];
+        if (rendered.lines[i].width > max_width) {
+            max_width = rendered.lines[i].width;
         }
     }
-    max_word = table_measure_word_widths(rendered.plain, rendered.plain_len, NULL);
+    max_word = table_measure_word_widths(&rendered, NULL);
     min_break = table_rendered_cell_break_min_width(&rendered);
     table_rendered_cell_destroy(&impl->allocator, &rendered);
     *natural = max_width;
@@ -2520,7 +2242,7 @@ static int table_count_cell_words(mdf_renderer *renderer, const char *line, size
     if (table_render_cell_ansi(renderer, line, len, cell, 0, 0, &rendered) != 0) {
         return -1;
     }
-    table_measure_word_widths(rendered.plain, rendered.plain_len, histogram);
+    table_measure_word_widths(&rendered, histogram);
     table_rendered_cell_destroy(&((mdf_impl *)renderer->impl)->allocator, &rendered);
     return 0;
 }
@@ -3066,7 +2788,7 @@ static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, table_rendered_
         w = 0;
         if (line_idx < cells[i].line_count) {
             line = &cells[i].lines[line_idx];
-            w = cells[i].line_widths[line_idx];
+            w = cells[i].lines[line_idx].width;
         }
         pad = widths[i] > w ? widths[i] - w : 0;
         left = 0;
@@ -3967,12 +3689,10 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
     padding = ps->fence_quotes ? set_quote_gaps(impl, renderer, ps->fence_quotes) : 0;
     ps->mode = impl->in_chart_block ? 8 : 3;
     start = impl->in_chart_block ? skip_container_prefixes(ps->prefix, ps->prefix_len) : 0;
-    /* At depth zero the renderer supplies the list indent. Inside a
-     * quote, omit only the structural spaces that no longer fit. */
-    if (impl->in_code_block && ps->fence_quotes == list->quote_depth &&
-        (!ps->fence_quotes || !quote_padding(renderer, ps->fence_quotes, padding + list_container(impl, 0, SIZE_MAX)->padding + list->content))) {
+    /* Source indentation selects the owner. Its printed ordinal can
+     * have a different width. Keep only the excess as literal code. */
+    if (impl->in_code_block && ps->fence_quotes == list->quote_depth)
         start = indent_bytes(ps->prefix, ps->prefix_len, list->content, NULL);
-    }
     /* The structural markers are counted separately from literal code.
      * Only a rejected closing fence needs them rendered. */
     if (ps->fence_quotes) {
@@ -3988,6 +3708,12 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
                 if (st != MDF_OK) return st;
             }
             st = emit_fence_text(impl, renderer, sink, "> ", 2);
+            if (st != MDF_OK) return st;
+        }
+        if (start && impl->in_code_block && list->padding &&
+            quote_padding(renderer, ps->fence_quotes,
+                          padding + list_container(impl, 0, SIZE_MAX)->padding + list->padding)) {
+            st = emit_fence_run(impl, renderer, sink, ' ', list->padding);
             if (st != MDF_OK) return st;
         }
     }
@@ -4014,9 +3740,9 @@ static int fence_prefix(const parse_state *ps, size_t start)
     return len < 3 ? -1 : 1;
 }
 
-/* Scan each line's container once. A compact run of '>' is undecided
- * until its neighbour distinguishes a quote (>> |) from cell text (>>=).
- * start stays on the first marker until then, so no bytes need restoring. */
+/* The table owns exactly its opening quote depth. Beyond that, keep
+ * start on the first possible operator until a pipe confirms a deeper
+ * table. An operand after whitespace (>> 2) is still first-cell text. */
 static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
 {
     table_prefix *p;
@@ -4034,12 +3760,26 @@ static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
      * while more indentation is possible at this quote depth. */
     if (p->columns >= 4u + (list->quote_depth == p->depth ? list->content : 0u) &&
         (ch != ' ' && ch != '\t' && ch != '\r')) return -1;
-    if (ch == '>') return 0;
+    if (tf->state && p->depth == tf->quote_prefix && (p->extra_quotes || ch == '>')) {
+        if (ch == '>') p->extra_quotes++;
+        else if (ch == '|') {
+            p->depth += p->extra_quotes;
+            p->start = tf->line_len;
+            p->columns = 0;
+            return 1;
+        } else if (ch != ' ' && ch != '\t') return 1;
+        return 0;
+    }
+    if (ch == '>' && p->start == tf->line_len) return 0;
     if (p->start < tf->line_len) {
-        if (ch != ' ' && ch != '\t' && ch != '|') return 1;
-        p->depth += (int)(tf->line_len - p->start);
+        if (ch != '>' && ch != ' ' && ch != '\t' && ch != '|') return 1;
+        p->depth++;
         p->start = tf->line_len;
         p->columns = 0;
+        if (ch == '>') {
+            if (tf->state && p->depth == tf->quote_prefix) p->extra_quotes++;
+            return 0;
+        }
     } else if (ch == ' ') p->columns++;
     if (ch == '\t') p->columns += 4 - p->columns % 4;
     if (ch != ' ' && ch != '\t' && ch != '\r') return 1;
@@ -4811,6 +4551,24 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         }
         goto reset_line;
     }
+    /* LF and EOF both disprove a partial task marker. Its source bytes
+     * belong to this item before any enclosing block can close. */
+    ps->hard_break = newline && ps->trailing_spaces >= 2;
+    if (ps->list_task_probe) {
+        ps->list_task_probe = 0;
+        st = emit_pending_list_item_start(ps, impl, renderer, sink);
+        if (st != MDF_OK) return st;
+        if (ps->task_len) {
+            st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->task, ps->task_len, 0);
+            if (st != MDF_OK) return st;
+            ps->task_len = 0;
+        }
+    }
+    if (ps->pending_task_space) {
+        st = render_emit(renderer, sink, MDF_TOKEN_SPACE, " ", 1, 0);
+        if (st != MDF_OK) return st;
+        ps->pending_task_space = 0;
+    }
     blank_depth = ps->decided ? -1 : blank_quote_depth(ps);
     if (blank_depth >= 0) {
         trim_quote_lists(impl, blank_depth);
@@ -5365,30 +5123,6 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
         return MDF_OK;
     }
     if (c == '\n') {
-        ps->hard_break = ps->trailing_spaces >= 2;
-        if (ps->pending_task_space) {
-            st = render_emit(renderer, sink, MDF_TOKEN_SPACE, " ", 1, 0);
-            if (st != MDF_OK) {
-                return st;
-            }
-            ps->pending_task_space = 0;
-        }
-        if (ps->list_task_probe) {
-            st = emit_pending_list_item_start(ps, impl, renderer, sink);
-            if (st != MDF_OK) {
-                return st;
-            }
-        }
-        if (ps->list_task_probe && ps->task_len > 0) {
-            st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->task, ps->task_len, 0);
-            if (st != MDF_OK) {
-                return st;
-            }
-            ps->task_len = 0;
-            ps->list_task_probe = 0;
-        } else if (ps->list_task_probe) {
-            ps->list_task_probe = 0;
-        }
         return end_line(ps, impl, renderer, sink, 1);
     }
     if (ps->mode == 6) {
@@ -5431,39 +5165,24 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
         }
         ps->pending_task_space = 0;
     }
-    if (!impl->in_code_block && ps->mode != 3 && ps->mode != 6) {
-        if (c == ' ' || c == '\t') {
-            if (c == ' ') {
-                ps->trailing_spaces++;
-            } else {
-                ps->trailing_spaces = 0;
-            }
-            if (c == ' ' && !ps->immediate_spaces_len) {
-                st = settle_ansi_word(renderer, sink);
-                if (st != MDF_OK) return st;
-            }
-            if (ps->immediate_spaces_len < sizeof(ps->immediate_spaces)) {
-                ps->immediate_spaces[ps->immediate_spaces_len++] = c;
-                return MDF_OK;
-            }
-            st = flush_immediate_spaces(ps, renderer, sink);
-            if (st != MDF_OK) {
-                return st;
-            }
-        } else if (ps->immediate_spaces_len > 0) {
-            st = flush_immediate_spaces(ps, renderer, sink);
-            if (st != MDF_OK) {
-                return st;
-            }
-        }
-    }
     if (c == ' ' || c == '\t') {
-        if (c == ' ') {
-            ps->trailing_spaces++;
-        } else {
-            ps->trailing_spaces = 0;
+        if (c == ' ' && !ps->immediate_spaces_len) {
+            st = settle_ansi_word(renderer, sink);
+            if (st != MDF_OK) return st;
         }
-        return render_emit(renderer, sink, MDF_TOKEN_SPACE, &c, 1, 0);
+        if (c == '\t') ps->trailing_spaces = 0;
+        else if (ps->trailing_spaces < 2) ps->trailing_spaces++;
+        if (ps->immediate_spaces_len == sizeof(ps->immediate_spaces)) {
+            st = flush_immediate_spaces(ps, renderer, sink);
+            if (st != MDF_OK) return st;
+            return render_emit(renderer, sink, MDF_TOKEN_SPACE, &c, 1, 0);
+        }
+        ps->immediate_spaces[ps->immediate_spaces_len++] = c;
+        return MDF_OK;
+    }
+    if (ps->immediate_spaces_len) {
+        st = flush_immediate_spaces(ps, renderer, sink);
+        if (st != MDF_OK) return st;
     }
     ps->trailing_spaces = 0;
     return render_emit(renderer, sink, MDF_TOKEN_TEXT, &c, 1, 0);

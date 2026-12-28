@@ -266,7 +266,7 @@ const char *mdf_word_read(mdf_impl *impl, mdf_word_storage *word, size_t offset,
     }
     available = word->cache_start + word->cache_len - offset;
     if (*len > available) *len = available;
-    return word->data + offset - word->cache_start;
+    return word->data + (offset - word->cache_start);
 }
 
 int mdf_word_byte(mdf_impl *impl, mdf_word_storage *word, size_t offset)

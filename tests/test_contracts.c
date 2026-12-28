@@ -1466,6 +1466,11 @@ static int test_line_boundaries(void)
         opts.width = widths[w];
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            if (check_line_boundary(&opts, "- [", "- [\n") ||
+                check_line_boundary(&opts, "- [x", "- [x\n") ||
+                check_line_boundary(&opts, "- [x]", "- [x]\n") ||
+                check_line_boundary(&opts, "> - [X]", "> - [X]\n") ||
+                check_line_boundary(&opts, "- [x]\n", "- [x]\n")) return 1;
             if (check_line_boundary(&opts, "- fill in\n_\nthen continue", "- fill in _ then continue\n") ||
                 check_line_boundary(&opts, "- fill in\n  __\n  then continue", "- fill in __ then continue\n") ||
                 check_line_boundary(&opts, "fill in _ and __ here", "fill in _ and __ here\n") ||
@@ -1610,6 +1615,10 @@ static int test_line_boundaries(void)
                                     "- build\n  > \t@make all\n  > \t@make test\n\n- last\n") ||
                 check_line_boundary(&opts, "1. item\n   > ```\n   > \tfoo\n   > ```", "1. item\n   > \tfoo\n") ||
                 check_line_boundary(&opts, "> 1. item\n>    ```\n> \tfoo\n>    ```", "> 1. item\n>     foo\n") ||
+                check_line_boundary(&opts, "> 9. a\n> 1. b\n>    ```\n>    code\n>      indent\n>    ```\n>    after",
+                                    "> 9. a\n> 10. b\n>     code\n>       indent\n\n>     after\n") ||
+                check_line_boundary(&opts, "> 1. a\n> 100. b\n>      ```\n>       code\n>      ```\n>      after",
+                                    "> 1. a\n> 2. b\n>     code\n\n>    after\n") ||
                 check_line_boundary(&opts, "> > 8. first\n> >    continued once again\n> > 1. last",
                                     "> > 8. first\n> >    continued once again\n> > 9. last\n") ||
                 check_line_boundary(&opts, "> > > - a\n> > >   b c\n> > > - d",
@@ -1723,6 +1732,12 @@ static int test_line_boundaries(void)
                         "+-----+-----+\n| x   | y   |\n+-----+-----+\n| >=5 | yes |\n| <5  | no  |\n+-----+-----+\n") ||
                     check_line_boundary(&opts, "> | x | y |\n> |---|---|\n> >=5 | yes\n> >5 | no",
                         "> +-----+-----+\n> | x   | y   |\n> +-----+-----+\n> | >=5 | yes |\n> | >5  | no  |\n> +-----+-----+\n") ||
+                    check_line_boundary(&opts, "| expr | value |\n| --- | --- |\n>> 2 | right\n<< 2 | left",
+                        "+------+-------+\n| expr | value |\n+------+-------+\n| >> 2 | right |\n| << 2 | left  |\n+------+-------+\n") ||
+                    check_line_boundary(&opts, "> | x | y |\n> |---|---|\n> >> 2 | r\n> > 5 | l",
+                        "> +------+---+\n> | x    | y |\n> +------+---+\n> | >> 2 | r |\n> | > 5  | l |\n> +------+---+\n") ||
+                    check_line_boundary(&opts, "| a |\n|---|\n| b |\n>> | c |\n>> |---|\n>> | d |",
+                        "+---+\n| a |\n+---+\n| b |\n+---+\n> > +---+\n> > | c |\n> > +---+\n> > | d |\n> > +---+\n") ||
                     check_line_boundary(&opts, "| x | y |\n|---|---|\n>>= | r\n<<= | l",
                         "+-----+---+\n| x   | y |\n+-----+---+\n| >>= | r |\n| <<= | l |\n+-----+---+\n") ||
                     check_line_boundary(&opts, "> > | x | y |\n>> |---|---|\n> > >>= | r\n>> <<= | l",
