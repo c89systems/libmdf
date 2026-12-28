@@ -1406,6 +1406,80 @@ static int test_mixed_markdown_stream_decisions(void)
     return fails;
 }
 
+static int check_line_boundary(mdf_options *opts, const char *input, const char *expected)
+{
+    capture whole;
+    capture fed;
+    int failed;
+    char *plain;
+
+    failed = render_capture(MDF_FORMAT_ANSI, opts, input, strlen(input), &whole) != MDF_OK;
+    failed |= incremental_capture(opts, input, 1, &fed) != MDF_OK;
+    if (!failed) {
+        failed |= expect_trace_matches_writes(&whole, input);
+        failed |= expect_trace_matches_writes(&fed, input);
+        failed |= expect_capture_writes_equal(&fed, &whole, input);
+    }
+    plain = whole.out ? strip_ansi(whole.out) : NULL;
+    failed |= !plain || strcmp(plain, expected) != 0;
+    if (failed)
+        fprintf(stderr, "line boundary w=%d styled=%d input=%s\nwanted=%s\ngot=%s\n",
+                opts->width, opts->ansi_mode, input, expected, plain ? plain : "(none)");
+    free(plain);
+    capture_free(&whole);
+    capture_free(&fed);
+    return failed;
+}
+
+static int test_line_boundaries(void)
+{
+    static const char *const quotes[] = {"", "> ", "> > "};
+    static const char *const items[] = {"", "- ", "1. ", "- [x] "};
+    static const struct { const char *markdown; const char *visible; } words[] = {
+        {"foo", "foo"}, {"`xyz`", "xyz"}, {"[abc](x)", "abc (x)"}, {"**foo**", "foo"},
+        {"é", "é"}, {"<https://x>", "https://x"}
+    };
+    static const char *const blocks[] = {"", "- next\n", "# next\n", "\nnext\n"};
+    static const int widths[] = {32, 40, 80};
+    mdf_options opts;
+    char input[96];
+    char expected[96];
+    size_t i;
+    size_t q;
+    size_t w;
+    size_t n;
+    int styled;
+    int pad;
+
+    mdf_options_init(&opts);
+    opts.osc8 = 0;
+    for (w = 0; w < sizeof(widths) / sizeof(widths[0]); w++) {
+        opts.width = widths[w];
+        for (styled = 0; styled < 2; styled++) {
+            opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            for (q = 0; q < sizeof(quotes) / sizeof(quotes[0]); q++) {
+                for (i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+                    pad = (int)strlen(items[i]);
+                    for (n = 0; n < sizeof(words) / sizeof(words[0]); n++) {
+                        sprintf(input, "%s%s*hi  \n%s%*s%s next* end",
+                                quotes[q], items[i], quotes[q], pad, "", words[n].markdown);
+                        sprintf(expected, "%s%shi\n%s%*s%s next end\n",
+                                quotes[q], items[i], quotes[q], pad, "", words[n].visible);
+                        if (check_line_boundary(&opts, input, expected)) return 1;
+                    }
+                    if (!pad) continue;
+                    for (n = 0; n < sizeof(blocks) / sizeof(blocks[0]); n++) {
+                        sprintf(input, "%s%sabc  \n%s", quotes[q], items[i], blocks[n]);
+                        sprintf(expected, "%s%sabc\n%s", quotes[q], items[i], blocks[n]);
+                        if (check_line_boundary(&opts, input, expected)) return 1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int test_list_stream_decisions(void)
 {
     static const char *const markers[][2] = {
@@ -2427,6 +2501,8 @@ static int test_wrap_progress(void)
 
                 opts.ansi_mode = mode ? MDF_ANSI_ON : MDF_ANSI_OFF;
                 opts.osc8 = mode == 2;
+                if (check_wrap_progress(&opts, "> - abc  \n>   def\n- END", "-abcdef-END") ||
+                    check_wrap_progress(&opts, "> *hi  \n> **see** next* END", "hiseenextEND")) return 1;
                 if (check_repeated_task(&opts, "- [x] `abc`") ||
                     check_repeated_task(&opts, "- [x] `abc`.") ||
                     check_repeated_task(&opts, "- [ ] `界a`") ||
@@ -13965,6 +14041,7 @@ int main(int argc, char **argv)
         fails += test_stream_trace_contract();
         fails += test_mixed_markdown_stream_decisions();
         fails += test_list_stream_decisions();
+        fails += test_line_boundaries();
         fails += test_list_punctuation_decisions();
         fails += test_attached_emphasis_separator();
         fails += test_truncated_word_decisions();
@@ -14022,6 +14099,7 @@ int main(int argc, char **argv)
     fails += test_fenced_code_margins();
     fails += test_mixed_markdown_stream_decisions();
     fails += test_list_stream_decisions();
+    fails += test_line_boundaries();
     fails += test_list_punctuation_decisions();
     fails += test_attached_emphasis_separator();
     fails += test_truncated_word_decisions();

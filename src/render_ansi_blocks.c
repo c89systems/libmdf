@@ -107,7 +107,7 @@ void ansi_pre_wrap_state_capture(ansi_pre_wrap_state *state, mdf_impl *impl)
     state->in_pre = impl->in_pre;
     state->list_item_open = impl->list_item_open;
     state->wrap_indent = impl->ansi_wrap_indent;
-    state->wrap_indent_in_quote = impl->ansi_wrap_indent_in_quote;
+    state->wrap_indent_in_quote = impl->ansi_quoted_list;
 }
 
 void ansi_pre_wrap_state_suspend(mdf_impl *impl)
@@ -115,7 +115,7 @@ void ansi_pre_wrap_state_suspend(mdf_impl *impl)
     impl->in_pre = 0;
     impl->list_item_open = 0;
     impl->ansi_wrap_indent = 0;
-    impl->ansi_wrap_indent_in_quote = 0;
+    impl->ansi_quoted_list = 0;
 }
 
 void ansi_pre_wrap_state_restore(mdf_impl *impl, const ansi_pre_wrap_state *state)
@@ -123,7 +123,7 @@ void ansi_pre_wrap_state_restore(mdf_impl *impl, const ansi_pre_wrap_state *stat
     impl->in_pre = state->in_pre;
     impl->list_item_open = state->list_item_open;
     impl->ansi_wrap_indent = state->wrap_indent;
-    impl->ansi_wrap_indent_in_quote = state->wrap_indent_in_quote;
+    impl->ansi_quoted_list = state->wrap_indent_in_quote;
 }
 
 int ansi_flush_pending_list_marker_if_any(mdf_impl *impl, mdf_sink *sink)
@@ -187,13 +187,13 @@ int ansi_finish_list_item(mdf_impl *impl, mdf_sink *sink)
      * task owns the separator between its checkbox and its body. */
     impl->suppress_list_hardbreak_space = 0;
     if (impl->pending_quote_end) {
-        if (impl->quote_prefix_indent > 0 && impl->ansi_wrap_indent > 0 && !impl->ansi_wrap_indent_in_quote) {
+        if (impl->quote_prefix_indent > 0 && impl->ansi_wrap_indent > 0 && !impl->ansi_quoted_list) {
             impl->pending_list_quote_blank_indent = impl->quote_prefix_indent < 4 ? 4 : impl->quote_prefix_indent;
         }
         ansi_clear_pending_quote_end_state(impl);
     }
     impl->ansi_wrap_indent = 0;
-    impl->ansi_wrap_indent_in_quote = 0;
+    impl->ansi_quoted_list = 0;
     if (impl->ansi_col == 0) {
         return 0;
     }
@@ -304,7 +304,7 @@ int ansi_end_blockquote(mdf_impl *impl, mdf_sink *sink)
         impl->quote_depth--;
     }
     impl->quote_open = impl->quote_depth > 0;
-    if (impl->inline_mode == 5 || impl->source_quote_break) {
+    if (impl->inline_mode == 5 || impl->source_hard_break) {
         impl->pending_quote_end = 1;
         return 0;
     }

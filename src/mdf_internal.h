@@ -158,7 +158,7 @@ typedef struct mdf_impl {
     int pending_breaks;
     int pending_quote_end;
     int pending_quote_reopen_prefix;
-    int source_quote_break;
+    int source_hard_break;
     int pending_quote_paragraph_separator;
     int pending_list_quote_blank_indent;
     int code_style_open;
@@ -168,7 +168,11 @@ typedef struct mdf_impl {
     int ansi_pending_left_margin;
     int ansi_suppress_left_margin;
     int ansi_wrap_indent;
-    int ansi_wrap_indent_in_quote;
+    enum {
+        ANSI_NO_QUOTED_LIST,
+        ANSI_QUOTED_MARKER,
+        ANSI_QUOTED_CONTINUATION
+    } ansi_quoted_list;
     int ansi_pending_space;
     int ansi_pending_space_no_split;
     int ansi_pending_space_plain;
@@ -340,10 +344,13 @@ typedef struct mdf_parser_impl {
     size_t ordered_source_indent;
     unsigned long ordered_next;
     int ordered_active;
-    int pending_list_item_end;
-    int list_blank_pending;
-    int pending_list_blank_breaks;
-    int list_hard_break_pending;
+    enum {
+        LIST_CLOSED,
+        LIST_SOFT_BREAK,
+        LIST_HARD_BREAK,
+        LIST_BLANK_PENDING,
+        LIST_AFTER_BLANK
+    } list_boundary;
     int pending_quoted_list_blank_depth;
     int pending_bare_quote_blank_depth;
     int prev_quote_depth;

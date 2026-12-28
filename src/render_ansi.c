@@ -2136,6 +2136,7 @@ static const char *ansi_heading_inline_suffix(mdf_impl *impl, const char *style)
 
 void ansi_reset_line_output_state(mdf_impl *impl)
 {
+    if (impl->ansi_quoted_list) impl->ansi_quoted_list = ANSI_QUOTED_CONTINUATION;
     impl->ansi_col = 0;
     impl->ansi_soft_wrap_line = 0;
     impl->ansi_writing_left_margin = 0;
@@ -2282,7 +2283,7 @@ static int ansi_plan_wrap_prefix(const mdf_impl *impl, ansi_wrap_prefix *prefix)
      * than the quote itself. Only their leading padding is optional. */
     if (impl->opts.width > 0 && width + prefix->quote_indent >= available) prefix->quote_indent = 0;
     width += prefix->quote_indent;
-    prefix->list_indent = !impl->quote_wrap_active || impl->ansi_wrap_indent_in_quote ? impl->ansi_wrap_indent : 0;
+    prefix->list_indent = !impl->quote_wrap_active || impl->ansi_quoted_list ? impl->ansi_wrap_indent : 0;
     if (impl->opts.width > 0 && width + prefix->list_indent >= available) prefix->list_indent = 0;
     width += prefix->list_indent;
     prefix->heading_indent = impl->heading_open && !impl->quote_wrap_active ? impl->heading_level + 1 : 0;
@@ -2290,14 +2291,8 @@ static int ansi_plan_wrap_prefix(const mdf_impl *impl, ansi_wrap_prefix *prefix)
     return width + prefix->heading_indent;
 }
 
-static int ansi_emit_newline(mdf_impl *impl, mdf_sink *sink)
+static int ansi_break_line(mdf_impl *impl, mdf_sink *sink, int wrap)
 {
-    ansi_wrap_prefix prefix;
-    int i;
-    int quote_depth;
-    int quote_prefix_indent;
-    size_t quote_wrap_extra;
-
     if (ansi_suspend_osc8_link_for_newline(impl, sink) != 0) return -1;
     if (ansi_close_quote_text(impl, sink) != 0) return -1;
     ansi_reset_line_output_state(impl);
@@ -2306,69 +2301,65 @@ static int ansi_emit_newline(mdf_impl *impl, mdf_sink *sink)
         impl->ansi_pending_inline_style = impl->ansi_active_inline_style;
     }
     if (ansi_emit_pending_style_reset(impl, sink) != 0) return -1;
-    if (impl->heading_open && !impl->heading_style_suspended && MDF_ANSI_STYLED(impl)) {
+    if (wrap && impl->heading_open && !impl->heading_style_suspended && MDF_ANSI_STYLED(impl)) {
         if (mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
     }
-    if (ansi_emit_raw_newline(impl, sink) != 0) {
-        return -1;
-    }
-    if (impl->in_pre) return 0;
-    ansi_plan_wrap_prefix(impl, &prefix);
-    quote_depth = prefix.quote_depth;
-    quote_prefix_indent = prefix.quote_indent;
-    quote_wrap_extra = quote_depth && impl->ansi_wrap_indent_in_quote ? (size_t)prefix.list_indent : 0;
-    if (quote_depth > 0) {
-        if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
-        if (quote_depth == 1) {
-            if (ansi_emit_quote_prefix(impl, sink, (size_t)quote_prefix_indent, quote_wrap_extra) != 0) return -1;
-        } else {
-            size_t unit_len;
-            const char *unit;
-            char buf[256];
-            size_t off;
+    return ansi_emit_raw_newline(impl, sink);
+}
 
-            unit = !MDF_ANSI_STYLED(impl) ? "> " : "\033[90m>\033[0m ";
-            unit_len = !MDF_ANSI_STYLED(impl) ? 2 : 11;
-            off = 0;
-            if (MDF_ANSI_STYLED(impl) && strcmp(mdf_theme_quote(impl), "\033[90m") != 0) {
-                if (quote_prefix_indent > 0 &&
-                    ansi_write_spaces(impl, sink, (size_t)quote_prefix_indent) != 0) return -1;
-                for (i = 0; i < quote_depth; i++) {
-                    if (ansi_emit_quote_prefix(impl, sink, 0, 0) != 0) return -1;
-                }
-                if (quote_wrap_extra > 0 && ansi_write_spaces(impl, sink, quote_wrap_extra) != 0) return -1;
-            } else if ((size_t)quote_prefix_indent + quote_wrap_extra + ((size_t)quote_depth * unit_len) <= sizeof(buf)) {
-                for (i = 0; i < quote_prefix_indent; i++) {
-                    buf[off++] = ' ';
-                }
-                for (i = 0; i < quote_depth; i++) {
-                    memcpy(buf + off, unit, unit_len);
-                    off += unit_len;
-                }
-                for (i = 0; i < (int)quote_wrap_extra; i++) {
-                    buf[off++] = ' ';
-                }
-                if (mdf_emit_all(impl, sink, buf, off) != 0) return -1;
-                impl->ansi_col += quote_prefix_indent + (quote_depth * 2) + (int)quote_wrap_extra;
-                impl->ansi_prev_char = ' ';
-                impl->ansi_line_has_space = 1;
-            } else {
-                if (quote_prefix_indent > 0) {
-                    if (ansi_write_spaces(impl, sink, (size_t)quote_prefix_indent) != 0) return -1;
-                }
-                for (i = 0; i < quote_depth; i++) {
-                    if (ansi_emit_quote_prefix(impl, sink, 0, 0) != 0) return -1;
-                }
-                if (quote_wrap_extra > 0 && ansi_write_spaces(impl, sink, quote_wrap_extra) != 0) return -1;
+/* Both automatic wrapping and explicit quote continuations use the
+ * same geometry. A source break itself never promises a continuation. */
+static int ansi_emit_continuation(mdf_impl *impl, mdf_sink *sink, int split_marker)
+{
+    ansi_wrap_prefix prefix;
+    const char *unit;
+    size_t unit_len;
+    size_t off;
+    char buf[256];
+    int i;
+
+    ansi_plan_wrap_prefix(impl, &prefix);
+    if (prefix.quote_depth) {
+        if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
+        if (prefix.quote_depth == 1) {
+            if (split_marker)
+                return ansi_emit_quote_prefix_split(impl, sink, prefix.quote_indent, prefix.list_indent);
+            return ansi_emit_quote_prefix(impl, sink, prefix.quote_indent, prefix.list_indent);
+        }
+        unit = MDF_ANSI_STYLED(impl) ? "[90m>[0m " : "> ";
+        unit_len = strlen(unit);
+        if ((!MDF_ANSI_STYLED(impl) || strcmp(mdf_theme_quote(impl), "[90m") == 0) &&
+            prefix.quote_indent + prefix.list_indent + prefix.quote_depth * unit_len <= sizeof(buf)) {
+            off = prefix.quote_indent;
+            memset(buf, ' ', off);
+            for (i = 0; i < prefix.quote_depth; i++) {
+                memcpy(buf + off, unit, unit_len);
+                off += unit_len;
             }
+            memset(buf + off, ' ', prefix.list_indent);
+            if (mdf_emit_all(impl, sink, buf, off + prefix.list_indent) != 0) return -1;
+            impl->ansi_col += prefix.quote_indent + prefix.quote_depth * 2 + prefix.list_indent;
+            impl->ansi_prev_char = ' ';
+            impl->ansi_line_has_space = 1;
+            return 0;
+        }
+        if (ansi_write_spaces(impl, sink, prefix.quote_indent) != 0) return -1;
+        for (i = 0; i < prefix.quote_depth; i++) {
+            if (ansi_emit_quote_prefix(impl, sink, 0, 0) != 0) return -1;
         }
     }
-    if (prefix.list_indent > 0 && !quote_wrap_extra &&
-        ansi_write_spaces(impl, sink, (size_t)prefix.list_indent) != 0) return -1;
+    if (prefix.list_indent && ansi_write_spaces(impl, sink, prefix.list_indent) != 0) return -1;
+    if (prefix.heading_indent && ansi_write_spaces(impl, sink, prefix.heading_indent) != 0) return -1;
+    return 0;
+}
+
+static int ansi_emit_newline(mdf_impl *impl, mdf_sink *sink)
+{
+    if (ansi_break_line(impl, sink, 1) != 0) return -1;
+    if (impl->in_pre) return 0;
+    if (ansi_emit_continuation(impl, sink, 0) != 0) return -1;
     if (impl->heading_open) {
-        if (prefix.heading_indent > 0 &&
-            ansi_write_spaces(impl, sink, (size_t)prefix.heading_indent) != 0) return -1;
-        impl->heading_style_pending_prefix = !MDF_ANSI_STYLED(impl) ? 0 : 1;
+        impl->heading_style_pending_prefix = MDF_ANSI_STYLED(impl) ? 1 : 0;
         impl->heading_style_suspended = 0;
     }
     return 0;
@@ -2376,92 +2367,12 @@ static int ansi_emit_newline(mdf_impl *impl, mdf_sink *sink)
 
 int ansi_emit_plain_newline(mdf_impl *impl, mdf_sink *sink)
 {
-    if (ansi_suspend_osc8_link_for_newline(impl, sink) != 0) return -1;
-    if (ansi_close_quote_text(impl, sink) != 0) return -1;
-    ansi_reset_line_output_state(impl);
-    if (impl->ansi_active_inline_style != NULL && MDF_ANSI_STYLED(impl)) {
-        if (mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
-        impl->ansi_pending_inline_style = impl->ansi_active_inline_style;
-    }
-    if (ansi_emit_pending_style_reset(impl, sink) != 0) return -1;
-    return ansi_emit_raw_newline(impl, sink);
+    return ansi_break_line(impl, sink, 0);
 }
 
 int ansi_emit_quote_newline(mdf_impl *impl, mdf_sink *sink)
 {
-    int quote_depth;
-    int quote_prefix_indent;
-    size_t quote_wrap_extra;
-    int i;
-
-    if (ansi_suspend_osc8_link_for_newline(impl, sink) != 0) return -1;
-    if (ansi_close_quote_text(impl, sink) != 0) return -1;
-    ansi_reset_line_output_state(impl);
-    if (impl->ansi_active_inline_style != NULL && MDF_ANSI_STYLED(impl)) {
-        if (mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
-        impl->ansi_pending_inline_style = impl->ansi_active_inline_style;
-    }
-    if (ansi_emit_pending_style_reset(impl, sink) != 0) return -1;
-    if (ansi_emit_raw_newline(impl, sink) != 0) {
-        return -1;
-    }
-    quote_depth = impl->quote_depth > 0 ? impl->quote_depth : 1;
-    quote_prefix_indent = ansi_line_start_quote_prefix_indent(impl);
-    quote_wrap_extra = 0;
-    if (!impl->in_pre && impl->ansi_wrap_indent > 0 && impl->ansi_wrap_indent_in_quote) {
-        quote_wrap_extra = (size_t)impl->ansi_wrap_indent;
-    }
-    if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
-    if (quote_depth == 1) {
-        if (ansi_emit_quote_prefix_split(impl, sink, (size_t)quote_prefix_indent, quote_wrap_extra) != 0) return -1;
-    } else {
-        size_t unit_len;
-        const char *unit;
-        char buf[256];
-        size_t off;
-        int quote_prefix_emitted;
-
-        unit = !MDF_ANSI_STYLED(impl) ? "> " : "\033[90m>\033[0m ";
-        unit_len = !MDF_ANSI_STYLED(impl) ? 2 : 11;
-        off = 0;
-        quote_prefix_emitted = 0;
-        if (MDF_ANSI_STYLED(impl) && strcmp(mdf_theme_quote(impl), "\033[90m") != 0) {
-            if (quote_prefix_indent > 0 &&
-                ansi_write_spaces(impl, sink, (size_t)quote_prefix_indent) != 0) return -1;
-            for (i = 0; i < quote_depth; i++) {
-                if (ansi_emit_quote_prefix(impl, sink, 0, 0) != 0) return -1;
-            }
-            if (quote_wrap_extra > 0 && ansi_write_spaces(impl, sink, quote_wrap_extra) != 0) return -1;
-            quote_prefix_emitted = 1;
-        } else if ((size_t)quote_prefix_indent + quote_wrap_extra + ((size_t)quote_depth * unit_len) <= sizeof(buf)) {
-            for (i = 0; i < quote_prefix_indent; i++) {
-                buf[off++] = ' ';
-            }
-            for (i = 0; i < quote_depth; i++) {
-                memcpy(buf + off, unit, unit_len);
-                off += unit_len;
-            }
-            for (i = 0; i < (int)quote_wrap_extra; i++) {
-                buf[off++] = ' ';
-            }
-            if (mdf_emit_all(impl, sink, buf, off) != 0) return -1;
-        } else {
-            if (quote_prefix_indent > 0) {
-                if (ansi_write_spaces(impl, sink, (size_t)quote_prefix_indent) != 0) return -1;
-            }
-            for (i = 0; i < quote_depth; i++) {
-                if (mdf_emit_all(impl, sink, unit, unit_len) != 0) return -1;
-            }
-            if (quote_wrap_extra > 0) {
-                if (ansi_write_spaces(impl, sink, quote_wrap_extra) != 0) return -1;
-            }
-        }
-        if (!quote_prefix_emitted) {
-            impl->ansi_col += quote_prefix_indent + (quote_depth * 2) + (int)quote_wrap_extra;
-        }
-    }
-    impl->ansi_prev_char = ' ';
-    impl->ansi_line_has_space = 1;
+    if (ansi_emit_plain_newline(impl, sink) != 0 || ansi_emit_continuation(impl, sink, 1) != 0) return -1;
     impl->pending_quote_reopen_prefix = 1;
     return 0;
 }
@@ -3758,9 +3669,9 @@ static void ansi_clear_final_emphasis(mdf_impl *impl)
 static int ansi_can_preserve_prefix_line(mdf_impl *impl)
 {
     if (impl->ansi_col <= 0 || impl->ansi_col != ansi_current_rendered_prefix_width(impl)) return 0;
-    /* A line carrying only quote markers would repeat the same prefix
-     * on wrap. List and heading markers can move text onto a hanging indent. */
-    if (impl->quote_wrap_active && !impl->ansi_wrap_indent_in_quote) return 1;
+    /* A marker can move its body onto the next line. Wrapping a
+     * continuation with identical padding would make no progress. */
+    if (impl->quote_wrap_active && impl->ansi_quoted_list != ANSI_QUOTED_MARKER) return 1;
     return impl->ansi_col == ansi_current_prefix_width(impl);
 }
 
@@ -9154,18 +9065,25 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     return 0;
 }
 
-/* A separator can be pending or part of the charged word. Inspect
- * the lexical tail even when the word buffer has filled. */
+/* Separators can be deferred, already emitted, or part of a word
+ * (NBSP). Line breaks and hanging padding all separate delimiters. */
+static int ansi_emphasis_after_space(mdf_impl *impl)
+{
+    if (ansi_emphasis_has_content(impl))
+        return mdf_unicode_is_whitespace(ansi_emphasis_previous_codepoint(impl));
+    return !impl->word.emitted &&
+           (impl->ansi_pending_space || impl->ansi_prev_char == 0 || impl->ansi_prev_char == ' ');
+}
+
 static int ansi_nested_opener_context(mdf_impl *impl)
 {
     unsigned long prev;
 
     if (!impl->inline_emph_nested_count ||
         (impl->inline_emph_nested_close_count && !impl->ansi_emph_marker_pending)) return ANSI_EMPH_LEFT_TEXT;
-    if (!ansi_emphasis_has_content(impl))
-        return impl->ansi_pending_space && !impl->word.emitted ? ANSI_EMPH_LEFT_SPACE : ANSI_EMPH_LEFT_TEXT;
+    if (ansi_emphasis_after_space(impl)) return ANSI_EMPH_LEFT_SPACE;
+    if (!ansi_emphasis_has_content(impl)) return ANSI_EMPH_LEFT_TEXT;
     prev = ansi_emphasis_previous_codepoint(impl);
-    if (mdf_unicode_is_whitespace(prev)) return ANSI_EMPH_LEFT_SPACE;
     return ansi_emphasis_opening_punctuation(impl, prev) ? ANSI_EMPH_LEFT_PUNCT : ANSI_EMPH_LEFT_TEXT;
 }
 
@@ -9548,12 +9466,6 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
         }
         if (ansi_flush_nested_markers(impl, sink) != 0) return -1;
     }
-    if (impl->inline_emph_skip_spaces) {
-        if (c == ' ') {
-            return 0;
-        }
-        impl->inline_emph_skip_spaces = 0;
-    }
     if (impl->inline_emph_streaming < 2) {
         if (c == ' ') {
             if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
@@ -9635,9 +9547,6 @@ static int ansi_inline_emit_streamed_emphasis_literal_char(mdf_impl *impl, mdf_s
     if (impl->inline_emph_nested_delim != 0 && impl->inline_emph_nested_count > 0) {
         if (ansi_flush_nested_markers(impl, sink) != 0) return -1;
         return ansi_write_visible_char(impl, sink, c);
-    }
-    if (impl->inline_emph_skip_spaces) {
-        impl->inline_emph_skip_spaces = 0;
     }
     if (impl->inline_emph_streaming < 2) {
         if (ansi_inline_append(impl, &impl->emph_word.data, &impl->emph_word.len, &impl->emph_word.cap, &c, 1) != 0) {
@@ -9722,9 +9631,11 @@ static int ansi_emphasis_needs_lookahead(mdf_impl *impl, int after_item)
     if (!impl->inline_emph_streaming || impl->inline_emph_after_word || impl->inline_emph_nested_delim ||
         impl->inline_emph_close_count) return 0;
     if (after_item) return impl->inline_emph_count == 1;
-    /* A separator outlives the word it committed. In *2 * 3* the
-     * second space settles the marker even with empty word storage. */
-    if (!ansi_emphasis_has_content(impl) && !impl->ansi_pending_space) return 0;
+    if (!ansi_emphasis_has_content(impl)) {
+        if (!ansi_emphasis_after_space(impl)) return 0;
+        impl->ansi_emph_left = ANSI_EMPH_LEFT_SPACE;
+        return 1;
+    }
     impl->ansi_emph_left = ANSI_EMPH_LEFT_TEXT;
     if (ansi_emphasis_payload(impl)->entity_state != MDF_WORD_ENTITY_END) {
         prev = ansi_emphasis_previous_codepoint(impl);
@@ -9745,7 +9656,7 @@ static int ansi_emphasis_needs_lookahead(mdf_impl *impl, int after_item)
 static int ansi_emphasis_run_after_opener(mdf_impl *impl)
 {
     if (!ansi_emphasis_has_content(impl))
-        return impl->inline_emph_streaming >= 2 && impl->ansi_pending_space;
+        return impl->inline_emph_streaming >= 2 && ansi_emphasis_after_space(impl);
     return ansi_emphasis_opening_punctuation(impl, ansi_emphasis_previous_codepoint(impl));
 }
 
@@ -10231,6 +10142,10 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
     for (i = 0; i < len; i++) {
         c = src[i];
 process_inline_input:
+        if (impl->inline_emph_skip_spaces) {
+            if (c == ' ') continue;
+            impl->inline_emph_skip_spaces = 0;
+        }
         after_item = impl->inline_emph_streaming == ANSI_EMPH_AFTER_ITEM;
         if (after_item) impl->inline_emph_streaming = 2;
         if (after_item && impl->ansi_pending_code_valid) {
@@ -11157,7 +11072,7 @@ int ansi_flush_pending_list_marker(mdf_impl *impl, mdf_sink *sink)
                         ((int)(impl->pending_list_marker_len - marker_start) < 3 ? 3 : (int)(impl->pending_list_marker_len - marker_start)) :
                         (int)(impl->pending_list_marker_len - marker_start + 1);
     impl->ansi_wrap_indent = (int)marker_start + marker_indent;
-    impl->ansi_wrap_indent_in_quote = impl->quote_open;
+    impl->ansi_quoted_list = impl->quote_open ? ANSI_QUOTED_MARKER : ANSI_NO_QUOTED_LIST;
     if (MDF_ANSI_STYLED(impl) && ordered_marker && impl->pending_list_marker_quote_context) {
         if (mdf_emit_cstr(impl, sink, "\033[0m ") != 0) return -1;
         impl->ansi_col++;
@@ -11257,9 +11172,14 @@ static int ansi_handle_token_newline(mdf_impl *impl, mdf_sink *sink)
     if (impl->inline_mode == 5 && !impl->in_pre) {
         if (ansi_resolve_emphasis_line_end(impl, sink) != 0) return -1;
         if (ansi_inline_emit_streamed_emphasis_char(impl, sink, ' ') != 0) return -1;
-        impl->inline_emph_skip_spaces = 1;
-        if (impl->source_quote_break) return ansi_write_newline(impl, sink);
-        return 0;
+        if (!impl->source_hard_break) {
+            impl->inline_emph_skip_spaces = 1;
+            return 0;
+        }
+    }
+    if (impl->source_hard_break && impl->quote_open) {
+        impl->suppress_list_hardbreak_space = impl->list_item_open;
+        return ansi_write_newline(impl, sink);
     }
     if (impl->pending_list_quote_blank_indent > 0 && !impl->in_pre) {
         if (ansi_flush_word(impl, sink) != 0) return -1;
@@ -11270,7 +11190,6 @@ static int ansi_handle_token_newline(mdf_impl *impl, mdf_sink *sink)
         if (impl->heading_open) {
             return ansi_emit_newline(impl, sink);
         }
-        if (impl->source_quote_break) return ansi_emit_plain_newline(impl, sink);
         return ansi_emit_quote_newline(impl, sink);
     }
     if (impl->list_item_open && !impl->in_pre) {
@@ -11745,7 +11664,7 @@ static int ansi_chart_append_line_prefix(mdf_impl *impl, size_t *container_cols)
                   ((impl->quote_open || impl->quote_wrap_active) ? 1 : 0);
     if (quote_depth > 0) {
         quote_wrap_extra = 0;
-        if (!impl->in_pre && impl->ansi_wrap_indent > 0 && impl->ansi_wrap_indent_in_quote) {
+        if (!impl->in_pre && impl->ansi_wrap_indent > 0 && impl->ansi_quoted_list) {
             quote_wrap_extra = (size_t)impl->ansi_wrap_indent;
         }
         if (impl->quote_prefix_indent > 0 &&
@@ -12622,8 +12541,13 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         if (ansi_flush_pending_list_marker_if_any(impl, sink) != 0) return -1;
         if (impl->suppress_list_hardbreak_space) {
             impl->suppress_list_hardbreak_space = 0;
-            if (token->type == MDF_TOKEN_SPACE) {
-                return 0;
+            if (token->type == MDF_TOKEN_SPACE) return 0;
+            if (impl->quote_open && impl->ansi_quoted_list) {
+                ansi_wrap_prefix prefix;
+
+                ansi_plan_wrap_prefix(impl, &prefix);
+                if (ansi_flush_pending_space(impl, sink) != 0 ||
+                    ansi_write_spaces(impl, sink, prefix.list_indent) != 0) return -1;
             }
         }
         if (!impl->quote_open && !impl->pending_quote_end) {
