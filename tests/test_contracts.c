@@ -1566,9 +1566,39 @@ static int test_line_boundaries(void)
                                     "10. First\n\n    > Note\n\n    **literal**\n\n11. Second\n") ||
                 check_line_boundary(&opts, "1. First\n   > Note\n\n   More text\n1. Second",
                                     "1. First\n   > Note\n\n   More text\n2. Second\n")) return 1;
+            if (check_line_boundary(&opts, "    start\n    >\n    end\n", "start\n>\nend\n") ||
+                check_line_boundary(&opts, "\tstart\n\t>", "start\n>\n") ||
+                check_line_boundary(&opts, "100. a\n\t**item**\n100. b", "100. a\n**item**\n\n100. b\n") ||
+                check_line_boundary(&opts, "100. a\n    **item**\n100. b", "100. a\n**item**\n\n100. b\n") ||
+                check_line_boundary(&opts, "100. a\n     **item**\n100. b", "100. a item\n101. b\n") ||
+                check_line_boundary(&opts, "100. a\n\t- task\n100. b", "100. a\n  - task\n101. b\n") ||
+                check_line_boundary(&opts, ">     start\n>     >\n>     end", "> start\n> >\n> end\n") ||
+                check_line_boundary(&opts, "- a\n\n      start\n      >\n      end\n- b",
+                                    "- a\n\n  start\n  >\n  end\n\n- b\n") ||
+                check_line_boundary(&opts, "1. a\n   100. b\n\n       example\n        **code**",
+                                    "1. a\n  100. b\n\n   example\n    **code**\n")) return 1;
+            if (check_line_boundary(&opts, "> > 8. first\n> text\n> > 1. second",
+                                    "> > 8. first\n> text\n> > 1. second\n") ||
+                check_line_boundary(&opts, "> > 8. first\n>\n> > 1. second",
+                                    "> > 8. first\n>\n> > 1. second\n") ||
+                check_line_boundary(&opts, "> > 8. first\n> >\n> > 1. second",
+                                    "> > 8. first\n> >\n> > 9. second\n") ||
+                check_line_boundary(&opts, "> 8. first\n>    > 7. inner\n>\n>    > 1. second\n> 1. finish",
+                                    "> 8. first\n>    > 7. inner\n>\n>    > 1. second\n> 9. finish\n") ||
+                check_line_boundary(&opts, "1. a\n   > 8. first\n   >    ```\n   >    foo\n   >    ```\n\n   > 1. second\n1. b",
+                                    "1. a\n   > 8. first\n   >    foo\n\n\n   > 1. second\n2. b\n") ||
+                check_line_boundary(&opts, "> 8. first\n>    ```\n>    foo\n>    ```\n>\n> 1. second",
+                                    "> 8. first\n>    foo\n\n>\n> 9. second\n")) return 1;
             opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
             for (n = 0; n < sizeof(modes) / sizeof(modes[0]); n++) {
                 opts.table_buffer_mode = modes[n];
+                if (check_line_boundary(&opts,
+                        "1. first\n   > 8. inner\n   >    | h |\n   >    |---|\n   >    | b |\n\n   > 1. new\n1. last",
+                        "1. first\n   > 8. inner\n   >    +---+\n   >    | h |\n   >    +---+\n   >    | b |\n   >    +---+\n\n   > 1. new\n2. last\n") ||
+                    check_line_boundary(&opts, "> 8. first\n>    |a|\n>    |b|\n \n> 1. second",
+                        "> 8. first\n>    +---+\n>    | a |\n>    | b |\n>    +---+\n\n> 1. second\n") ||
+                    check_line_boundary(&opts, "> 8. first\n>    |a|\n>    |b|\n> \n> 1. second",
+                        "> 8. first\n>    +---+\n>    | a |\n>    | b |\n>    +---+\n>\n> 9. second\n")) return 1;
                 if (check_line_boundary(&opts,
                         "- Item\n\n  > Note\n\n      | A |\n      | --- |\n      | B |\n- Next",
                         "- Item\n\n  > Note\n\n  | A |\n  | --- |\n  | B |\n\n- Next\n") ||
