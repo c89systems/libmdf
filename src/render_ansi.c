@@ -9996,6 +9996,16 @@ static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, cha
 
 static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c)
 {
+    /* Plain HTML needs no word-fit decision. The bridge joins UTF-8
+     * fragments in its four-byte encoder. Flush any preceding literal
+     * (e.g. a rejected parenthesis) before handing it the next byte. */
+    if (impl->format == MDF_FORMAT_HTML && ((unsigned char)c >= 0x80 || impl->disable_word_spooling) &&
+        c != ' ' && c != '\n' && !impl->inline_emph_pending &&
+        !impl->word.emitted && !impl->word.truncated) {
+        if (impl->word.len && ansi_flush_word(impl, sink) != 0) return -1;
+        if (ansi_flush_pending_space(impl, sink) != 0) return -1;
+        return ansi_write_word_byte(impl, sink, c);
+    }
     if (ansi_is_closing_punct_char(c) && impl->word.len > 0 &&
         ansi_word_ends_sentence(&impl->word) &&
         !ansi_word_in_url(&impl->word)) {

@@ -328,6 +328,14 @@ typedef struct mdf_sink_callback_guard {
     mdf_sink *target;
 } mdf_sink_callback_guard;
 
+typedef struct mdf_list_level {
+    /* Both offsets are bounded by the fixed line and marker prefixes. */
+    unsigned short source;
+    unsigned short visual;
+    int quote_depth;
+    unsigned long next;
+} mdf_list_level;
+
 typedef struct mdf_parser_impl {
     mdf_plain_filter plain_input;
     mdf_options opts;
@@ -338,12 +346,8 @@ typedef struct mdf_parser_impl {
     int in_indent_code;
     size_t list_continuation_indent;
     size_t list_visual_continuation_indent;
-    size_t list_source_indents[16];
-    size_t list_visual_indents[16];
+    mdf_list_level list_stack[16];
     size_t list_stack_len;
-    size_t ordered_source_indent;
-    unsigned long ordered_next;
-    int ordered_active;
     enum {
         LIST_CLOSED,
         LIST_SOFT_BREAK,

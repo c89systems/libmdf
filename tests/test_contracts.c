@@ -1457,6 +1457,13 @@ static int test_line_boundaries(void)
         opts.width = widths[w];
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            if (check_line_boundary(&opts, "1. p\n   1. c\n   1. d\n1. n\n   1. e",
+                                           "1. p\n  1. c\n  2. d\n2. n\n  1. e\n") ||
+                check_line_boundary(&opts, "7) a\n   2) b\n      3) c\n   2) d\n7) e\n",
+                                           "7) a\n  2) b\n    3) c\n  3) d\n8) e\n") ||
+                check_line_boundary(&opts, "1. p\n   1. c\n\n1. n", "1. p\n  1. c\n\n2. n\n") ||
+                check_line_boundary(&opts, "> 1. p\n>    1. sub\n> 1. next", "> 1. p\n>   1. sub\n> 2. next\n") ||
+                check_line_boundary(&opts, "> 1. p\n1. n", "> 1. p\n1. n\n")) return 1;
             for (q = 0; q < sizeof(quotes) / sizeof(quotes[0]); q++) {
                 for (i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
                     pad = (int)strlen(items[i]);
@@ -13925,10 +13932,10 @@ static int test_html_text_emission_limit(void)
     return fails;
 }
 
-static int test_html_text_fragments(int truncate)
+static int check_html_text_fragments(const char *visible, size_t limit, int truncate)
 {
-    static const char input[] = "abcdefghijk next\n";
-    static const size_t steps[] = {1, 2, 4, 7, sizeof(input) - 1};
+    char input[64];
+    static const size_t steps[] = {1, 2, 3, 4, 7, 64};
     mdf_options opts;
     mdf_sink sink;
     mdf *inst;
@@ -13940,6 +13947,8 @@ static int test_html_text_fragments(int truncate)
     mdf_status st;
     int fails;
 
+    if (strlen(visible) + 2 > sizeof(input)) return 1;
+    sprintf(input, "%s\n", visible);
     fails = 0;
     memset(&reference, 0, sizeof(reference));
     mdf_options_init(&opts);
@@ -13951,15 +13960,15 @@ static int test_html_text_fragments(int truncate)
         inst = NULL;
         st = mdf_create(MDF_FORMAT_HTML, &opts, &inst);
         if (st == MDF_OK) st = mdf_set_html_title(inst, "Fragments");
-        if (st == MDF_OK) st = mdf_set_word_buffer(inst, 4, truncate);
-        for (off = 0; st == MDF_OK && off < sizeof(input) - 1; off += n) {
-            n = sizeof(input) - 1 - off;
+        if (st == MDF_OK) st = mdf_set_word_buffer(inst, limit, truncate);
+        for (off = 0; st == MDF_OK && off < strlen(input); off += n) {
+            n = strlen(input) - off;
             if (n > steps[i]) n = steps[i];
             st = mdf_feed(inst, input + off, n, &sink);
         }
         if (st == MDF_OK) st = mdf_finish_document(inst, &sink);
         fails += expect(st == MDF_OK && !current.failed && current.out != NULL, "HTML fragmented text renders");
-        fails += expect_contains(current.out, "abcdefghijk next", "HTML preserves decided text with a small word buffer");
+        fails += expect_contains(current.out, visible, "HTML preserves decided text with a small word buffer");
         if (inst) inst->destroy(inst);
         if (!i) reference = current;
         else {
@@ -13971,6 +13980,19 @@ static int test_html_text_fragments(int truncate)
         }
     }
     capture_free(&reference);
+    return fails;
+}
+
+static int test_html_text_fragments(int truncate)
+{
+    size_t limit;
+    int fails;
+
+    fails = check_html_text_fragments("abcdefghijk next", 4, truncate);
+    for (limit = 1; limit <= 4; limit++) {
+        fails += check_html_text_fragments("ab😀test next éa界b😀c", limit, truncate);
+        fails += check_html_text_fragments("foo(😀test) \\界x next", limit, truncate);
+    }
     return fails;
 }
 
