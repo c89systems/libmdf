@@ -5,7 +5,22 @@
 
 #define MDF_TABLE_CELL_RENDER_WIDTH 1000000000
 
+/* Keep source tab stops across containers. A tab immediately after
+ * '>' contributes one separator column and up to three spaces to
+ * the inner prefix. Further indentation uses local tab stops. */
+typedef struct prefix_cursor {
+    unsigned char column;
+    unsigned char extra;
+} prefix_cursor;
+
+static void advance_prefix(prefix_cursor *cursor, char ch)
+{
+    cursor->extra = ch == '\t' ? 3 - cursor->column : 0;
+    if (ch != '\r') cursor->column = (cursor->column + 1 + cursor->extra) % 4;
+}
+
 struct parse_state {
+    prefix_cursor cursor;
     char prefix[256];
     size_t prefix_len;
     size_t fence_close_ticks;
@@ -440,7 +455,7 @@ typedef struct table_row {
 typedef struct table_prefix {
     size_t start;
     size_t columns;
-    size_t tab_origin;
+    prefix_cursor cursor;
     size_t level;
     size_t indent;
     int depth;
@@ -3760,18 +3775,10 @@ static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
     table_prefix *p;
     const mdf_list_level *lists;
     const mdf_list_level *list;
-    size_t separator;
 
     p = &tf->prefix;
     if (!tf->line_len) memset(p, 0, sizeof(*p));
-    /* Only a tab directly after '>' spans the quote separator.
-     * Further indentation starts at the container's own tab stops,
-     * as it does for hanging text and fences. */
-    separator = 0;
-    if (ch == '\t') {
-        separator = 3 - (tf->line_len - p->tab_origin) % 4;
-        p->tab_origin = tf->line_len + 1;
-    }
+    advance_prefix(&p->cursor, ch);
     lists = impl->list_stack;
     while (p->level < impl->list_stack_len && lists[p->level + 1].quote_depth == p->depth &&
            p->columns >= lists[p->level + 1].content) p->level++;
@@ -3794,7 +3801,7 @@ static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
         if (p->depth == tf->quote_prefix) p->cell_start = p->start;
         p->depth++;
         p->start = tf->line_len;
-        p->columns = separator;
+        p->columns = p->cursor.extra;
         if (ch == '>') return 0;
     } else if (ch == ' ') p->columns++;
     else if (ch == '\t') p->columns += 4 - p->columns % 4;
@@ -4546,7 +4553,8 @@ static mdf_status flush_quoted_item_text(parse_state *ps, mdf_parser_impl *impl,
     i = continuation_indent(impl, list_container(impl, ps->pending_quote_depth, SIZE_MAX), i);
     /* A nested quote repeats its prefix on a fresh line. Restore all
      * its markers before applying the item's continuation indent. */
-    if (ps->pending_quote_depth > 1 && current_list(impl)->quote_depth == ps->pending_quote_depth)
+    if ((ps->pending_quote_depth > 1 || impl->prev_quote_depth > ps->pending_quote_depth) &&
+        current_list(impl)->quote_depth == ps->pending_quote_depth)
         impl->list_boundary = LIST_BLOCK_BREAK;
     st = flush_pending_quote_prefix(ps, impl, renderer, sink);
     if (st != MDF_OK) return st;
@@ -4940,6 +4948,12 @@ static int prefix_quote_depth(const parse_state *ps)
     return ps->pending_quote_depth ? ps->pending_quote_depth : ps->quote_depth;
 }
 
+static void consume_quote_prefix(parse_state *ps)
+{
+    ps->prefix_len = ps->cursor.extra;
+    if (ps->prefix_len) memset(ps->prefix, ' ', ps->prefix_len);
+}
+
 static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, char c)
 {
     mdf_status st;
@@ -4948,9 +4962,13 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         return MDF_OK;
     }
     if (c == '\n') return end_line(ps, impl, renderer, sink, 1);
+    advance_prefix(&ps->cursor, c);
     if (ps->fence_quote_space) {
         ps->fence_quote_space = 0;
-        if (c == ' ') return MDF_OK;
+        if (c == ' ' || c == '\t') {
+            consume_quote_prefix(ps);
+            return MDF_OK;
+        }
     }
     if (ps->fence_close_ticks > 0) {
         if (!ps->fence_close_padding && c == '`') {
@@ -5033,7 +5051,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     list = list_container(impl, depth, i == ps->prefix_len ? SIZE_MAX : marker_visual_indent);
     indented = marker_visual_indent >= list->content + 4u;
     quote = i < ps->prefix_len && !indented && ps->prefix[i] == '>' &&
-            (i + 1 == ps->prefix_len || ps->prefix[i + 1] == ' ');
+            (i + 1 == ps->prefix_len || ps->prefix[i + 1] == ' ' || ps->prefix[i + 1] == '\t');
     /* Content or code indentation settles the outer list padding.
      * A blank quote or a possible deeper marker is still undecided. */
     if (ps->quote_padding_pending && !quote && (indented || i < ps->prefix_len)) {
@@ -5094,7 +5112,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
             }
         }
         ps->pending_quote_depth = depth + 1;
-        ps->prefix_len = 0;
+        consume_quote_prefix(ps);
         return MDF_OK;
     }
     marker = final ? 0 : list_marker_prefix(ps, i);

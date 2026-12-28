@@ -277,6 +277,10 @@
  {11, 19, 26, 26},
  {"\033[1m\033[1;37mfirst\302\240", "\033[0m(beta)", "\033[1m\033[1;37m ", "end", "\033[0m ", "next", "\n"}},
 /* The period settles the autolink before the nested opener arrives. */
+{"**Use <https://a.com>_** tail", 80, 1, 0, 0,
+ {6, 21, 22, 25},
+ {"\033[1m\033[1;37mUse", " ", "\033[0m\033[4m\033[1;34mhttps://a.com",
+  "\033[0m\033[1m\033[1;37m_", "\033[0m ", "tail", "\n"}},
 {"*See <https://a>.**bold** rest* more", 80, 0, 0, 0,
  {5, 16, 17, 25, 32, 32}, {"See", " ", "https://a.", "bold", " ", "rest", " ", "more", "\n"}},
 {"*See <https://a>.**(bold)** rest* more", 80, 1, 0, 0,

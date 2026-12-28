@@ -10396,7 +10396,9 @@ ansi_case5_content:
                     impl->inline_emph_nested_close_count = 1;
                     break;
                 }
-                if (c == '_' && impl->inline_emph_streaming &&
+                /* A completed inline item ends the identifier even when
+                 * its visible label ends with a letter. */
+                if (c == '_' && !after_item && impl->inline_emph_streaming &&
                     inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
                     impl->ansi_emph_marker_pending = c;
                     break;

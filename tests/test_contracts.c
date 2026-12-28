@@ -1464,6 +1464,9 @@ static int test_line_boundaries(void)
             check_line_boundary(&opts, "999999999. a\n1. b", " 9999\n 9999\n 9. a\n 1000\n 0000\n 00.\n b\n")) return 1;
         opts.width = 8;
         if (check_line_boundary(&opts, "9. a\n1. b\n   1. c", " 9. a\n 10. b\n     1.\n c\n")) return 1;
+        opts.width = 12;
+        if (check_line_boundary(&opts, "> 1. a\n>    > b\n>    cdefg hijkl\n> 1. d",
+                                " > 1. a\n >    > b\n >    cdefg\n >    hijkl\n > 2. d\n")) return 1;
         opts.width = 44;
         if (check_line_boundary(&opts, "1. parent\n   18446744073709551616. first\n   1. next",
                                 " 1. parent 18446744073709551616. first\n   1. next\n") ||
@@ -1552,6 +1555,23 @@ static int test_line_boundaries(void)
                 sprintf(input, "- a\n  - b\n    > q\n  >%*s\nend\n\nmore", pad, "");
                 if (check_line_boundary(&opts, input, "- a\n  - b\n    > q\n\nend\n\nmore\n")) return 1;
             }
+            if (check_line_boundary(&opts, "**Use <https://a.com>_** tail", "Use https://a.com_ tail\n") ||
+                check_line_boundary(&opts, "**Use `code`_** tail", "Use code_ tail\n") ||
+                check_line_boundary(&opts, "**Use [word](url)_** tail", "Use word (url)_ tail\n") ||
+                check_line_boundary(&opts, "**Use `code`_yes_** tail", "Use codeyes tail\n") ||
+                check_line_boundary(&opts, "**Use word_yes_** tail", "Use word_yes_ tail\n")) return 1;
+            if (check_line_boundary(&opts, "> 1. a\n>    > b\n>    c\n> 1. d", "> 1. a\n>    > b\n>    c\n> 2. d\n") ||
+                check_line_boundary(&opts, "> - a\n>   > b\n>   c\n> - d", "> - a\n>   > b\n>   c\n> - d\n") ||
+                check_line_boundary(&opts, "> 1. a\n>    > b\n>    > > x\n>    c\n>    cont\n> 1. d",
+                                    "> 1. a\n>    > b\n>    > > x\n>    c cont\n> 2. d\n")) return 1;
+            if (check_line_boundary(&opts, "> ```\n> code\n>\t```\n**after**", "> code\n\nafter\n") ||
+                check_line_boundary(&opts, ">\t```\n>\tcode\n>\t```\n**after**", ">   code\n\nafter\n") ||
+                check_line_boundary(&opts, "> ```\n>\t  ```\n> code\n>\t ```\n**after**",
+                                    ">     ```\n> code\n\nafter\n") ||
+                check_line_boundary(&opts, " >\t```\n >\tcode\n >\t```\n**after**", ">  code\n\nafter\n") ||
+                check_line_boundary(&opts, "> > ```\n> >\tcode\n> >\t```\n**after**", "> > code\n\nafter\n") ||
+                check_line_boundary(&opts, ">\t>\t```\n>\t>\tcode\n>\t>\t```\n**after**",
+                                    "> >   code\n\nafter\n")) return 1;
             if (check_line_boundary(&opts, "> **a `b\n> def** end", "> a `b def end\n") ||
                 check_line_boundary(&opts, "> **a ``b`\n> def** end", "> a ``b` def end\n") ||
                 check_line_boundary(&opts, "> **a `b`\n> def** end", "> a b def end\n") ||

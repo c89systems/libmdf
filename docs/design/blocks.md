@@ -151,6 +151,9 @@ use the full parent padding for that child as well.
 Ending a line or an intervening quote leaves this alignment intact.
 
 An indentation tab advances to the next four-column stop.
+A tab immediately following a quote marker supplies its separator.
+Any remaining columns become indentation inside the quote.
+Use the same source position for text, fences and tables.
 Return the number of source bytes consumed separately
 from the number of columns traversed.
 Do not expand literal code tabs while stripping
