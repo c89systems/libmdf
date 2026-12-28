@@ -158,6 +158,7 @@ typedef struct mdf_impl {
     int pending_breaks;
     int pending_quote_end;
     int pending_quote_reopen_prefix;
+    int source_quote_break;
     int pending_quote_paragraph_separator;
     int pending_list_quote_blank_indent;
     int code_style_open;

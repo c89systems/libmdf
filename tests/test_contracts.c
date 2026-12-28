@@ -4262,6 +4262,8 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "**ab[0]<tag>[1]**", "ab[0]<tag>[1]");
     fails += test_styled_word_limits(opts, "*abc*([x]z", "abc([x]z");
     fails += test_styled_word_limits(opts, "*abc*{xyz}*ok*", "abc{xyz}ok");
+    fails += test_styled_word_limits(opts, "(**_hi_**)", "(hi)");
+    fails += test_styled_word_limits(opts, "a(__*hi*__)", "a(hi)");
     fails += test_styled_word_limits(opts, "*abc*(xyz)*ok*", "abc(xyz)ok");
     fails += test_styled_word_limits(opts, "**a*b*c**defg", "abcdefg");
     fails += test_styled_word_limits(opts, "**a*b*c**!", "abc!");
@@ -5820,6 +5822,15 @@ static int test_quoted_fence_prefixes(void)
         {"- item\n  > hi\n  > 1. hello\n  > 2. bye\n", "- item\n  > hi\n  >\n  > 1. hello\n  > 2. bye\n", 4},
         {"1. x\n   > hello\n   > 1. a\n   > 2. b\n   > 3. c\n   > 4. d\n   > 5. e\n   > 6. f\n   > 7. g\n   > 8. h\n   > 9. i\n   > 10. j\n",
          "1. x\n   > hello\n   >\n   > 1. a\n   > 2. b\n   > 3. c\n   > 4. d\n   > 5. e\n   > 6. f\n   > 7. g\n   > 8. h\n   > 9. i\n   > 10. j\n", 12},
+        {"> hello  \n> 1. b\n", "> hello\n>\n> 1. b\n", 3},
+        {"> hello  \n> - b\n", "> hello\n>\n> - b\n", 3},
+        {"> > hello  \n> > 1. b\n", "> > hello\n> >\n> > 1. b\n", 6},
+        {"- item\n  > hi  \n  > 1. hello\n", "- item\n  > hi\n  >\n  > 1. hello\n", 3},
+        {"> hello  \n# title\n", "> hello\n# title\n", 1},
+        {"> hello  \n> # title\n", "> hello\n> # title\n", 2},
+        {"> *hello  \n> b*\n", "> hello\n> b\n", 2},
+        {"> hello  \n\nb\n", "> hello\n\nb\n", 1},
+        {"> hello  \n", "> hello\n", 1},
         {"- before\n\n> hello\n- first\n- second", "- before\n\n> hello\n- first\n- second\n", 1},
         {"> hello\n2. first\n3. second", "> hello\n2. first\n3. second\n", 1},
         {"> hello\n2024", "> hello 2024\n", 1},
@@ -13244,6 +13255,8 @@ static int test_inline_token_splits(void)
         {"_foo__bar end_ x", "foo__bar end x\n"},
         {"_foo__β end_ x", "foo__β end x\n"},
         {"_foo__β_ end", "foo__β end\n"},
+        {"(**_hi_ foo**)", "(hi foo)\n"},
+        {"(__*hi* foo__)", "(hi foo)\n"},
         {"_foo__β__baz_ next", "foo__β__baz next\n"},
         {"_foo__界__β_ end", "foo__界__β end\n"},
         {"_see foo__β__baz_ next", "see foo__β__baz next\n"},

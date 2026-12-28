@@ -5306,7 +5306,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
             }
         } else if (ps->quote_depth > 0) {
             st = emit_quote_suffixes(ps, impl, renderer, sink);
-        } else if (impl->prev_hard_break) {
+        } else if (impl->prev_hard_break && !impl->prev_quote_depth) {
             st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
         } else {
             st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
@@ -5356,7 +5356,16 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
                 }
                 ps->pending_soft_space = 0;
                 if (ps->hard_break) {
+                    mdf_impl *render;
+
+                    /* Only the newline is certain. The next source
+                     * line decides whether another quote prefix exists. */
+                    render = mdf_renderer_is_builtin(renderer) ? (mdf_impl *)renderer->impl : NULL;
+                    if (render) render->source_quote_break = 1;
                     st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
+                    if (st == MDF_OK) st = emit_quote_suffixes(ps, impl, renderer, sink);
+                    if (render) render->source_quote_break = 0;
+                    goto reset_line;
                 }
             } else if (ps->hard_break) {
                 ps->pending_soft_space = 0;

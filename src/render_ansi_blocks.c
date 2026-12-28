@@ -304,7 +304,7 @@ int ansi_end_blockquote(mdf_impl *impl, mdf_sink *sink)
         impl->quote_depth--;
     }
     impl->quote_open = impl->quote_depth > 0;
-    if (impl->inline_mode == 5) {
+    if (impl->inline_mode == 5 || impl->source_quote_break) {
         impl->pending_quote_end = 1;
         return 0;
     }
@@ -368,7 +368,7 @@ int ansi_finish_document_end(mdf_impl *impl, mdf_sink *sink)
     if (impl->pending_quote_end) {
         ansi_clear_pending_quote_end_state(impl);
         impl->quote_prefix_indent = 0;
-        return ansi_write_newline(impl, sink);
+        return impl->ansi_col ? ansi_write_newline(impl, sink) : 0;
     }
     impl->quote_prefix_indent = 0;
     if (impl->ansi_col > 0 || impl->ansi_pending_space || impl->word.len > 0 ||

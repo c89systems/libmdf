@@ -65,7 +65,7 @@ int ansi_inline_append(mdf_impl *impl, char **buf, size_t *len, size_t *cap, con
         return mdf_word_append(impl, &impl->word, src, n);
     }
     if (buf == &impl->emph_word.data) {
-        if (impl->inline_emph_after_word)
+        if (impl->inline_emph_after_word || impl->word.emitted)
             return mdf_word_append_after(impl, &impl->emph_word,
                                          impl->word.truncated ? ansi_word_limit(impl) : impl->word.emitted + impl->word.len, src, n);
         return mdf_word_append(impl, &impl->emph_word, src, n);
@@ -2471,11 +2471,11 @@ int ansi_emit_quote_blank_newline(mdf_impl *impl, mdf_sink *sink)
     int i;
     int quote_prefix_indent;
 
-    if (ansi_close_quote_text(impl, sink) != 0) return -1;
-    ansi_reset_line_output_state(impl);
-    if (ansi_emit_pending_style_reset(impl, sink) != 0) return -1;
-    if (ansi_emit_raw_newline(impl, sink) != 0) {
-        return -1;
+    if (impl->ansi_col) {
+        if (ansi_close_quote_text(impl, sink) != 0) return -1;
+        ansi_reset_line_output_state(impl);
+        if (ansi_emit_pending_style_reset(impl, sink) != 0) return -1;
+        if (ansi_emit_raw_newline(impl, sink) != 0) return -1;
     }
     if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
     quote_prefix_indent = ansi_line_start_quote_prefix_indent(impl);
@@ -10384,8 +10384,10 @@ reprocess_inline_char:
                     impl->inline_outer_paren_candidate = 0;
                     charged = ansi_word_charge(impl);
                     if (ansi_flush_word(impl, sink) != 0) return -1;
-                    ansi_carry_word_charge(impl, charged);
+                    /* The parenthesis consumes storage but starts a
+                     * fresh lexical span, including any nested style. */
                     ansi_begin_inline_emphasis(impl, c);
+                    ansi_carry_word_charge(impl, charged);
                     impl->inline_emph_parenthesized = 1;
                     impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
                     break;
@@ -10422,7 +10424,7 @@ reprocess_inline_char:
              * alphanumeric byte that actually reached the sink. */
             literal_underscore = c == '_' && !after_punctuation && ansi_literal_underscore(impl);
             if (impl->inline_emph_pending) {
-                if (impl->inline_emph_after_word || c == ' ' || c == '\n' ||
+                if (impl->inline_emph_after_word || impl->inline_emph_parenthesized || c == ' ' || c == '\n' ||
                     c == '<' || c == '[' || c == '`' || c == '*' || (c == '_' && !literal_underscore)) {
                     if (ansi_emit_emphasis_before_suffix(impl, sink, c) != 0) return -1;
                     if (impl->inline_mode == 0 && c != ' ' && c != '\n') {
@@ -11104,7 +11106,7 @@ int ansi_flush_pending_breaks(mdf_impl *impl, mdf_sink *sink)
         ansi_raise_pending_breaks(impl, 1);
     }
     if (impl->pending_quote_end) {
-        if (ansi_write_newline(impl, sink) != 0) {
+        if (impl->ansi_col && ansi_write_newline(impl, sink) != 0) {
             return -1;
         }
         emitted_break = 1;
@@ -11256,6 +11258,7 @@ static int ansi_handle_token_newline(mdf_impl *impl, mdf_sink *sink)
         if (ansi_resolve_emphasis_line_end(impl, sink) != 0) return -1;
         if (ansi_inline_emit_streamed_emphasis_char(impl, sink, ' ') != 0) return -1;
         impl->inline_emph_skip_spaces = 1;
+        if (impl->source_quote_break) return ansi_write_newline(impl, sink);
         return 0;
     }
     if (impl->pending_list_quote_blank_indent > 0 && !impl->in_pre) {
@@ -11267,6 +11270,7 @@ static int ansi_handle_token_newline(mdf_impl *impl, mdf_sink *sink)
         if (impl->heading_open) {
             return ansi_emit_newline(impl, sink);
         }
+        if (impl->source_quote_break) return ansi_emit_plain_newline(impl, sink);
         return ansi_emit_quote_newline(impl, sink);
     }
     if (impl->list_item_open && !impl->in_pre) {
