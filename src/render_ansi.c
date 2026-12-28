@@ -4344,12 +4344,12 @@ static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, unsigned long
     if (run <= 0) return 0;
     boundary = inline_emphasis_boundary(next);
     if (impl->inline_emph_streaming == 2 && !impl->inline_emph_nested_count && impl->inline_emph_close_count > 0) {
-        /* In **Use _**[docs](url) an exact closer takes precedence at
-         * '['. Settle the literal marker before the label can emit, even
-         * if the bracket later proves literal. A longer run can still
-         * open a nested link, as in *see _**[docs](url)**_ here*. */
-        if (mdf_unicode_is_opening_punctuation(next) &&
-            !(next == '[' && impl->inline_emph_close_count == impl->inline_emph_count)) boundary = 0;
+        /* An exact closer wins before an adjacent link in **Use _**[docs](url).
+         * A different-length run cannot close the outer span. In that case
+         * any non-space payload, including a code opener, can start a style. */
+        if (impl->inline_emph_close_count != impl->inline_emph_count)
+            boundary = mdf_unicode_is_whitespace(next);
+        else if (next != '[' && mdf_unicode_is_opening_punctuation(next)) boundary = 0;
         return ansi_resolve_empty_nested_run(impl, sink, boundary);
     }
     if (run >= impl->inline_emph_nested_count) return 0;

@@ -5385,6 +5385,12 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
                 }
             }
             st = emit_quote_suffixes(ps, impl, renderer, sink);
+            /* Only paragraph lines can continue a quote lazily. A
+             * heading ends here, even when it belongs to a list. */
+            if (ps->mode == 1) {
+                impl->prev_quote_depth = 0;
+                impl->prev_quote_line_text = 0;
+            }
         }
     }
 reset_line:
@@ -5739,8 +5745,8 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
     }
     /* A quote inside the list starts its own block at the marker.
      * The opening line and its continuations share the visual indent. */
-    if ((impl->list_blank_pending || impl->pending_list_item_end ||
-         (impl->ordered_active && impl->prev_quote_depth)) && ps->list_quote_level == 1 &&
+    if ((!impl->prev_quote_depth || impl->list_blank_pending || impl->pending_list_item_end || impl->ordered_active) &&
+        ps->list_quote_level == 1 &&
         !ps->pending_quote_depth && ps->prefix[i] == '>' && i + 1 < ps->prefix_len && ps->prefix[i + 1] == ' ') {
         st = flush_pending_list_item_end(impl, renderer, sink);
         if (st != MDF_OK) return st;
