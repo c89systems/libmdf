@@ -1457,6 +1457,23 @@ static int test_line_boundaries(void)
     opts.osc8 = 0;
     for (styled = 0; styled < 2; styled++) {
         opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        opts.margin_right = 1;
+        opts.width = 7;
+        if (check_line_boundary(&opts, "- [x] a  \n  b", "- [x]\na\nb\n") ||
+            check_line_boundary(&opts, "- [x] a  \n      b", "- [x]\na\nb\n") ||
+            check_line_boundary(&opts, "- [x] a\n\n      b", "- [x]\na\n\nb\n")) return 1;
+        opts.width = 9;
+        if (check_line_boundary(&opts, "1. ab(`a + b`)", "1.\n   ab(\n   a + b\n   )\n")) return 1;
+        if (styled) {
+            capture code;
+            int failed;
+
+            failed = incremental_capture(&opts, "1. ab(`a + b`)", 1, &code) != MDF_OK;
+            failed |= expect_contains(code.out, "ab(\n   \033[35ma + b\033[0m\n   )", "only the code is colored");
+            capture_free(&code);
+            if (failed) return 1;
+        }
+        opts.margin_right = 0;
         for (opts.width = 16; opts.width <= 20; opts.width++) {
             if (check_line_boundary(&opts, "> 1. item\n>    > text more text more",
                                     "> 1. item\n>    > text more\n>    > text more\n")) return 1;
@@ -1466,6 +1483,16 @@ static int test_line_boundaries(void)
         opts.width = widths[w];
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            if (check_line_boundary(&opts, "- a\n  > 100. b  \n  text\n  > 9. c\n- d",
+                                    "- a\n  > 100. b\n  text\n  > 9. c\n- d\n") ||
+                check_line_boundary(&opts, "1. a\n   > 100. b  \n   text\n   > 9. c\n1. d",
+                                    "1. a\n   > 100. b\n   text\n   > 9. c\n2. d\n") ||
+                check_line_boundary(&opts, "1. a\n   > # head\n   >\n   > next\n1. b",
+                                    "1. a\n   > # head\n   >\n   > next\n2. b\n") ||
+                check_line_boundary(&opts, "1. a\n   > # head\n   > \nplain", "1. a\n   > # head\n\nplain\n") ||
+                check_line_boundary(&opts, "1. a\n   > # head\n   >\nplain", "1. a\n   > # head\n\nplain\n") ||
+                check_line_boundary(&opts, "1. a\n   > # head\n   > \n   > next\n1. b",
+                                    "1. a\n   > # head\n   >\n   > next\n2. b\n")) return 1;
             if (check_line_boundary(&opts, "- one\n  > two\n> - fresh\n> - second",
                                     "- one\n  > two\n>\n> - fresh\n> - second\n") ||
                 check_line_boundary(&opts, "1. one\n   > two\n> 1. fresh\n> 1. second",

@@ -160,7 +160,6 @@ static int ansi_current_rendered_prefix_width(mdf_impl *impl);
 static int ansi_left_margin_due(const mdf_impl *impl);
 static int ansi_continuation_prefix_width(mdf_impl *impl);
 static void ansi_update_url_output_state(mdf_impl *impl, const char *src, size_t len);
-static int ansi_write_source_code_segment_with_prefix(mdf_impl *impl, mdf_sink *sink, const char *prefix, mdf_text_view source, int limit);
 
 static int ansi_word_is_url_like(const char *s, size_t len);
 static int ansi_pending_emit_append(mdf_impl *impl, const char *src, size_t len);
@@ -491,15 +490,6 @@ static int ansi_source_is_url_like(mdf_impl *impl, mdf_text_view text)
 {
     return ansi_source_url_prefix(impl, text) != 0;
 }
-
-static int ansi_source_ends_with_open_bracket(mdf_impl *impl, mdf_text_view text)
-{
-    if (text.len == 0) {
-        return 0;
-    }
-    return ((char)ansi_source_byte(impl, text, text.len - 1)) == '(' || ((char)ansi_source_byte(impl, text, text.len - 1)) == '[' || ((char)ansi_source_byte(impl, text, text.len - 1)) == '{';
-}
-
 
 static int unicode_is_combining(unsigned long cp);
 
@@ -5119,79 +5109,6 @@ static int ansi_write_inline_code_wrapped(mdf_impl *impl, mdf_sink *sink, const 
     return 0;
 }
 
-static int ansi_write_plain_source_code_wrapped(mdf_impl *impl, mdf_sink *sink, mdf_text_view source)
-{
-    size_t seg_start;
-    size_t i;
-    int limit;
-
-    limit = impl->opts.width > 0 ? impl->opts.width : 0;
-    if (limit > 0 && impl->ansi_col > 0 && impl->ansi_col + (int)ansi_source_columns(impl, source) > limit) {
-        for (i = 0; i < source.len; ) {
-            unsigned long cp;
-            size_t adv;
-            size_t cols;
-
-            adv = ansi_source_decode(impl, source, i, &cp);
-            if (adv == 0) break;
-            cols = utf8_display_width(cp);
-            if (cp == ' ' && i + adv < source.len && ascii_is_alnum_char(((char)ansi_source_byte(impl, source, i + adv)))) {
-                size_t j;
-                size_t tail_cols;
-
-                j = i + adv;
-                while (j < source.len && ascii_is_alnum_char(((char)ansi_source_byte(impl, source, j)))) {
-                    j++;
-                }
-                tail_cols = ansi_source_columns(impl, mdf_text_slice(source, i + adv, j - (i + adv)));
-                if (impl->ansi_col > 0 && impl->ansi_col + 1 + (int)tail_cols > limit) {
-                    if (ansi_emit_newline(impl, sink) != 0) return -1;
-                }
-            }
-            if (impl->ansi_col > limit ||
-                (impl->ansi_col + (int)cols >= limit && isalnum((unsigned char)((char)ansi_source_byte(impl, source, i))))) {
-                if (ansi_emit_newline(impl, sink) != 0) return -1;
-            }
-            if (ansi_emit_text(impl, sink, mdf_text_slice(source, i, adv), NULL, 0) != 0) return -1;
-            i += adv;
-        }
-        return 0;
-    }
-    seg_start = 0;
-    for (i = 0; i < source.len; ) {
-        unsigned long cp;
-        size_t adv;
-        size_t end;
-        size_t seg_cols;
-
-        adv = ansi_source_decode(impl, source, i, &cp);
-        if (adv == 0) break;
-        if (!ansi_inline_code_delim(cp)) {
-            i += adv;
-            continue;
-        }
-        end = i + adv;
-        seg_cols = ansi_source_columns(impl, mdf_text_slice(source, seg_start, end - seg_start));
-        if (limit > 0 && impl->ansi_col > 0 && impl->ansi_col + (int)seg_cols > limit) {
-            if (ansi_emit_newline(impl, sink) != 0) return -1;
-        }
-        if (ansi_write_source_code_segment_with_prefix(impl, sink, NULL, mdf_text_slice(source, seg_start, end - seg_start), limit) != 0) return -1;
-        seg_start = end;
-        i = end;
-    }
-    if (seg_start < source.len) {
-        size_t seg_cols;
-
-        seg_cols = ansi_source_columns(impl, mdf_text_slice(source, seg_start, source.len - seg_start));
-        if (limit > 0 && impl->ansi_col > 0 && impl->ansi_col + (int)seg_cols > limit) {
-            if (ansi_emit_newline(impl, sink) != 0) return -1;
-        }
-        if (ansi_write_source_code_segment_with_prefix(impl, sink, NULL, mdf_text_slice(source, seg_start, source.len - seg_start), limit) != 0) return -1;
-    }
-    return 0;
-}
-
-
 static int ansi_write_code_rune_utf8(mdf_impl *impl, mdf_sink *sink, unsigned long cp)
 {
     char buf[4];
@@ -5333,34 +5250,29 @@ static int ansi_write_inline_code_segment_with_prefix(mdf_impl *impl, mdf_sink *
     return 0;
 }
 
-static int ansi_write_source_code_segment_with_prefix(mdf_impl *impl, mdf_sink *sink, const char *prefix, mdf_text_view source, int limit)
+static int ansi_write_code_segment_with_prefix(mdf_impl *impl, mdf_sink *sink, const char *prefix, const char *segment, size_t len, int limit)
 {
     size_t width;
     size_t off;
     int emitted;
     int effective_limit;
 
-    width = ansi_source_columns(impl, source);
+    width = visible_cols(segment, len);
     effective_limit = ansi_code_effective_segment_limit(impl, limit);
     if (effective_limit <= 0 || width <= (size_t)effective_limit) {
         int has_prefix;
 
         has_prefix = ansi_code_prefix_pending(prefix);
-        if (has_prefix || source.len > 0) {
-            if (source.len > 0 && ansi_ensure_left_margin(impl, sink) != 0) return -1;
-            if (source.len > 4096 && source.parts[0].word != NULL && source.parts[0].word->file != NULL && prefix == NULL) {
-                if (ansi_emit_raw_source(impl, sink, 0, NULL, source) != 0) return -1;
-                ansi_update_visible_source_state(impl, source);
-                return 0;
-            }
+        if (has_prefix || len > 0) {
+            if (len > 0 && ansi_ensure_left_margin(impl, sink) != 0) return -1;
             if (mdf_emit_buffer_reset(impl) != 0 ||
                 ansi_emit_buffer_append_code_prefix(impl, prefix) != 0 ||
-                ansi_append_text(impl, source) != 0) {
+                mdf_emit_buffer_append(impl, segment, len) != 0) {
                 mdf_impl_mark_oom(impl);
                 return -1;
             }
             if (mdf_emit_buffer_commit(impl, sink) != 0) return -1;
-            ansi_update_visible_source_state(impl, source);
+            ansi_update_visible_output_state(impl, segment, len);
         }
         return 0;
     }
@@ -5372,11 +5284,11 @@ static int ansi_write_source_code_segment_with_prefix(mdf_impl *impl, mdf_sink *
     }
     off = 0;
     emitted = 0;
-    while (off < source.len) {
+    while (off < len) {
         unsigned long cp;
         size_t adv;
 
-        adv = ansi_source_decode(impl, source, off, &cp);
+        adv = utf8_decode_codepoint(segment + off, len - off, &cp);
         if (adv == 0) break;
         emitted += (int)utf8_display_width(cp);
         if (emitted >= effective_limit) break;
@@ -5384,11 +5296,6 @@ static int ansi_write_source_code_segment_with_prefix(mdf_impl *impl, mdf_sink *
         off += adv;
     }
     return ansi_write_code_rune_utf8(impl, sink, 0x2026UL);
-}
-
-static int ansi_write_code_segment_with_prefix(mdf_impl *impl, mdf_sink *sink, const char *prefix, const char *segment, size_t len, int limit)
-{
-    return ansi_write_source_code_segment_with_prefix(impl, sink, prefix, mdf_text_memory(segment, len), limit);
 }
 
 static int ansi_pre_code_delimiter(unsigned long cp)
@@ -8056,7 +7963,6 @@ static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
     const char *code;
     size_t code_len;
     size_t code_cols;
-    mdf_text_view merged;
     int use_wrapped_code;
     int capture_leading_space;
     int had_word;
@@ -8079,17 +7985,8 @@ static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
         if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;
         impl->inline_outer_paren_pending = 0;
     }
-    if (impl->word.len > 0 &&
-        ansi_source_ends_with_open_bracket(impl, mdf_text_word(&impl->word)) &&
-        ansi_word_contains_byte(code, code_len, ' ') &&
-        ansi_word_needs_split(impl, ansi_pending_word_columns(impl) + code_cols)) {
-        if (mdf_text_join(&merged, mdf_text_word(&impl->word), mdf_text_memory(code, code_len)) != 0) return -1;
-        if (impl->ansi_pending_space &&
-            ansi_flush_pending_space_only_for(impl, sink, ansi_source_columns(impl, merged)) != 0) return -1;
-        if (ansi_write_plain_source_code_wrapped(impl, sink, merged) != 0) return -1;
-        mdf_word_clear(&impl->word);
-        return 0;
-    }
+    /* The prefix reserves space for the code but never owns its bytes.
+     * Keep the style and wrapping decision with the inline-code writer. */
     had_word = impl->word.len > 0;
     if (had_word) {
         if (ansi_flush_word_reserved(impl, sink, code_cols) != 0) return -1;

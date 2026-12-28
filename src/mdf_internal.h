@@ -372,6 +372,7 @@ typedef struct mdf_parser_impl {
         LIST_BLOCK_BREAK
     } list_boundary;
     int pending_quote_blank_depth;
+    unsigned char pending_quote_blank_padding;
     int prev_quote_depth;
     int prev_quote_line_text;
     int prev_hard_break;
