@@ -3423,11 +3423,13 @@ static int ansi_pending_code_can_move_to_continuation(mdf_impl *impl, int code_c
 static int ansi_emit_pending_code_with_punct_on_continuation(mdf_impl *impl, mdf_sink *sink, char c, int code_cols)
 {
     size_t start;
+    const char *outer;
     int saved_reset;
     int emitted_newline;
     int pending_starts_newline;
 
     start = impl->ansi_pending_emit_leading_space ? 1 : 0;
+    outer = impl->inline_mode == 5 ? impl->ansi_pending_inline_style : NULL;
     saved_reset = impl->ansi_pending_style_reset;
     pending_starts_newline = start < impl->ansi_pending_emit_len &&
                               impl->ansi_pending_emit[start] == '\n';
@@ -3448,6 +3450,11 @@ static int ansi_emit_pending_code_with_punct_on_continuation(mdf_impl *impl, mdf
             ansi_pending_emit_clear(impl);
             return -1;
         }
+    }
+    if (outer) {
+        if (ansi_pending_emit_append(impl, outer, strlen(outer)) != 0) return -1;
+        impl->ansi_active_inline_style = outer;
+        impl->ansi_pending_inline_style = NULL;
     }
     if (ansi_pending_emit_append(impl, &c, 1) != 0) {
         mdf_impl_mark_oom(impl);
@@ -5117,17 +5124,26 @@ static int ansi_emit_inline_code_wrap_newline(mdf_impl *impl, mdf_sink *sink)
 
 enum { ANSI_EMPH_AFTER_ITEM = 3, ANSI_EMPH_IN_CODE };
 
+/* During resize the closer has already restored the delimiter context,
+ * but an undecided code span still inherits the enclosing style. */
+static int ansi_code_in_emphasis(const mdf_impl *impl)
+{
+    return impl->inline_emph_streaming == ANSI_EMPH_IN_CODE ||
+           impl->inline_emph_streaming == ANSI_EMPH_AFTER_ITEM;
+}
+
 static const char *ansi_inline_code_style(mdf_impl *impl, char *buf, size_t cap)
 {
     const char *code;
     const char *outer;
 
     code = mdf_theme_code_inline(impl);
-    if (impl->inline_emph_streaming != ANSI_EMPH_IN_CODE) return code;
+    if (!ansi_code_in_emphasis(impl)) return code;
     /* Code supplies the color. Reapply the enclosing attributes at a
      * span start or after a wrap reset, in the same write as the code. */
     outer = ansi_inline_emphasis_prefix(impl, 1, NULL, 0);
-    if (impl->ansi_active_inline_style == outer && !impl->ansi_pending_inline_style &&
+    if (!impl->ansi_pending_emit_leading_space &&
+        impl->ansi_active_inline_style == outer && !impl->ansi_pending_inline_style &&
         !impl->ansi_pending_style_reset && !impl->quote_text_open) return code;
     return ansi_join_styles(outer, code, buf, cap);
 }
@@ -8040,12 +8056,16 @@ static int ansi_prepare_code_space(mdf_impl *impl, mdf_sink *sink, const char *c
     if (ansi_line_has_only_list_prefix(impl))
         return ansi_flush_pending_space_only_for(impl, sink, paren + ansi_first_code_columns(code, len));
     if (impl->ansi_pending_space && impl->opts.width > 0 && impl->ansi_col > 0 &&
-        (impl->ansi_active_inline_style == NULL || ansi_active_inline_style_is_code(impl)) &&
+        (impl->ansi_active_inline_style == NULL || ansi_active_inline_style_is_code(impl) ||
+         ansi_code_in_emphasis(impl)) &&
         !ansi_word_contains_byte(code, len, ' ')) {
         size_t cols;
 
         cols = visible_cols(code, len);
-        if (cols >= 8 && ansi_word_fits_here(impl, paren + cols, 1)) {
+        if (cols >= 8 && ansi_word_fits_here(impl, paren + cols, 1) &&
+            (!ansi_code_in_emphasis(impl) ||
+             (MDF_ANSI_STYLED(impl) && !ansi_word_fits_here(impl, paren + cols + 1, 1) &&
+              cols + 1 <= (size_t)ansi_word_content_limit(impl)))) {
             *leading = 1;
             impl->ansi_pending_space = 0;
             impl->ansi_pending_space_no_split = 0;
@@ -9975,9 +9995,9 @@ static int ansi_finish_inline_code(mdf_impl *impl, mdf_sink *sink)
 {
     if (ansi_inline_emit_code(impl, sink) != 0) return -1;
     if (impl->inline_emph_streaming != ANSI_EMPH_IN_CODE) return 0;
-    /* An inline code span owns its backticks and payload. Resume the
-     * enclosing delimiters only after the literal code reaches the sink. */
-    if (ansi_flush_pending_code_emit(impl, sink) != 0) return -1;
+    /* A movable code span and its separator still depend on the next
+     * character. All other code commits at the closing backtick. */
+    if (!impl->ansi_pending_emit_leading_space && ansi_flush_pending_code_emit(impl, sink) != 0) return -1;
     impl->inline_mode = 5;
     ansi_note_emphasis_item(impl, ANSI_EMPH_LEFT_TEXT);
     return ansi_resume_outer_style(impl, NULL);
@@ -10205,6 +10225,15 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
 process_inline_input:
         after_item = impl->inline_emph_streaming == ANSI_EMPH_AFTER_ITEM;
         if (after_item) impl->inline_emph_streaming = 2;
+        if (after_item && impl->ansi_pending_code_valid) {
+            if (ansi_resume_outer_style(impl, NULL) != 0) return -1;
+            if (impl->ansi_pending_emit_leading_space && ansi_char_attaches_to_pending_code(c)) {
+                if (ansi_emit_pending_code_with_punct(impl, sink, c) != 0) return -1;
+                ansi_note_emphasis_item(impl, ANSI_EMPH_LEFT_PUNCT);
+                continue;
+            }
+            if (ansi_flush_pending_code_emit(impl, sink) != 0) return -1;
+        }
         /* A punctuation decision can emit the prefix here. Its marker
          * still touches that prefix even after word storage is empty. */
         after_punctuation = impl->ansi_punct_pending == ANSI_PUNCT_QUOTE_ASCII ||
@@ -10342,8 +10371,12 @@ reprocess_inline_char:
                 }
                 if (ansi_write_visible_char(impl, sink, '(') != 0) return -1;
                 if ((c == '*' || c == '_') && !ansi_word_in_url(&impl->word)) {
+                    size_t charged;
+
                     impl->inline_outer_paren_candidate = 0;
+                    charged = ansi_word_charge(impl);
                     if (ansi_flush_word(impl, sink) != 0) return -1;
+                    ansi_carry_word_charge(impl, charged);
                     ansi_begin_inline_emphasis(impl, c);
                     impl->inline_emph_parenthesized = 1;
                     impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;

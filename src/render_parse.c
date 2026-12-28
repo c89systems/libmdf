@@ -5299,7 +5299,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
             }
         } else {
             if (ps->quote_depth > 0) {
-                if (!impl->pending_list_item_end && impl->list_continuation_indent == 0) {
+                if (!impl->pending_list_item_end && (!impl->list_continuation_indent || ps->list_quote_level == 1)) {
                     impl->prev_quote_line_text = 1;
                 }
                 ps->pending_soft_space = 0;
@@ -5332,6 +5332,21 @@ reset_line:
 }
 
 static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, char c);
+
+/* A list marker interrupts a quote only once its space arrives. */
+static int list_marker_prefix(const parse_state *ps, size_t i)
+{
+    size_t j;
+
+    j = i;
+    while (j < ps->prefix_len && ps->prefix[j] >= '0' && ps->prefix[j] <= '9') j++;
+    if (j + 1 >= sizeof(ps->list_marker)) return 0;
+    if (j == ps->prefix_len) return -1;
+    if (j == i ? (ps->prefix[j] != '-' && ps->prefix[j] != '*' && ps->prefix[j] != '+') :
+                 (ps->prefix[j] != '.' && ps->prefix[j] != ')')) return 0;
+    if (j + 1 == ps->prefix_len) return -1;
+    return ps->prefix[j + 1] == ' ';
+}
 
 static int parse_ordered_marker(parse_state *ps, size_t start, size_t *after_marker, unsigned long *number, char *delimiter)
 {
@@ -5608,22 +5623,15 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
     }
     if (ps->pending_quote_depth > 0 && ps->prefix[i] != '>') {
         if (impl->pending_list_item_end) {
-            size_t j;
-
             /* Only a complete fence or list marker interrupts this item. */
             if (ps->prefix[i] == '`') {
                 if (chart_fence_start_is_partial(ps)) return MDF_OK;
                 if (!chart_fence_start_matches(impl, ps))
                     return flush_quoted_item_text(ps, impl, renderer, sink);
             } else {
-                j = i;
-                while (j < ps->prefix_len && ps->prefix[j] >= '0' && ps->prefix[j] <= '9') j++;
-                if (j == ps->prefix_len) return MDF_OK;
-                if (j == i ? (ps->prefix[j] != '-' && ps->prefix[j] != '*' && ps->prefix[j] != '+') :
-                             (ps->prefix[j] != '.' && ps->prefix[j] != ')'))
-                    return flush_quoted_item_text(ps, impl, renderer, sink);
-                if (j + 1 == ps->prefix_len) return MDF_OK;
-                if (ps->prefix[j + 1] != ' ') return flush_quoted_item_text(ps, impl, renderer, sink);
+                quoted_list_boundary = list_marker_prefix(ps, i);
+                if (quoted_list_boundary < 0) return MDF_OK;
+                if (!quoted_list_boundary) return flush_quoted_item_text(ps, impl, renderer, sink);
             }
             st = flush_pending_list_item_end(impl, renderer, sink);
             if (st != MDF_OK) return st;
@@ -5649,12 +5657,16 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         i = 0;
         while (i < ps->prefix_len && (ps->prefix[i] == ' ' || ps->prefix[i] == '\t')) i++;
     }
-    quoted_list_boundary = 0;
-    if ((ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
-        i + 1 < ps->prefix_len && ps->prefix[i + 1] == ' ') {
-        quoted_list_boundary = 1;
-    } else if (parse_ordered_marker(ps, i, &after_marker, &ordered_number, &ordered_delimiter)) {
-        quoted_list_boundary = 1;
+    /* An unquoted sibling leaves the preceding item's quote. Do not
+     * synthesize a lazy quote while its marker is still undecided. */
+    if (impl->prev_quote_depth && impl->prev_quote_line_text && !ps->quote_depth &&
+        i < impl->list_continuation_indent) {
+        quoted_list_boundary = list_marker_prefix(ps, i);
+        if (quoted_list_boundary < 0) return MDF_OK;
+        if (quoted_list_boundary) {
+            impl->prev_quote_depth = 0;
+            impl->prev_quote_line_text = 0;
+        }
     }
     hashes = 0;
     while (i + (size_t)hashes < ps->prefix_len && ps->prefix[i + (size_t)hashes] == '#') hashes++;
@@ -5672,12 +5684,9 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
      * Keep the previous depth for prepare_fenced_block_boundary(). */
     opens_fence = chart_fence_start_matches(impl, ps);
     if (!opens_fence && impl->prev_quote_depth > 0 && ps->quote_depth == 0 && i == 0 && ps->prefix[i] != '>') {
-        if (impl->prev_quote_line_text &&
-            (ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
-            i + 1 == ps->prefix_len) {
-            return MDF_OK;
-        }
-        if (impl->prev_quote_line_text && quoted_list_boundary) {
+        quoted_list_boundary = impl->prev_quote_line_text ? list_marker_prefix(ps, i) : 0;
+        if (quoted_list_boundary < 0) return MDF_OK;
+        if (quoted_list_boundary) {
             st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
             if (st != MDF_OK) {
                 return st;

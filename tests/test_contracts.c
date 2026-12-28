@@ -5810,6 +5810,9 @@ static int test_quoted_fence_prefixes(void)
         {"- item\n\n> ```text\n> hello\n> world\n> ```\n", "- item\n\n> hello\n> world\n", 2},
         {"- item\n\n  > ```text\n  > hello\n  > world\n  > ```\n", "- item\n\n  > hello\n  > world\n", 2},
         {"- item\n  > ```text\n  > hello\n  > world\n  > ```\n", "- item\n  > hello\n  > world\n", 2},
+        {"- first\n  > hello\n- second\n", "- first\n  > hello\n- second\n", 1},
+        {"1. first\n   > hello\n2. second\n", "1. first\n   > hello\n2. second\n", 1},
+        {"- x\n  > hello\n4x\n+ y\n", "- x\n  > hello 4x\n- y\n", 1},
         {"- item\n  > > ```\n  > > hello\n  > > world\n  > > ```\n", "- item\n  > > hello\n  > > world\n", 4},
         {"> - hello\n>   `", "> - hello `\n", 1},
         {"> - hello\n>   ``\n", "> - hello ``\n", 1},
@@ -9264,6 +9267,52 @@ static int test_runtime_width_code_margin_contract(void)
                     "runtime-width code reflow does not replay committed margins");
     capture_free(&cap);
     capture_free(&baseline);
+    return fails;
+}
+
+static int test_emphasized_code_margin(void)
+{
+    static const char prefix[] = "*see `abcdefgh`";
+    static const char suffix[] = ".* after";
+    static const char *const layouts[] = {"see\nabcdefgh.\nafter\n", "see abcdefgh.\nafter\n"};
+    mdf_options opts;
+    mdf_sink sink;
+    capture cap;
+    mdf *inst;
+    mdf_status st;
+    char *plain;
+    size_t i;
+    int wider;
+    int fails;
+
+    fails = 0;
+    for (wider = 0; wider <= 1; wider++) {
+        memset(&cap, 0, sizeof(cap));
+        mdf_options_init(&opts);
+        opts.width = 13;
+        opts.margin_right = 1;
+        opts.ansi_mode = MDF_ANSI_ON;
+        opts.write_trace.userdata = &cap;
+        opts.write_trace.emit = capture_trace;
+        sink.userdata = &cap;
+        sink.write = capture_write;
+        inst = NULL;
+        st = mdf_create(MDF_FORMAT_ANSI, &opts, &inst);
+        for (i = 0; st == MDF_OK && i < sizeof(prefix) - 1; i++) st = mdf_feed(inst, prefix + i, 1, &sink);
+        if (st == MDF_OK) st = mdf_set_geometry(inst, 13 + wider, 0, 1);
+        fails += expect(st == MDF_OK && cap.write_count == 1 && cap.trace_count == 1 &&
+                        cap.out && !strcmp(cap.out, "\033[3m\033[34msee"),
+                        "geometry preserves the one committed word before movable code");
+        if (st == MDF_OK) st = mdf_feed(inst, suffix, sizeof(suffix) - 1, &sink);
+        if (st == MDF_OK) st = mdf_finish_document(inst, &sink);
+        plain = cap.out ? strip_ansi(cap.out) : NULL;
+        fails += expect(st == MDF_OK && plain && !strcmp(plain, layouts[wider]),
+                        "code and punctuation use the current margin and width");
+        fails += expect_trace_matches_writes(&cap, "emphasized code placement matches the trace");
+        free(plain);
+        capture_free(&cap);
+        if (inst) inst->destroy(inst);
+    }
     return fails;
 }
 
@@ -14006,6 +14055,7 @@ int main(int argc, char **argv)
     fails += test_runtime_width_autolink_noop_contract();
     fails += test_runtime_width_link_tail_contract();
     fails += test_runtime_width_code_margin_contract();
+    fails += test_emphasized_code_margin();
     fails += test_runtime_width_list_prefix_progress_contract();
     fails += test_runtime_geometry_stream_contract();
     fails += test_attached_geometry_contract();
