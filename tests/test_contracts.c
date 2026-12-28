@@ -2808,6 +2808,8 @@ static int test_wrap_progress(void)
         {"_foo__bar__baz_ next", "foo__bar__baznext"},
         {"_see x1__y2__z_ next", "seex1__y2__znext"},
         {"__See *foo_bar* now__", "Seefoo_barnow"},
+        {"“**_abc_ end**” tail", "“abcend”tail"},
+        {"«__*abc def* end__» tail", "«abcdefend»tail"},
         {"__See *foo__bar* now__", "Seefoo__barnow"},
         {"__See *foo____bar__* now__", "Seefoo____bar__now"},
         {"__See *unclosed__ after", "See*unclosedafter"},
@@ -4792,6 +4794,7 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "a**_ab\\_**", "a_ab_");
     fails += test_styled_word_limits(opts, "a**\\_ab\\_**", "a_ab_");
     fails += test_styled_word_limits(opts, "a**_ab_cd_**", "aab_cd");
+    fails += test_styled_word_limits(opts, "a**_ab_!**", "aab!");
     fails += test_styled_word_limits(opts, "a**__ab__**", "a_ab_");
     fails += test_styled_word_limits(opts, "**https://example.com/a*b*c**", "https://example.com/a*b*c");
     fails += test_styled_word_limits(opts, "*http://example.com/_foo_*", "http://example.com/_foo_");
@@ -14020,6 +14023,14 @@ static int test_inline_token_splits(void)
         {"*a ``b* foo(`test", "a ``b foo(`test\n"},
         {"*a ``b* https://x/[a`bc`]d foo", "a ``b https://x/[a`bc`]d foo\n"},
         {"foo**_bar_**baz", "foobarbaz\n"},
+        {"“**_abc_ end**” tail", "“abc end” tail\n"},
+        {"\"**_abc_ end**\" tail", "\"abc end\" tail\n"},
+        {"«__*abc* end__» tail", "«abc end» tail\n"},
+        {"foo**_abc_ end** tail", "fooabc end tail\n"},
+        {"“**_snake_case_! end**” tail", "“snake_case! end” tail\n"},
+        {"“**_abc more_ end**” tail", "“abc more end” tail\n"},
+        {"“**_abc_ end**” tail", "“abc end” tail\n"},
+        {"“**_abc_” end** rest", "“abc” end rest\n"},
         {"foo**_β_**baz", "fooβbaz\n"},
         {"foo**_snake_case_**baz", "foosnake_casebaz\n"},
         {"**_A_**&[B](url)", "A&B (url)\n"},
