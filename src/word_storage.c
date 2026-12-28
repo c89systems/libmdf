@@ -181,6 +181,7 @@ int mdf_word_append_after(mdf_impl *impl, mdf_word_storage *word, size_t prefix_
 
     if (word->status != MDF_OK) return -1;
     if (len == 0) return 0;
+    word->escaped_tail = 0;
     used = prefix_len + word->len;
     maximum = impl->disable_word_spooling ? impl->word_memory_limit : MDF_WORD_FILE_MAX;
     accepted = !word->truncated && used < maximum ? maximum - used : 0;
@@ -189,7 +190,6 @@ int mdf_word_append_after(mdf_impl *impl, mdf_word_storage *word, size_t prefix_
         word_discard(word, src, len);
         return 0;
     }
-    word->escaped_tail = 0;
     if (word->file == NULL && used + accepted > impl->word_memory_limit) {
         if (word_make_file(impl, word) != 0) return -1;
     }

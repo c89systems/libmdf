@@ -10817,6 +10817,8 @@ static int test_html_inline_boundaries(void)
 {
     static const char recovery[] = "__See *foo_β* now__ end\n\n"
                                  "*Note—**use \"*this*\" option**. End*\n\n"
+                                 "Try ***see \"**$10**\" today*** now\n\n"
+                                 "**\\_**abc tail\n\n"
                                  "**Use *open(* to start** here\n\n"
                                  "> _one **two _x_ y**\n> **three** four_ done\n\n"
                                  "**`abc` and `def`** plain\n\n"
@@ -10913,6 +10915,12 @@ static int test_html_inline_boundaries(void)
                                  "<span style=\"color:rgb(205,0,205);font-weight:700;font-style:italic;\">&#34; option</span>"
                                  "<span style=\"color:rgb(59,156,255);font-style:italic;\">. End</span>",
                                  "straight quotes surround a nested span and both enclosing styles resume");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">see &#34;$10&#34; today</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> now</span>",
+                                 "quoted price preserves triple emphasis until the closer");
+        fails += expect_contains(cap.out, "font-weight:700;\">_</span>"
+                                 "<span style=\"color:rgb(220,220,220);\">abc tail</span>",
+                                 "escaped marker is strong and its suffix is plain");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\"> y three</span>",
                                  "nested strong emphasis restarts after a quoted line break");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">open(</span>"
@@ -13128,6 +13136,15 @@ static int test_inline_token_splits(void)
         {"*Note—**use '*this*' option**. End*", "Note—use 'this' option. End\n"},
         {"*Note—**use “*this*” option**. End*", "Note—use “this” option. End\n"},
         {"*foo **\"quoted\"**, here* end", "foo \"quoted\", here end\n"},
+        {"Try ***see \"**$10**\" today*** now", "Try see \"$10\" today now\n"},
+        {"Try ***see '**$10**' today*** now", "Try see '$10' today now\n"},
+        {"Try ***see “**$10**” today*** now", "Try see “$10” today now\n"},
+        {"**\\_**abc tail", "_abc tail\n"},
+        {"__\\*__abc tail", "*abc tail\n"},
+        {"**\\_Note:**important**, please**", "_Note:important, please\n"},
+        {"**\\_abc\\_** now", "_abc_ now\n"},
+        {"**\\_abc def** now", "_abc def now\n"},
+        {"**_abc def_** now", "abc def now\n"},
         {"_2*3_**ok** end", "2*3ok end\n"},
         {"_2*3_*界* end", "2*3界 end\n"},
         {"_foo *bar_* baz_ end", "foo bar_ baz end\n"},

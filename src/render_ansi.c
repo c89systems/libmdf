@@ -8512,12 +8512,9 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
         ansi_inline_clear_emphasis_state(impl);
         return ansi_flush_word(impl, sink);
     }
-    if (impl->inline_emph_count == 2 && text_len >= 2 && !impl->inline_emph_after_word &&
-        ((((char)ansi_source_byte(impl, text, 0)) == '_' && ((char)ansi_source_byte(impl, text, text_len - 1)) == '_') || (((char)ansi_source_byte(impl, text, 0)) == '*' && ((char)ansi_source_byte(impl, text, text_len - 1)) == '*'))) {
-        prefix = mdf_theme_emphasis_strong(impl);
-        text = mdf_text_slice(text, 1, text.len - 2);
-        text_len -= 2;
-    } else if (impl->inline_emph_nested_close_count < 0) {
+    /* Delimiters were consumed by the inline parser. A marker still
+     * present in the payload is visible text, including escaped pairs. */
+    if (impl->inline_emph_nested_close_count < 0) {
         prefix = mdf_theme_emphasis_strong(impl);
     } else if (impl->inline_emph_count <= 1) {
         prefix = mdf_theme_emphasis(impl);
@@ -8791,18 +8788,6 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
         }
         return 0;
     }
-    if (impl->inline_emph_streaming == 1 &&
-        impl->inline_emph_nested_delim == 0 &&
-        impl->inline_emph_count == 2 &&
-        !impl->inline_emph_after_word && impl->emph_word.len > 0 &&
-        (((char)mdf_word_byte(impl, &impl->emph_word, 0)) == '_' || ((char)mdf_word_byte(impl, &impl->emph_word, 0)) == '*') &&
-        ((char)mdf_word_byte(impl, &impl->emph_word, 0)) != impl->inline_emph_delim) {
-        impl->inline_emph_nested_delim = ((char)mdf_word_byte(impl, &impl->emph_word, 0));
-        if (mdf_word_erase(impl, &impl->emph_word, 0, 1) != 0) return -1;
-        if (impl->emph_word.len == 0) {
-            return 0;
-        }
-    }
     word_cols = ansi_source_columns(impl, mdf_text_word(&impl->emph_word)) + reserve;
     prefix = ansi_inline_emphasis_prefix(impl, closing ? 1 : 0, heading_style_buf, sizeof(heading_style_buf));
     active_prefix = ansi_inline_emphasis_prefix(impl, 1, NULL, 0);
@@ -8995,6 +8980,19 @@ static unsigned long ansi_emphasis_previous_codepoint(mdf_impl *impl)
     return inline_emphasis_previous_codepoint((const char *)ansi_word_lexical_tail(word), sizeof(word->tail));
 }
 
+/* Straight quotes are bidirectional. The lexical head restarts after
+ * whitespace and tracks the first byte even past the storage limit. */
+static int ansi_emphasis_opening_punctuation(mdf_impl *impl, unsigned long cp)
+{
+    if (cp < 128 && ansi_is_quote_char((char)cp)) {
+        const mdf_word_storage *word;
+
+        word = ansi_emphasis_payload(impl);
+        return word->head_len == 1 && (!word->emitted || word->head_offset);
+    }
+    return mdf_unicode_is_opening_punctuation(cp);
+}
+
 static int ansi_resume_outer_style(mdf_impl *impl, const char *closed_style)
 {
     const char *outer_style;
@@ -9078,7 +9076,7 @@ static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink, unsigned long
      * same run still closes one style, as in ***abc**(def)*. */
     if (inline_emphasis_punctuation(previous) &&
         (mdf_unicode_is_opening_punctuation(next) ||
-         (mdf_unicode_is_opening_punctuation(previous) && !mdf_unicode_is_whitespace(next))))
+         (ansi_emphasis_opening_punctuation(impl, previous) && !mdf_unicode_is_whitespace(next))))
         return ansi_start_nested_run(impl, sink);
     return ansi_close_triple_part(impl, sink, impl->inline_emph_close_count);
 }
@@ -9131,11 +9129,7 @@ static int ansi_nested_opener_context(mdf_impl *impl)
         return impl->ansi_pending_space && !impl->word.emitted ? ANSI_EMPH_LEFT_SPACE : ANSI_EMPH_LEFT_TEXT;
     prev = ansi_emphasis_previous_codepoint(impl);
     if (mdf_unicode_is_whitespace(prev)) return ANSI_EMPH_LEFT_SPACE;
-    /* A straight quote can face either way. Only a leading quote
-     * introduces a new span, even if the payload was truncated. */
-    if (prev < 128 && ansi_is_quote_char((char)prev) && ansi_emphasis_payload(impl)->head_len == 1)
-        return ANSI_EMPH_LEFT_PUNCT;
-    return mdf_unicode_is_opening_punctuation(prev) ? ANSI_EMPH_LEFT_PUNCT : ANSI_EMPH_LEFT_TEXT;
+    return ansi_emphasis_opening_punctuation(impl, prev) ? ANSI_EMPH_LEFT_PUNCT : ANSI_EMPH_LEFT_TEXT;
 }
 
 static int ansi_nested_identifier_candidate(const mdf_impl *impl)
@@ -9701,7 +9695,8 @@ static int ansi_emphasis_needs_lookahead(mdf_impl *impl, int after_item)
         else if (impl->inline_emph_count == 1 && impl->inline_emph_delim == '_' &&
                  inline_identifier_char(prev))
             impl->ansi_emph_left = ANSI_EMPH_LEFT_ALNUM;
-        else if (impl->inline_emph_count == 1 && inline_emphasis_punctuation(prev))
+        else if (impl->inline_emph_count == 1 && !ansi_emphasis_payload(impl)->escaped_tail &&
+                 inline_emphasis_punctuation(prev))
             impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
     }
     return impl->inline_emph_count == 1 || impl->ansi_emph_left == ANSI_EMPH_LEFT_SPACE;
@@ -9714,7 +9709,7 @@ static int ansi_emphasis_run_after_opener(mdf_impl *impl)
 {
     if (!ansi_emphasis_has_content(impl))
         return impl->inline_emph_streaming >= 2 && impl->ansi_pending_space;
-    return mdf_unicode_is_opening_punctuation(ansi_emphasis_previous_codepoint(impl));
+    return ansi_emphasis_opening_punctuation(impl, ansi_emphasis_previous_codepoint(impl));
 }
 
 static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink, int after_item)
@@ -9740,6 +9735,7 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
              * Note: but leaves the run open for a fourth marker. A
              * non-marker settles the pair by its right context. */
             if (impl->inline_emph_count == 2 && !impl->inline_emph_nested_delim &&
+                !ansi_emphasis_payload(impl)->escaped_tail &&
                 inline_emphasis_punctuation(ansi_emphasis_previous_codepoint(impl))) {
                 impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
                 impl->ansi_emph_marker_pending = impl->inline_emph_delim;
@@ -10123,7 +10119,9 @@ static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
     } else {
         rc = ansi_write_visible_char(impl, sink, c);
     }
-    if (!word->truncated && word->len > 0) word->escaped_tail = c == '\\';
+    /* A literal marker before a closer is payload, not punctuation
+     * introducing another style. This also applies beyond the cut. */
+    if (word->len || word->truncated) word->escaped_tail = c == '\\' || c == '*' || c == '_';
     return rc;
 }
 
