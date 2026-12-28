@@ -1470,6 +1470,13 @@ static int test_line_boundaries(void)
                                      "1. A\n  1. C\n    1. D\n\n     after\n\n  2. D\n2. B\n") ||
                 check_line_boundary(&opts, "1. A\n   - [x] foo\n\n   after\n\n1. B",
                                      "1. A\n\n   - [x] foo\n\n   after\n\n2. B\n") ||
+                check_line_boundary(&opts, "10. item\n\t**inside paragraph**\n1. next",
+                                     "10. item inside paragraph\n11. next\n") ||
+                check_line_boundary(&opts, "10. item\n\n \t**inside paragraph**\n1. next",
+                                     "10. item\n\n    inside paragraph\n11. next\n") ||
+                check_line_boundary(&opts, "1. a\n\t- b\n1. c", "1. a\n\n   - b\n2. c\n") ||
+                check_line_boundary(&opts, "1. a\n   ```\n\tcode\n    code\n   ```\n1. b",
+                                     "1. a\n    code\n    code\n\n2. b\n") ||
                 check_line_boundary(&opts, "10. A\n\t```\n\tcode\n\t```\n1. B",
                                      "10. A\n    code\n\n11. B\n") ||
                 check_line_boundary(&opts, "10. A\n    1. B\n    > ```\n    > hi\n    > ```\n1. C\n\n**after**",
@@ -6019,6 +6026,12 @@ static int test_quoted_fence_prefixes(void)
         {"> - hello\n>   `", "> - hello `\n", 1},
         {"> - hello\n>   ``\n", "> - hello ``\n", 1},
         {"- item\n\n  > > ```\n  > > hello\n  > > world\n  > > ```\n", "- item\n\n  > > hello\n  > > world\n", 4},
+        {"> 1. a\n>    ```\n>    hello\n>    ```\n>    text\n> 1. b", "> 1. a\n>    hello\n\n>    text\n> 2. b\n", 4},
+        {"> 1. a\n>    ```\n>    hello\n>    ```\n> plain\n> 1. b", "> 1. a\n>    hello\n\n> plain\n>\n> 1. b\n", 5},
+        {"> 1. a\n>    ```\n>    hello\n>    ```\nplain\n1. b", "> 1. a\n>    hello\n\nplain\n\n1. b\n", 2},
+        {"> > - a\n> >   ```\n> >   hello\n> >   ```\n> >   text\n> > - b", "> > - a\n> >   hello\n\n> >   text\n> > - b\n", 8},
+        {"> - a\n>   ```\n>   hello\n>   ```\n>   ```\n>   world\n>   ```\n>   text\n> - b",
+         "> - a\n>   hello\n\n>   world\n\n>   text\n> - b\n", 5},
         {"> 1. item\n>    ```\n>    hello\n>      world\n>    ```\n", "> 1. item\n>    hello\n>      world\n", 3},
         {"> 100. item\n>      ```\n>      hello\n>      world\n>      ```\n", "> 100. item\n>      hello\n>      world\n", 3},
         {"> - item\n>   ```\n>   hello\n>   world\n>   ```\n", "> - item\n>   hello\n>   world\n", 3},

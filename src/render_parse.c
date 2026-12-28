@@ -4849,25 +4849,13 @@ static mdf_status flush_immediate_spaces(parse_state *ps, mdf_renderer *renderer
     return MDF_OK;
 }
 
-static mdf_status prepare_fenced_block_boundary(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
+static mdf_status finish_block_paragraph(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
 {
-    mdf_status st;
-
-    if (impl->prev_quote_line_text && (ps->quote_depth > 0 || impl->prev_quote_depth > 0)) {
-        st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        impl->prev_quote_line_text = 0;
-    }
-    if (ps->pending_soft_space) {
-        st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        ps->pending_soft_space = 0;
-    }
-    return MDF_OK;
+    if (!ps->pending_soft_space && !(impl->prev_quote_line_text && (ps->quote_depth || impl->prev_quote_depth)))
+        return MDF_OK;
+    impl->prev_quote_line_text = 0;
+    ps->pending_soft_space = 0;
+    return render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
 }
 
 static int prefix_all_blank(parse_state *ps)
@@ -5020,9 +5008,7 @@ static mdf_status flush_pending_quote_prefix(parse_state *ps, mdf_parser_impl *i
     int new_block;
 
     if (ps->pending_quote_depth <= 0) return MDF_OK;
-    /* The complete prefix is known here. Returning to a shallower quote
-     * starts a block before the first marker can become a soft space. */
-    new_block = impl->prev_quote_depth > ps->pending_quote_depth;
+    new_block = impl->prev_quote_depth > ps->pending_quote_depth || impl->list_boundary == LIST_BLOCK_BREAK;
     if (impl->list_stack[ps->quote_parent].quote_depth && mdf_renderer_is_builtin(renderer) &&
         fence_prefix(ps, indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL)) > 0) {
         mdf_impl *render;
@@ -5417,12 +5403,8 @@ static mdf_status start_list_item(parse_state *ps, mdf_parser_impl *impl, mdf_re
     if (st != MDF_OK) return st;
     level->content = (unsigned char)(separator + 1);
     level->padding = (unsigned char)(ps->list_marker_len + 1);
-    if (ps->pending_soft_space || (impl->prev_quote_line_text && (ps->quote_depth || impl->prev_quote_depth))) {
-        st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
-        if (st != MDF_OK) return st;
-        impl->prev_quote_line_text = 0;
-        ps->pending_soft_space = 0;
-    }
+    st = finish_block_paragraph(ps, impl, renderer, sink);
+    if (st != MDF_OK) return st;
     ps->prefix_len = 0;
     ps->decided = 1;
     ps->mode = 4;
@@ -5521,7 +5503,16 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         }
         return feed_decided(ps, impl, renderer, sink, c);
     }
-    ps->prefix[ps->prefix_len++] = c;
+    /* Normalize only the list's structural prefix, before any consumer
+     * measures or removes it. A tab crossing the margin leaves spaces
+     * in the payload. Tabs within literal code remain source bytes. */
+    if (c == '\t' && impl->list_stack_len && !impl->in_chart_block &&
+        ps->prefix_len < (impl->in_code_block ? impl->fence_list_indent : current_list(impl)->content + 4u) &&
+        prefix_all_blank(ps)) {
+        do ps->prefix[ps->prefix_len++] = ' '; while (ps->prefix_len % 4);
+    } else {
+        ps->prefix[ps->prefix_len++] = c;
+    }
     if (impl->in_code_block || impl->in_chart_block) {
         size_t content_start;
         int content;
@@ -5619,16 +5610,22 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         }
         /* A confirmed block or paragraph can return to an ancestor.
          * The quote marker alone cannot close its inner list. */
-        if (ps->prefix[i] != '>' && list != current_list(impl) && list->content) {
-            impl->list_stack_len = (size_t)(list - impl->list_stack);
-            if (mdf_renderer_is_builtin(renderer))
-                ((mdf_impl *)renderer->impl)->ansi_wrap_indent = list->padding;
+        if (ps->prefix[i] != '>' && opens_fence >= 0) {
+            if (!list->content) {
+                st = end_block_lists(impl, ps, renderer, sink);
+                if (st != MDF_OK) return st;
+            } else {
+                if (list != current_list(impl) && mdf_renderer_is_builtin(renderer))
+                    ((mdf_impl *)renderer->impl)->ansi_wrap_indent = list->padding;
+                impl->list_stack_len = (size_t)(list - impl->list_stack);
+                if (impl->list_boundary) impl->list_boundary = LIST_BLOCK_BREAK;
+            }
         }
     }
     if (ps->pending_quote_depth && ps->prefix[i] != '>') {
-        if (impl->list_boundary) {
+        if (impl->list_boundary && opens_fence <= 0) {
             if (marker < 0 || hashes < 0 || opens_fence < 0) return MDF_OK;
-            if (!marker && !hashes && !opens_fence)
+            if (!marker && !hashes)
                 return flush_quoted_item_text(ps, impl, renderer, sink);
             st = flush_pending_list_item_end(impl, renderer, sink);
             if (st != MDF_OK) return st;
@@ -5644,7 +5641,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
     }
     if (opens_fence < 0) return MDF_OK;
     /* Only plain text inherits a lazy quote. A fence needs the previous
-     * depth until prepare_fenced_block_boundary closes that block. */
+     * depth until finish_block_paragraph closes that block. */
     if (impl->prev_quote_depth && !ps->quote_depth && (!i || i < list->content)) {
         if (marker < 0 || hashes < 0) return MDF_OK;
         if (marker || hashes) {
@@ -5665,8 +5662,6 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
             if (st != MDF_OK) return st;
             ps->pending_soft_space = 0;
         }
-        /* A tab may reach the visual continuation column without
-         * supplying the source spaces of a nested block. */
         if (!depth && !impl->prev_quote_depth && mdf_renderer_is_builtin(renderer)) {
             mdf_impl *render;
 
@@ -5679,14 +5674,14 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
             /* An inner item can continue across an explicit quote
              * marker. Only its content determines whether to close it. */
             if (!depth && !impl->prev_quote_depth) {
-                if (i >= list->content || impl->list_boundary != LIST_BLOCK_BREAK) {
+                if (impl->list_boundary != LIST_BLOCK_BREAK) {
                     st = flush_pending_list_item_end(impl, renderer, sink);
                     if (st != MDF_OK) return st;
                 }
                 st = emit_space_prefix(renderer, sink, list->padding);
                 if (st != MDF_OK) return st;
             }
-        } else if (impl->list_boundary && !depth && !impl->prev_quote_depth) {
+        } else if (impl->list_boundary && !depth && !impl->prev_quote_depth && !current_list(impl)->quote_depth) {
             st = end_block_lists(impl, ps, renderer, sink);
             if (st != MDF_OK) return st;
         }
@@ -5699,18 +5694,10 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
     if (marker < 0 && list->content &&
         (i >= 4 || i >= list->content)) return MDF_OK;
     if (opens_fence) {
-        st = prepare_fenced_block_boundary(ps, impl, renderer, sink);
+        st = finish_block_paragraph(ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
         impl->fence_list_depth = list->quote_depth;
         impl->fence_list_indent = list->content;
-        if (!list->content) {
-            st = end_block_lists(impl, ps, renderer, sink);
-            if (st != MDF_OK) return st;
-        } else if (impl->list_boundary) {
-            /* The item still owns the code margin, but no paragraph
-             * separator can survive a block decision. */
-            impl->list_boundary = LIST_BLOCK_BREAK;
-        }
         ps->prefix_len = 0;
         ps->decided = 1;
         ps->mode = 7;

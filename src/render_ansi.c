@@ -4962,9 +4962,8 @@ static int ansi_pre_code_list_indent(const mdf_impl *impl)
 {
     int indent;
 
-    if (impl->ansi_col || impl->ansi_pending_space || impl->pre_code_prefix_state) return 0;
-    /* A list can end its item token before opening a quoted fence.
-     * Reuse the visual indent of that quote on each subsequent line. */
+    /* A quote already placed on a separate row consumed its list indent. */
+    if (impl->ansi_col || impl->ansi_pending_space || impl->pre_code_prefix_state || impl->pre_code_quote_emitted) return 0;
     if (impl->pre_code_quote_remaining) indent = ansi_line_start_quote_prefix_indent(impl);
     else indent = impl->list_item_open ? impl->ansi_wrap_indent : 0;
     if (impl->opts.width > 0 && indent >= impl->opts.width - ansi_left_margin_due(impl)) return 0;
@@ -12509,7 +12508,7 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         if (impl->suppress_list_hardbreak_space) {
             impl->suppress_list_hardbreak_space = 0;
             if (token->type == MDF_TOKEN_SPACE) return 0;
-            if (impl->quote_open && impl->ansi_quoted_list) {
+            if (impl->quote_open && impl->ansi_quoted_list && !impl->in_pre) {
                 ansi_wrap_prefix prefix;
 
                 ansi_plan_wrap_prefix(impl, &prefix);
@@ -12661,6 +12660,7 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
             impl->code_style_open = 0;
         }
         impl->in_pre = 0;
+        impl->suppress_list_hardbreak_space = impl->ansi_quoted_list != 0;
         ansi_pre_code_reset_line_state(impl);
         ansi_raise_pending_breaks(impl, 1);
         return 0;
