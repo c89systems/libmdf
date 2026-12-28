@@ -3128,9 +3128,9 @@ mdf_status mdf_set_word_buffer(mdf *renderer, size_t memory_limit, int disable_s
         return MDF_ERROR_INVALID;
     }
     if (impl->format == MDF_FORMAT_HTML_DECK || impl->render_active ||
-        impl->incremental_state == MDF_INCREMENTAL_FAILED || impl->word.len != 0 || impl->word.emitted != 0 ||
-        impl->emph_word.len != 0 || impl->inline_mode != 0 || impl->inline_emph_pending ||
-        impl->ansi_escape_pending) {
+        impl->incremental_state == MDF_INCREMENTAL_FAILED ||
+        mdf_word_active(&impl->word) || mdf_word_active(&impl->emph_word) ||
+        impl->inline_mode != 0 || impl->inline_emph_pending || impl->ansi_escape_pending) {
         mdf_set_error(renderer, "word buffer configuration requires an idle inline renderer");
         return MDF_ERROR_INVALID;
     }

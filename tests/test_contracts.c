@@ -2014,6 +2014,34 @@ static int test_truncated_word_decisions(void)
         inst->destroy(inst);
         capture_free(&cap);
     }
+    {
+        static const char *const words[] = {"é", "界", "😀"};
+        static const char *const writes[] = {" ", "after", "\n"};
+        size_t limit;
+
+        for (i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+            for (limit = 1; limit < strlen(words[i]); limit++) {
+                memset(&cap, 0, sizeof(cap));
+                if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+                fails += expect(inst->set_word_buffer(inst, limit, 1) == MDF_OK, "limit below first rune");
+                fails += feed_bytewise(inst, &sink, &cap, words[i]);
+                fails += feed_bytewise(inst, &sink, &cap, "abc");
+                fails += expect(mdf_set_word_buffer(inst, 10, 1) == MDF_ERROR_INVALID,
+                                "fully discarded word still prevents reconfiguration");
+                fails += feed_bytewise(inst, &sink, &cap, "more ");
+                fails += expect(!cap.write_count && !cap.trace_count, "discarded suffix stays discarded");
+                fails += expect(mdf_set_word_buffer(inst, 10, 1) == MDF_OK,
+                                "real separator releases an empty retained prefix");
+                fails += feed_bytewise(inst, &sink, &cap, "after ");
+                fails += expect_write_sequence(&cap, writes, 2, "next word uses the new configuration");
+                fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "finish after discarded word");
+                fails += expect_write_sequence(&cap, writes, 3, "discarded prefix preserves source separator");
+                fails += expect_trace_matches_writes(&cap, "discarded word sink and trace agree");
+                inst->destroy(inst);
+                capture_free(&cap);
+            }
+        }
+    }
     return fails;
 }
 

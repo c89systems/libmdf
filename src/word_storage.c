@@ -79,6 +79,13 @@ size_t mdf_word_layout_url_prefix(const mdf_word_storage *word, size_t end)
     return mdf_word_url_prefix(word->head, n);
 }
 
+/* A style may have emitted the retained prefix, or the very first
+ * character may exceed the budget. Neither ends the source word. */
+int mdf_word_active(const mdf_word_storage *word)
+{
+    return word->len || word->emitted || word->truncated;
+}
+
 int mdf_word_pending_scheme(const mdf_word_storage *word)
 {
     return (word->head_len == 4 && (word_prefix_matches(word->head, 4, "ftp:") ||

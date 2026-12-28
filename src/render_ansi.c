@@ -4029,7 +4029,7 @@ int ansi_space_boundary_ready(const mdf_impl *impl)
     char last;
 
     if (!ansi_flush_ready(impl)) return 0;
-    if (impl->word.len == 0) return impl->word.emitted != 0;
+    if (impl->word.len == 0) return mdf_word_active(&impl->word);
     last = impl->word.file != NULL ? (char)impl->word.tail[3] : impl->word.data[impl->word.len - 1];
     return last != ' ' && last != '\t';
 }
@@ -4530,7 +4530,7 @@ static int ansi_end_word_before_inline(mdf_impl *impl, mdf_sink *sink)
 
 int ansi_emit_final_decision(mdf_impl *impl, mdf_sink *sink)
 {
-    if (!ansi_flush_ready(impl) || impl->word.len == 0) {
+    if (!ansi_flush_ready(impl) || !mdf_word_active(&impl->word)) {
         return 0;
     }
     return ansi_flush_word(impl, sink);
@@ -8533,7 +8533,7 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
     consumed_trailing_suffix = 0;
     text = mdf_text_word(&impl->emph_word);
     text_len = text.len;
-    if (text_len == 0 && impl->inline_emph_after_word && impl->emph_word.truncated) {
+    if (text_len == 0 && impl->emph_word.truncated) {
         impl->ansi_pending_attached_style = NULL;
         ansi_inline_clear_emphasis_state(impl);
         return ansi_flush_word(impl, sink);
@@ -8797,7 +8797,7 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
         return ansi_flush_word(impl, sink);
     }
     if (impl->emph_word.len == 0) {
-        if (impl->emph_word.truncated && impl->inline_emph_after_word) {
+        if (impl->emph_word.truncated) {
             if (ansi_flush_word(impl, sink) != 0) return -1;
             impl->inline_emph_after_word = 0;
             mdf_word_clear(&impl->emph_word);
@@ -10027,7 +10027,7 @@ static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim)
     impl->inline_emph_count = 1;
     impl->inline_emph_close_count = 0;
     mdf_word_clear(&impl->emph_word);
-    impl->inline_emph_after_word = impl->word.len > 0 || impl->word.emitted > 0;
+    impl->inline_emph_after_word = mdf_word_active(&impl->word);
     impl->inline_emph_parenthesized = 0;
     impl->inline_emph_streaming = 0;
     ansi_clear_nested_emphasis(impl);
