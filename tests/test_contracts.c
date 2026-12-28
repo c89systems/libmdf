@@ -3676,7 +3676,7 @@ static int test_url_transitions(void)
         size_t count;
     } blocks[] = {
         {"https://x/a*b*c\n# Title\n", {"https://x/a*b*c", "\n", "#", " ", "Title", "\n"}, 6},
-        {"https://x/a*b*c\n> Quote\n", {"https://x/a*b*c", ">", " ", "Quote", "\n"}, 5},
+        {"https://x/a*b*c\n> Quote\n", {"https://x/a*b*c", "\n", "\n", ">", " ", "Quote", "\n"}, 7},
         {"https://x/a*b*c\n- item\n", {"https://x/a*b*c", "\n", "\n", "-", " ", "item", "\n"}, 7},
         {"https://x/a*b*c\n```text\ncode\n```\n", {"https://x/a*b*c", "\n", "\n", "code", "\n"}, 5}
     };
@@ -5806,6 +5806,8 @@ static int test_quoted_fence_prefixes(void)
         {"> a\n> > hello\n> b\n", "> a\n> > hello\n> b\n", 4},
         {"> > > hello\n> > back\n> done\n", "> > > hello\n> > back\n> done\n", 6},
         {"> hello\n> same\n", "> hello same\n", 1},
+        {"Some text\n> ```\n> hello\n> world\n> ```\n", "Some text\n\n> hello\n> world\n", 2},
+        {"Some *text*\n> hello\n", "Some text\n\n> hello\n", 1},
         {"> intro\n> > ```\n> > hello\n> > world\n> > ```\n", "> intro\n> > hello\n> > world\n", 5},
         {"> ```\n>   > hello\n> world\n> ```\n", ">   > hello\n> world\n", 3},
         {"> ```\n> > hello\n> > world\n> ```\n", "> > hello\n> > world\n", 4},
@@ -13138,6 +13140,11 @@ static int test_inline_token_splits(void)
         {"*hello world*-test** next", "hello world-test** next\n"},
         {"*hello world**", "hello world\n"},
         {"*hello world** next", "hello world next\n"},
+        {"See *https://host/path*\\. end", "See https://host/path. end\n"},
+        {"See **https://host/path**\\! end", "See https://host/path! end\n"},
+        {"See _https://host/path_\\) end", "See https://host/path) end\n"},
+        {"See *https://host/path*\\\" end", "See https://host/path\" end\n"},
+        {"See *https://host/a*\\.txt* end", "See https://host/a*.txt end\n"},
         {"**Use *open(* to start** here", "Use open( to start here\n"},
         {"**Use _open（_ to start** here", "Use open（ to start here\n"},
         {"*Use **open(** to start* here", "Use open( to start here\n"},

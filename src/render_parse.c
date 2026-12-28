@@ -5913,6 +5913,13 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         if (i + 1 == ps->prefix_len) {
             return MDF_OK;
         }
+        /* An explicit quote interrupts a paragraph. Settle the break
+         * before the renderer measures any indent for its first marker. */
+        if (ps->pending_soft_space) {
+            st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
+            if (st != MDF_OK) return st;
+            ps->pending_soft_space = 0;
+        }
         marker_visual_indent = prefix_visual_cols(ps->prefix, i);
         if (impl->list_blank_pending && impl->list_visual_continuation_indent > 0 &&
             marker_visual_indent >= impl->list_continuation_indent) {

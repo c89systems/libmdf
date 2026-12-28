@@ -10073,6 +10073,16 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
     return 0;
 }
 
+/* A following path byte makes the run and its punctuation literal.
+ * The same visible mark can come directly or from a Markdown escape. */
+static int ansi_hold_url_punctuation(mdf_impl *impl, char c)
+{
+    if (impl->inline_url_punct_len || !(ansi_attached_punct_char(c) || ansi_is_closing_punct_char(c))) return 0;
+    impl->inline_url_punct[0] = c;
+    impl->inline_url_punct_len = 1;
+    return 1;
+}
+
 static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
 {
     mdf_word_storage *word;
@@ -10085,6 +10095,11 @@ static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
                                &impl->inline_text_cap, "\\", 1) != 0) return -1;
         return ansi_inline_append(impl, &impl->inline_text, &impl->inline_text_len,
                                   &impl->inline_text_cap, &c, 1);
+    }
+    if (impl->inline_mode == 5 && impl->inline_emph_close_count && ansi_emphasis_in_url(impl)) {
+        if (ansi_hold_url_punctuation(impl, c)) return 0;
+        if (ansi_resolve_url_delimiter(impl, sink, ansi_is_quote_char(c) ?
+                ANSI_URL_ATTACHED_SUFFIX : ANSI_URL_CONTINUES) != 0) return -1;
     }
     /* Literal bytes still follow any syntax prefix retained before the escape.
      * Use ordinary word flushing so a deferred URI slash keeps its boundary. */
@@ -10592,13 +10607,11 @@ ansi_case5_reprocess:
 
                 run = impl->inline_emph_close_count;
                 if (ansi_url_closer_count(impl)) {
-                    /* A following path byte makes the run and its punctuation
-                     * literal. Keep at most one complete mark until then. */
-                    if (!impl->inline_url_punct_len && (ansi_attached_punct_char(c) || ansi_is_closing_punct_char(c))) {
-                        impl->inline_url_punct[0] = c;
-                        impl->inline_url_punct_len = 1;
+                    if (c == '\\') {
+                        impl->ansi_escape_pending = 1;
                         break;
                     }
+                    if (ansi_hold_url_punctuation(impl, c)) break;
                     if (utf8_expected_len((unsigned char)c) > 1) {
                         impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
                         break;
