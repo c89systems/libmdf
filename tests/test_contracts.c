@@ -1621,6 +1621,12 @@ static int test_line_boundaries(void)
                                     "1. a\n  100. b\n\n   example\n    **code**\n")) return 1;
             if (check_line_boundary(&opts, "> > 8. first\n> text\n> > 1. second",
                                     "> > 8. first\n> text\n> > 1. second\n") ||
+                check_line_boundary(&opts, "> 8. first\n> > 7. inner\n> 1. next", "> 8. first\n> > 7. inner\n> 1. next\n") ||
+                check_line_boundary(&opts, "> 8. first\n>    > 7. inner\n> 1. next", "> 8. first\n>    > 7. inner\n> 9. next\n") ||
+                check_line_boundary(&opts, "> > 8. first\n> > > 7. inner\n> > 1. next",
+                                    "> > 8. first\n> > > 7. inner\n> > 1. next\n") ||
+                check_line_boundary(&opts, "1. outer\n   > 8. first\n   > > 7. inner\n   > 1. next\n1. last",
+                                    "1. outer\n   > 8. first\n   > > 7. inner\n   > 1. next\n2. last\n") ||
                 check_line_boundary(&opts, "> > 8. first\n>\n> > 1. second",
                                     "> > 8. first\n>\n> > 1. second\n") ||
                 check_line_boundary(&opts, "> > 8. first\n> >\n> > 1. second",
@@ -6122,6 +6128,73 @@ static int test_constrained_table_allocation(void)
     fails += expect(allocator.live == 0, "constrained table releases its allocations");
     capture_free(&cap);
     free(markdown);
+    return fails;
+}
+
+static int test_table_row_retention(void)
+{
+    static const mdf_format formats[] = {MDF_FORMAT_ANSI, MDF_FORMAT_HTML};
+    static const mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
+    static const size_t sizes[] = {44004, 65536, 65537};
+    mdf_options opts;
+    char *text;
+    size_t i;
+    size_t m;
+    size_t f;
+    int fails;
+
+    text = (char *)malloc(sizes[sizeof(sizes) / sizeof(sizes[0]) - 1] + 3);
+    if (!text) return expect(0, "table retention fixture allocates");
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 120;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        size_t mid;
+
+        mid = sizes[i] / 2;
+        text[0] = '|';
+        memset(text + 1, 'X', mid - 2);
+        memcpy(text + mid - 1, "|\n|", 3);
+        memset(text + mid + 2, 'Y', sizes[i] - mid - 2);
+        text[sizes[i]] = '|';
+        for (m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) {
+            opts.table_buffer_mode = modes[m];
+            for (f = 0; f < sizeof(formats) / sizeof(formats[0]); f++) {
+                capture cap;
+                mdf_status st;
+                int lf;
+
+                for (lf = 0; lf < 2; lf++) {
+                    const char *row;
+                    size_t x;
+                    size_t y;
+
+                    strcpy(text + sizes[i] + 1, lf ? "\n" : "");
+                    st = lf ? render_capture(formats[f], &opts, text, 4096, &cap) :
+                              incremental_capture_format(formats[f], &opts, text, 257, &cap);
+                    fails += expect(st == (sizes[i] > 65536 ? MDF_ERROR_PARSE : MDF_OK),
+                                    "two undecided rows are charged exactly once at LF and EOF");
+                    if (st == MDF_OK) {
+                        row = cap.out;
+                        if (row && formats[f] == MDF_FORMAT_HTML) row = strstr(row, "<tbody>");
+                        x = y = 0;
+                        for (; row && *row; row++) {
+                            if (*row == '<' && !strncmp(row, "</tbody>", 8)) break;
+                            if (*row == 'X') x++;
+                            if (*row == 'Y') y++;
+                        }
+                        fails += expect(x == mid - 2 && y == sizes[i] - mid - 2, "both table rows render in full");
+                    }
+                    if (formats[f] == MDF_FORMAT_ANSI)
+                        fails += expect_trace_matches_writes(&cap, "table retention writes match traces");
+                    capture_free(&cap);
+                }
+            }
+        }
+    }
+    free(text);
     return fails;
 }
 
@@ -14579,6 +14652,7 @@ int main(int argc, char **argv)
     fails += test_table_contract();
     fails += test_constrained_table_work();
     fails += test_constrained_table_allocation();
+    fails += test_table_row_retention();
     fails += test_adaptive_table_contract();
     fails += test_table_pipe_escape_contract();
     fails += test_chart_trace_contract();
