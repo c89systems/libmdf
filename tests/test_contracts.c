@@ -1466,6 +1466,10 @@ static int test_line_boundaries(void)
         opts.width = widths[w];
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            if (check_line_boundary(&opts, "- fill in\n_\nthen continue", "- fill in _ then continue\n") ||
+                check_line_boundary(&opts, "- fill in\n  __\n  then continue", "- fill in __ then continue\n") ||
+                check_line_boundary(&opts, "fill in _ and __ here", "fill in _ and __ here\n") ||
+                check_line_boundary(&opts, "two * three ** four", "two * three ** four\n")) return 1;
             if (check_line_boundary(&opts, "> hi  \n\n> I\n> am here", "> hi\n\n> I am here\n") ||
                 check_line_boundary(&opts, "> hi\n\n> I\n> am here", "> hi\n\n> I am here\n") ||
                 check_line_boundary(&opts, "> hi\n\n> I\nam here", "> hi\n\n> I am here\n") ||
@@ -1711,6 +1715,10 @@ static int test_line_boundaries(void)
                     check_line_boundary(&opts,
                         "> 1. item\n>    > text\n>    > | h |\n>    > |---|\n>    > | b |",
                         "> 1. item\n>    > text\n>    > +---+\n>    > | h |\n>    > +---+\n>    > | b |\n>    > +---+\n") ||
+                    check_line_boundary(&opts, "> | a |\n| b |\n|---|\n| c |\n\noutside",
+                        "> | a |\n\n+---+\n| b |\n+---+\n| c |\n+---+\n\noutside\n") ||
+                    check_line_boundary(&opts, "> text\n| b |\n| c |\n\noutside",
+                        "> text\n\n+---+\n| b |\n| c |\n+---+\n\noutside\n") ||
                     check_line_boundary(&opts, "> | h |\nnext", "> | h | next\n") ||
                     check_line_boundary(&opts, "> | h |\n", "> | h |\n") ||
                     check_line_boundary(&opts, "| a |\n| b |", "+---+\n| a |\n| b |\n+---+\n") ||
@@ -5504,6 +5512,20 @@ static int test_table_stream_decisions(void)
         fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "table stream finishes");
         fails += expect_output_equals(&cap, closed, "finishing the document does not replay the table");
         fails += expect_trace_matches_writes(&cap, "table finish traces match sink writes");
+        capture_free(&cap);
+
+        fails += expect(mdf_reset(inst) == MDF_OK, "reuse renderer for quote to table");
+        fails += feed_bytewise(inst, &sink, &cap, "> | a |\n");
+        fails += expect(!cap.write_count && !cap.trace_count, "a quoted header can still become a table");
+        fails += feed_bytewise(inst, &sink, &cap, "|");
+        fails += expect_output_equals(&cap, "> | a |", "the unquoted pipe rules out the quoted header immediately");
+        fails += expect(cap.write_count == 7, "the rejected header emits word by word");
+        fails += expect_trace_matches_writes(&cap, "rejected header traces match sink writes");
+        fails += feed_bytewise(inst, &sink, &cap, " b |\n|---|\n| c |\n\noutside");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "unquoted table finishes");
+        fails += expect_output_equals(&cap, "> | a |\n\n+---+\n| b |\n+---+\n| c |\n+---+\n\noutside\n",
+                                     "the unquoted table ends lazy quote continuation");
+        fails += expect_trace_matches_writes(&cap, "table transition traces match sink writes");
         capture_free(&cap);
 
         fails += expect(mdf_reset(inst) == MDF_OK, "reuse renderer for list table");
@@ -11350,6 +11372,12 @@ static int test_html_table_links(void)
                             count_text(cap.out, "</th>") == 2 && count_text(cap.out, "</td>") == 2 &&
                             count_text(cap.out, "&gt;") == 6 && strstr(cap.out, ">   </span><span"),
                             "a table dedent retains list padding on the first table only");
+            capture_free(&cap);
+            fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                                "> | a |\n| b |\n|---|\n| c |\n\noutside", 1, &cap) == MDF_OK &&
+                            !cap.failed && count_text(cap.out, "</table>") == 1 &&
+                            count_text(cap.out, "&gt;") == 1 && strstr(cap.out, ">outside</span>"),
+                            "the unquoted table ends the quote before later prose");
             capture_free(&cap);
         }
     }

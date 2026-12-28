@@ -455,6 +455,7 @@ typedef struct table_filter {
     size_t list_depth;
     size_t quote_content_indent;
     int quote_prefix;
+    int remaining_quotes;
     int has_header;
     int row_streaming;
     size_t row_widths[TABLE_MAX_COLUMNS];
@@ -3721,8 +3722,7 @@ static mdf_status table_render_html_row_open(table_filter *tf, mdf_renderer *ren
     return MDF_OK;
 }
 
-static mdf_status table_render_html_row_finish(table_filter *tf, mdf_parser_impl *parser_impl,
-                                              mdf_renderer *renderer, mdf_sink *sink, int followed_by_content)
+static mdf_status table_render_html_row_finish(table_filter *tf, mdf_renderer *renderer, mdf_sink *sink, int followed_by_content)
 {
     mdf_impl *impl;
 
@@ -3732,10 +3732,6 @@ static mdf_status table_render_html_row_finish(table_filter *tf, mdf_parser_impl
         if (mdf_write_cstr(sink, "</table>\n") != 0) return MDF_ERROR_IO;
         if (mdf_write_cstr(sink, "</div>") != 0) return MDF_ERROR_IO;
         if (!followed_by_content && mdf_write_cstr(sink, "\n") != 0) return MDF_ERROR_IO;
-        if (tf->quote_prefix) {
-            parser_impl->prev_quote_depth = 0;
-            parser_impl->prev_quote_line_text = 0;
-        }
     } else {
         if (mdf_write_cstr(sink, "</table>\n") != 0) return MDF_ERROR_IO;
         impl->html_footer_needs_newline = followed_by_content ? 0 : 1;
@@ -3858,6 +3854,9 @@ static mdf_status table_filter_begin(table_filter *tf, parse_state *ps, mdf_pars
     }
     st = finish_block_paragraph(ps, impl, renderer, sink);
     if (st != MDF_OK) return st;
+    /* A confirmed table ends any lazy paragraph continuation, even
+     * when its own header has no quote markers. */
+    impl->prev_quote_depth = 0;
     if (tf->list_depth) enter_list_block(impl, renderer, impl->list_stack + tf->list_depth);
     else impl->list_stack_len = ps->quote_parent;
     st = table_finish_text(renderer, sink);
@@ -3876,17 +3875,13 @@ static mdf_status table_filter_start_rows(table_filter *tf, mdf_renderer *render
     return table_render_html_row_open(tf, renderer, sink);
 }
 
-static mdf_status table_filter_render(table_filter *tf, mdf_parser_impl *parser_impl, mdf_renderer *renderer, mdf_sink *sink, int followed_by_content)
+static mdf_status table_filter_render(table_filter *tf, mdf_renderer *renderer, mdf_sink *sink, int followed_by_content)
 {
     mdf_impl *impl;
     mdf_status st;
 
     impl = (mdf_impl *)renderer->impl;
     if (impl->format == MDF_FORMAT_ANSI) {
-        if (tf->quote_prefix) {
-            parser_impl->prev_quote_depth = 0;
-            parser_impl->prev_quote_line_text = 0;
-        }
         st = table_render_ansi_row_finish(tf, renderer, sink);
         if (st == MDF_OK && followed_by_content) {
             impl->pending_breaks = 0;
@@ -3898,7 +3893,7 @@ static mdf_status table_filter_render(table_filter *tf, mdf_parser_impl *parser_
             st = table_render_html_row_open(tf, renderer, sink);
             if (st != MDF_OK) return st;
         }
-        return table_render_html_row_finish(tf, parser_impl, renderer, sink, followed_by_content);
+        return table_render_html_row_finish(tf, renderer, sink, followed_by_content);
     }
     return MDF_ERROR_PARSE;
 }
@@ -3918,18 +3913,12 @@ static void table_filter_reset_candidate(table_filter *tf)
     tf->state = 0;
 }
 
-static size_t skip_container_prefixes(const char *line, size_t len, int *depth)
+static size_t skip_container_prefixes(const char *line, size_t len)
 {
     size_t i;
-    int count;
 
-    count = 0;
     i = table_trim_left(line, 0, len);
-    while (i < len && line[i] == '>') {
-        count++;
-        i = table_trim_left(line, i + 1, len);
-    }
-    if (depth) *depth = count;
+    while (i < len && line[i] == '>') i = table_trim_left(line, i + 1, len);
     return i;
 }
 
@@ -4093,7 +4082,7 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
     list = current_list(impl);
     padding = ps->fence_quotes ? set_quote_gaps(impl, renderer, ps->fence_quotes) : 0;
     ps->mode = impl->in_chart_block ? 8 : 3;
-    start = impl->in_chart_block ? skip_container_prefixes(ps->prefix, ps->prefix_len, NULL) : 0;
+    start = impl->in_chart_block ? skip_container_prefixes(ps->prefix, ps->prefix_len) : 0;
     /* At depth zero the renderer supplies the list indent. Inside a
      * quote, omit only the structural spaces that no longer fit. */
     if (impl->in_code_block && ps->fence_quotes == list->quote_depth &&
@@ -4172,6 +4161,21 @@ static int table_prefix_state(table_filter *tf, mdf_parser_impl *impl)
     return tf->line[start] == '|';
 }
 
+/* Only the completed candidate belongs to the old container. Leave
+ * the current line available to the ordinary block prefix decision. */
+static mdf_status table_filter_end(table_filter *tf, parse_state *ps, mdf_parser_impl *impl,
+                                   mdf_renderer *renderer, mdf_sink *sink, int followed_by_content)
+{
+    mdf_status st;
+
+    if (tf->state == 2)
+        st = table_filter_replay_line(ps, impl, renderer, sink, tf->header, tf->header_len, 1);
+    else
+        st = table_filter_render(tf, renderer, sink, followed_by_content);
+    table_filter_reset_candidate(tf);
+    return st;
+}
+
 static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int newline)
 {
     mdf_status st;
@@ -4180,29 +4184,22 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
     size_t start;
     const char *content;
     size_t content_len;
-    int depth;
 
     render_impl = (mdf_impl *)renderer->impl;
-    start = skip_container_prefixes(tf->line, tf->line_len, &depth);
-    content = depth ? tf->line + start : tf->line;
-    content_len = depth ? tf->line_len - start : tf->line_len;
+    start = tf->quote_prefix ? skip_container_prefixes(tf->line, tf->line_len) : 0;
+    content = start ? tf->line + start : tf->line;
+    content_len = tf->line_len - start;
     cols = table_count_cells(content, content_len);
+    if (tf->state != 1 && (!cols || (tf->state == 2 && cols != tf->cols))) {
+        int blank;
 
-    /* A new container owns a new candidate. Settle the old table
-     * without consuming or copying the line that ends it. */
-    if (tf->state != 1 && (!cols || depth != tf->quote_prefix || (tf->state == 2 && cols != tf->cols))) {
-        if (tf->state == 2)
-            st = table_filter_replay_line(ps, impl, renderer, sink, tf->header, tf->header_len, 1);
-        else {
-            st = table_filter_render(tf, impl, renderer, sink, tf->line_len != 0);
-            if (!tf->line_len) {
-                trim_quote_lists(impl, 0);
-                table_filter_reset_candidate(tf);
-                return st;
-            }
-        }
+        blank = tf->state == 3 && !tf->line_len;
+        st = table_filter_end(tf, ps, impl, renderer, sink, !blank);
         if (st != MDF_OK) return st;
-        table_filter_reset_candidate(tf);
+        if (blank) {
+            trim_quote_lists(impl, 0);
+            return MDF_OK;
+        }
         if (newline && cols && table_prefix_state(tf, impl) == 1) tf->state = 1;
     }
     if (!cols || !tf->state) {
@@ -4228,7 +4225,7 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
         st = table_filter_begin(tf, ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
         if (tf->quote_prefix) {
-            start = skip_container_prefixes(tf->header, tf->header_len, NULL);
+            start = skip_container_prefixes(tf->header, tf->header_len);
             tf->header_len -= start;
             tf->retained_bytes -= start;
             memmove(tf->header, tf->header + start, tf->header_len + 1);
@@ -4307,9 +4304,19 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
     }
     for (i = 0; i < n; i++) {
         ch = buf[i];
+        /* A missing or extra quote marker settles the previous table
+         * at this byte, before charging any of the new row's content. */
+        if ((tf->state == 2 || tf->state == 3) && tf->remaining_quotes >= 0 &&
+            ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+            if ((ch == '>') != (tf->remaining_quotes > 0)) {
+                st = table_filter_end(tf, ps, impl, renderer, sink, 1);
+                if (st != MDF_OK) return st;
+            } else tf->remaining_quotes--;
+        }
         if (tf->state && tf->state != TABLE_FILTER_STATE_PREFIX_PRELUDE) {
             if (ch == '\n') {
                 st = table_filter_complete_line(tf, ps, impl, renderer, sink, 1);
+                tf->remaining_quotes = tf->quote_prefix;
                 if (st != MDF_OK) return st;
                 continue;
             }
@@ -4372,13 +4379,10 @@ static mdf_status table_filter_finish(table_filter *tf, parse_state *ps, mdf_par
         st = table_filter_complete_line(tf, ps, impl, renderer, sink, 0);
         if (st != MDF_OK) return st;
     }
-    if (tf->state == 3)
-        st = table_filter_render(tf, impl, renderer, sink, 0);
-    else if (tf->state == 2)
-        st = table_filter_replay_line(ps, impl, renderer, sink, tf->header, tf->header_len, 1);
+    if (tf->state == 2 || tf->state == 3)
+        st = table_filter_end(tf, ps, impl, renderer, sink, 0);
     else
         st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, 0);
-    table_filter_reset_candidate(tf);
     table_filter_reset_line(tf);
     return st;
 }

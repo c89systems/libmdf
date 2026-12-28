@@ -1,5 +1,7 @@
 /* Markdown, width, ANSI, nonspooling limit (0 = default), resize to 6 after byte,
  * one-based deciding byte per sink write (omitted = EOF), exact write payloads. */
+{"2 * 3 = 6", 80, 0, 0, 0,
+ {2, 4, 4, 6, 6, 8, 8}, {"2", " ", "*", " ", "3", " ", "=", " ", "6", "\n"}},
 {"hi *word* next", 80, 0, 4, 10,
  {3, 10, 10}, {"hi", " ", "word", "\n", "next", "\n"}},
 {"hi *words* next", 80, 0, 4, 11,

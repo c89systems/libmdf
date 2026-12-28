@@ -4368,12 +4368,11 @@ static int ansi_word_ends_sentence(const mdf_word_storage *word)
 
 enum { ANSI_EMPH_TEXT_SUFFIX = 1, ANSI_EMPH_ESCAPED_MARKER_SUFFIX };
 
-/* Whitespace rejects an attached opener with no content. Preserve
- * both the marker and the separator, as for a dangling opener at EOF. */
-static int ansi_empty_attached_emphasis(const mdf_impl *impl)
+/* An opener needs a nonspace payload, whether attached or isolated.
+ * A soft break establishes the same right context as a source space. */
+static int ansi_empty_emphasis(const mdf_impl *impl)
 {
     return impl->inline_mode == 5 &&
-           (impl->inline_emph_after_word || impl->ansi_emph_left == ANSI_EMPH_LEFT_PUNCT) &&
            !impl->ansi_escape_pending && !impl->inline_emph_streaming &&
            impl->ansi_pending_final_emph_suffix != ANSI_EMPH_ESCAPED_MARKER_SUFFIX;
 }
@@ -4406,8 +4405,8 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
      * space. Other openers (hello* ) stay unresolved while parsing trailing
      * whitespace, including across mdf_flush(). */
     if ((impl->inline_mode == 6 || impl->inline_mode == 7 ||
-         (ansi_empty_attached_emphasis(impl) &&
-          (impl->ansi_emph_left == ANSI_EMPH_LEFT_PUNCT ||
+         (ansi_empty_emphasis(impl) &&
+          (!impl->inline_emph_after_word || impl->ansi_emph_left == ANSI_EMPH_LEFT_PUNCT ||
            impl->ansi_pending_final_emph_style || ansi_word_ends_sentence(&impl->word)))) &&
         ansi_inline_flush_literal(impl, sink) != 0) return -1;
     /* The first space rules out a pending nested opener, even while the
@@ -9356,7 +9355,7 @@ static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink)
     len = impl->ansi_emph_utf8_len;
     impl->ansi_emph_utf8_len = 0;
     if (utf8_decode_codepoint(impl->ansi_emph_utf8, len, &cp) != len) cp = 0xfffd;
-    if (ansi_empty_attached_emphasis(impl)) {
+    if (ansi_empty_emphasis(impl)) {
         if (!mdf_unicode_is_whitespace(cp)) return ansi_restore_emphasis_text(impl, sink, impl->ansi_emph_utf8, len);
         if (ansi_recover_inline_literal(impl, sink) != 0) return -1;
         return ansi_write_visible(impl, sink, impl->ansi_emph_utf8, len);
@@ -10451,7 +10450,7 @@ reprocess_inline_char:
             }
             /* An opener and an intraword underscore both depend on
              * the complete character to their right. */
-            if ((impl->ansi_emph_marker_pending || ansi_empty_attached_emphasis(impl)) &&
+            if ((impl->ansi_emph_marker_pending || ansi_empty_emphasis(impl)) &&
                 utf8_expected_len((unsigned char)c) > 1) {
                 impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
                 break;
@@ -10518,7 +10517,7 @@ reprocess_inline_char:
                 if (ansi_resolve_nested_run(impl, sink, (unsigned char)c) != 0) return -1;
                 if (impl->inline_mode != 5) goto process_inline_input;
             }
-            if ((c == ' ' || c == '\t' || c == '\n') && ansi_empty_attached_emphasis(impl)) {
+            if ((c == ' ' || c == '\t' || c == '\n') && ansi_empty_emphasis(impl)) {
                 if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
                 break;
             }
