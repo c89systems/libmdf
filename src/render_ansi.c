@@ -5101,11 +5101,28 @@ static int ansi_emit_inline_code_wrap_newline(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
-static const char *ansi_inline_code_style_prefix(mdf_impl *impl, int *style_open)
+enum { ANSI_EMPH_AFTER_ITEM = 3, ANSI_EMPH_IN_CODE };
+
+static const char *ansi_inline_code_style(mdf_impl *impl, char *buf, size_t cap)
+{
+    const char *code;
+    const char *outer;
+
+    code = mdf_theme_code_inline(impl);
+    if (impl->inline_emph_streaming != ANSI_EMPH_IN_CODE) return code;
+    /* Code supplies the color. Reapply the enclosing attributes at a
+     * span start or after a wrap reset, in the same write as the code. */
+    outer = ansi_inline_emphasis_prefix(impl, 1, NULL, 0);
+    if (impl->ansi_active_inline_style == outer && !impl->ansi_pending_inline_style &&
+        !impl->ansi_pending_style_reset && !impl->quote_text_open) return code;
+    return ansi_join_styles(outer, code, buf, cap);
+}
+
+static const char *ansi_inline_code_style_prefix(mdf_impl *impl, int *style_open, char *buf, size_t cap)
 {
     if (!*style_open && MDF_ANSI_STYLED(impl)) {
         *style_open = 1;
-        return mdf_theme_code_inline(impl);
+        return ansi_inline_code_style(impl, buf, cap);
     }
     return NULL;
 }
@@ -5133,6 +5150,7 @@ static int ansi_line_has_only_list_prefix(mdf_impl *impl)
 
 static int ansi_write_inline_code_wrapped(mdf_impl *impl, mdf_sink *sink, const char *text, size_t len)
 {
+    char style[160];
     size_t seg_start;
     size_t i;
     int limit;
@@ -5156,7 +5174,7 @@ static int ansi_write_inline_code_wrapped(mdf_impl *impl, mdf_sink *sink, const 
         impl->ansi_col + (int)visible_cols(text, len) <= limit) {
         if (ansi_write_code_segment_with_prefix(impl,
                                                 sink,
-                                                ansi_inline_code_style_prefix(impl, &style_open),
+                                                ansi_inline_code_style_prefix(impl, &style_open, style, sizeof(style)),
                                                 text,
                                                 len,
                                                 limit) != 0) return -1;
@@ -5190,7 +5208,7 @@ static int ansi_write_inline_code_wrapped(mdf_impl *impl, mdf_sink *sink, const 
         }
         if (ansi_write_inline_code_segment_with_prefix(impl,
                                                        sink,
-                                                       ansi_inline_code_style_prefix(impl, &style_open),
+                                                       ansi_inline_code_style_prefix(impl, &style_open, style, sizeof(style)),
                                                        text + seg_start,
                                                        end - seg_start,
                                                        limit) != 0) return -1;
@@ -5212,7 +5230,7 @@ static int ansi_write_inline_code_wrapped(mdf_impl *impl, mdf_sink *sink, const 
         }
         if (ansi_write_inline_code_segment_with_prefix(impl,
                                                        sink,
-                                                       ansi_inline_code_style_prefix(impl, &style_open),
+                                                       ansi_inline_code_style_prefix(impl, &style_open, style, sizeof(style)),
                                                        text + seg_start,
                                                        len - seg_start,
                                                        limit) != 0) return -1;
@@ -5687,8 +5705,6 @@ static void ansi_clear_nested_emphasis(mdf_impl *impl)
     impl->inline_emph_parent_count = 0;
     impl->inline_emph_parent_committed = 0;
 }
-
-enum { ANSI_EMPH_AFTER_ITEM = 3, ANSI_EMPH_IN_CODE };
 
 static int ansi_finish_streamed_emphasis(mdf_impl *impl, mdf_sink *sink)
 {
@@ -8219,6 +8235,8 @@ int ansi_reflow_pending_link(mdf_impl *impl, size_t trailing_cols)
 
 static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
 {
+    char style[160];
+    const char *prefix;
     const char *code;
     size_t code_len;
     size_t i;
@@ -8320,9 +8338,9 @@ static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
         impl->inline_code_pending_ticks = 0;
         return 0;
     }
+    prefix = MDF_ANSI_STYLED(impl) ? ansi_inline_code_style(impl, style, sizeof(style)) : "";
     if (impl->format == MDF_FORMAT_HTML) {
-        if (code_len > 0 &&
-            ansi_emit_styled_visible_chunk(impl, sink, !MDF_ANSI_STYLED(impl) ? "" : mdf_theme_code_inline(impl), code, code_len) != 0) {
+        if (code_len > 0 && ansi_emit_styled_visible_chunk(impl, sink, prefix, code, code_len) != 0) {
             return -1;
         }
         if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
@@ -8332,7 +8350,7 @@ static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
         impl->inline_code_pending_ticks = 0;
         return 0;
     }
-    if (MDF_ANSI_STYLED(impl) && ansi_emit_styled_prefix(impl, sink, mdf_theme_code_inline(impl)) != 0) return -1;
+    if (MDF_ANSI_STYLED(impl) && ansi_emit_styled_prefix(impl, sink, prefix) != 0) return -1;
     if (code_len > 0 && ansi_write_visible(impl, sink, code, code_len) != 0) return -1;
     if (ansi_flush_word(impl, sink) != 0) return -1;
     if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;

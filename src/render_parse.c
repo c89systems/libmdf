@@ -4118,6 +4118,12 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
 
     ps->mode = impl->in_chart_block ? 8 : 3;
     start = impl->in_chart_block ? chart_skip_container_prefixes(ps->prefix, ps->prefix_len) : 0;
+    /* The renderer supplies the list's visual indent. Strip only the
+     * container spaces at the opening depth, keeping literal code indent. */
+    if (impl->in_code_block && ps->fence_quotes == impl->fence_list_depth) {
+        while (start < impl->fence_list_indent && start < ps->prefix_len && ps->prefix[start] == ' ')
+            start++;
+    }
     /* The structural markers are counted separately from literal code.
      * Only a rejected closing fence needs them rendered. */
     if (ps->fence_quotes) {

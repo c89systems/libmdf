@@ -10753,6 +10753,8 @@ static int test_html_prefixed_line_endings(void)
 static int test_html_inline_boundaries(void)
 {
     static const char recovery[] = "__See *foo_β* now__ end\n\n"
+                                 "**`abc` and `def`** plain\n\n"
+                                 "*`xyz`* plain\n\n"
                                  "**Use the ` character** then continue\n\n"
                                  "**f**(_ name: Int) after\n\n";
     static const char input[] = "> Quote\n# Heading\nBody\n\nRequired:* this field\n\n"
@@ -10840,6 +10842,13 @@ static int test_html_inline_boundaries(void)
 
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, recovery, fragments[i], &cap) == MDF_OK,
                         "HTML delimiter recovery renders");
+        fails += expect_contains(cap.out, "color:rgb(205,0,205);font-weight:700;\">abc</span>",
+                                 "code opens in strong emphasis even without preceding styled text");
+        fails += expect_contains(cap.out, "color:rgb(205,0,205);font-weight:700;\">def</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> plain</span>",
+                                 "the second code span has the same strong style and closes cleanly");
+        fails += expect_contains(cap.out, "color:rgb(205,0,205);font-style:italic;\">xyz</span>",
+                                 "code inherits italic emphasis");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">foo_β</span>"
                                  "<span style=\"color:rgb(229,229,229);font-weight:700;\"> now</span>",
                                  "HTML Unicode identifier keeps the enclosing style");
