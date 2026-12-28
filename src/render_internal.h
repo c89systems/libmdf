@@ -194,6 +194,7 @@ const char *html_theme_quote_rgb(mdf_impl *impl, char *buf, size_t buf_len);
 const char *html_theme_heading_rgb(mdf_impl *impl, int level, char *buf, size_t buf_len);
 int html_write_default_css(mdf_renderer *self, mdf_sink *sink);
 
+size_t utf8_expected_len(unsigned char lead);
 size_t utf8_decode_codepoint(const char *s, size_t len, unsigned long *cp);
 size_t utf8_display_width(unsigned long cp);
 

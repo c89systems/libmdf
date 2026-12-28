@@ -186,6 +186,20 @@ int mdf_word_append_after(mdf_impl *impl, mdf_word_storage *word, size_t prefix_
     maximum = impl->disable_word_spooling ? impl->word_memory_limit : MDF_WORD_FILE_MAX;
     accepted = !word->truncated && used < maximum ? maximum - used : 0;
     if (accepted > len) accepted = len;
+    /* A lead byte tells us immediately whether the character can fit.
+     * Only the last three bytes of capacity can start a partial rune,
+     * even if its continuations arrive in later calls. */
+    if (accepted && maximum - used - accepted < 3) {
+        size_t remaining;
+
+        remaining = maximum - used;
+        for (i = remaining > 3 ? remaining - 3 : 0; i < accepted; i++) {
+            if (utf8_expected_len((unsigned char)src[i]) > remaining - i) {
+                accepted = i;
+                break;
+            }
+        }
+    }
     if (!accepted) {
         word_discard(word, src, len);
         return 0;
@@ -341,7 +355,11 @@ int mdf_word_insert_markers(mdf_impl *impl, mdf_word_storage *word, size_t prefi
     maximum -= prefix_len + offset;
     inserted = len < maximum ? len : maximum;
     suffix = word->len - offset;
-    if (suffix > maximum - inserted) suffix = maximum - inserted;
+    if (suffix > maximum - inserted) {
+        suffix = maximum - inserted;
+        while (suffix && (mdf_word_byte(impl, word, offset + suffix) & 0xc0) == 0x80) suffix--;
+        if (word->status != MDF_OK) return -1;
+    }
     total = offset + inserted + suffix;
     if (!word->truncated && (inserted < len || offset + suffix < word->len)) {
         memcpy(word->discarded_tail, word->tail, sizeof(word->tail));

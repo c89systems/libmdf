@@ -4137,6 +4137,7 @@ static int test_styled_word_limits(mdf_options opts, const char *markdown, const
         size_t kept;
 
         kept = limit < strlen(visible) ? limit : strlen(visible);
+        while (kept && ((unsigned char)visible[kept] & 0xc0) == 0x80) kept--;
         memset(&cap, 0, sizeof(cap));
         if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
         fails += expect(mdf_set_word_buffer(inst, limit, 1) == MDF_OK, "cut inside a word");
@@ -4266,6 +4267,9 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "**a*b*c**!", "abc!");
     fails += test_styled_word_limits(opts, "__snake_case__", "snake_case");
     fails += test_styled_word_limits(opts, "_c_suffix", "csuffix");
+    fails += test_styled_word_limits(opts, "**a**é界x", "aé界x");
+    fails += test_styled_word_limits(opts, "a**😀**xyz", "a😀xyz");
+    fails += test_styled_word_limits(opts, "**a**é*x*", "aéx");
     fails += test_styled_word_limits(opts, "_foo__β__baz_", "foo__β__baz");
     fails += test_styled_word_limits(opts, "**_foo__bar__baz_**", "foo__bar__baz");
     fails += test_styled_word_limits(opts, "___abc_123_def___", "abc_123_def");
@@ -5809,6 +5813,13 @@ static int test_quoted_fence_prefixes(void)
     } cases[] = {
         {"> *hello\n- *first*\n- second\n", "> hello\n- first\n- second\n", 1},
         {"> _hello\n1. first\n2. _second_\n", "> hello\n1. first\n2. second\n", 1},
+        {"> hello\n> 2024\n", "> hello 2024\n", 1},
+        {"> hello\n> 1.", "> hello 1.\n", 1},
+        {"- item\n  > hi\n  > 1. hello", "- item\n  > hi\n  >\n  > 1. hello\n", 3},
+        {"- item\n  > hi\n  > 1) hello", "- item\n  > hi\n  >\n  > 1) hello\n", 3},
+        {"- item\n  > hi\n  > 1. hello\n  > 2. bye\n", "- item\n  > hi\n  >\n  > 1. hello\n  > 2. bye\n", 4},
+        {"1. x\n   > hello\n   > 1. a\n   > 2. b\n   > 3. c\n   > 4. d\n   > 5. e\n   > 6. f\n   > 7. g\n   > 8. h\n   > 9. i\n   > 10. j\n",
+         "1. x\n   > hello\n   >\n   > 1. a\n   > 2. b\n   > 3. c\n   > 4. d\n   > 5. e\n   > 6. f\n   > 7. g\n   > 8. h\n   > 9. i\n   > 10. j\n", 12},
         {"- before\n\n> hello\n- first\n- second", "- before\n\n> hello\n- first\n- second\n", 1},
         {"> hello\n2. first\n3. second", "> hello\n2. first\n3. second\n", 1},
         {"> hello\n2024", "> hello 2024\n", 1},

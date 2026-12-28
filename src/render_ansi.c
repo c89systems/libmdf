@@ -50,6 +50,8 @@ static size_t ansi_source_decode(mdf_impl *impl, mdf_text_view text, size_t offs
     return mdf_text_decode(impl, text, offset, cp);
 }
 
+static size_t ansi_word_limit(const mdf_impl *impl);
+
 int ansi_inline_append(mdf_impl *impl, char **buf, size_t *len, size_t *cap, const char *src, size_t n)
 {
     char *next;
@@ -58,13 +60,14 @@ int ansi_inline_append(mdf_impl *impl, char **buf, size_t *len, size_t *cap, con
 
     if (buf == &impl->word.data) {
         if (impl->inline_emph_pending && !impl->inline_emph_after_word)
-            return mdf_word_append_after(impl, &impl->word, impl->emph_word.len, src, n);
+            return mdf_word_append_after(impl, &impl->word,
+                                         impl->emph_word.truncated ? ansi_word_limit(impl) : impl->emph_word.len, src, n);
         return mdf_word_append(impl, &impl->word, src, n);
     }
     if (buf == &impl->emph_word.data) {
         if (impl->inline_emph_after_word)
             return mdf_word_append_after(impl, &impl->emph_word,
-                                         impl->word.emitted + impl->word.len, src, n);
+                                         impl->word.truncated ? ansi_word_limit(impl) : impl->word.emitted + impl->word.len, src, n);
         return mdf_word_append(impl, &impl->emph_word, src, n);
     }
     /* Link labels and destinations share one decision. Inline code and
@@ -1832,7 +1835,7 @@ static int utf8_continuation_byte(char c)
     return ((unsigned char)c & 0xc0) == 0x80;
 }
 
-static size_t utf8_expected_len(unsigned char lead)
+size_t utf8_expected_len(unsigned char lead)
 {
     return lead < 0xc2 || lead > 0xf4 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
 }
@@ -4174,14 +4177,17 @@ static int ansi_url_closer_count(const mdf_impl *impl)
     return 0;
 }
 
-static size_t ansi_word_charge(const mdf_impl *impl)
-{
-    return impl->word.emitted + impl->word.len + impl->emph_word.len;
-}
-
 static size_t ansi_word_limit(const mdf_impl *impl)
 {
     return impl->disable_word_spooling ? impl->word_memory_limit : MDF_WORD_FILE_MAX;
+}
+
+static size_t ansi_word_charge(const mdf_impl *impl)
+{
+    /* A rejected code point can leave unused bytes at the cut. Later
+     * portions of the same word cannot spend them out of source order. */
+    if (impl->word.truncated || impl->emph_word.truncated) return ansi_word_limit(impl);
+    return impl->word.emitted + impl->word.len + impl->emph_word.len;
 }
 
 static void ansi_carry_word_charge(mdf_impl *impl, size_t charged)
@@ -8905,7 +8911,9 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
     if (impl->inline_emph_nested_delim == 0 || impl->inline_emph_nested_count <= 0) {
         return 0;
     }
-    if (impl->word.len > 0) {
+    /* A rejected opener precedes even a wholly discarded payload.
+     * Insert it before the cut instead of appending after the cut. */
+    if (impl->word.len || impl->word.truncated) {
         if (!impl->inline_emph_nested_committed) {
             if (mdf_word_insert_markers(impl, &impl->word, impl->word.emitted, 0, impl->inline_emph_nested_delim,
                                          (size_t)impl->inline_emph_nested_count) != 0) return -1;
@@ -11198,9 +11206,10 @@ static int ansi_emit_heading_marker(mdf_impl *impl, mdf_sink *sink, int level)
 
         if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
         count = impl->opts.width - impl->ansi_col;
-        /* An unlimited line or a mandatory quote prefix that leaves no
-         * room cannot gain columns by repeating the prefix. */
-        if (count <= 0 || count > level) count = level;
+        /* Repeating a mandatory prefix cannot free space. Make the
+         * minimum progress on a full line, even at deep quote levels. */
+        if (impl->opts.width <= 0 || count > level) count = level;
+        else if (count <= 0) count = 1;
         if (mdf_emit_all(impl, sink, marker, style_len + (size_t)count) != 0) return -1;
         impl->heading_style_pending_prefix = 0;
         impl->ansi_col += count;

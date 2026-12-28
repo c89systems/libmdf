@@ -5321,7 +5321,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
             st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->prev_quote_depth, 0);
             if (st != MDF_OK) return st;
         }
-        if (!ps->decided && ps->pending_quote_depth && impl->pending_list_item_end)
+        if (!ps->decided && ps->pending_quote_depth)
             st = flush_quoted_item_text(ps, impl, renderer, sink);
         else st = flush_prefix(ps, renderer, sink);
         if (st != MDF_OK) return st;
@@ -5673,18 +5673,14 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
             st = flush_pending_list_item_end(impl, renderer, sink);
             if (st != MDF_OK) return st;
         }
-        if (impl->prev_quote_line_text &&
-            (ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
-            i + 1 == ps->prefix_len) {
-            return MDF_OK;
-        }
-        if ((ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
-            i + 1 < ps->prefix_len && ps->prefix[i + 1] == ' ' && impl->prev_quote_line_text) {
-            st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
-            if (st != MDF_OK) {
-                return st;
+        if (impl->prev_quote_line_text) {
+            quoted_list_boundary = list_marker_prefix(ps, i);
+            if (quoted_list_boundary < 0) return MDF_OK;
+            if (quoted_list_boundary) {
+                st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
+                if (st != MDF_OK) return st;
+                impl->prev_quote_line_text = 0;
             }
-            impl->prev_quote_line_text = 0;
         }
         st = flush_pending_quote_prefix(ps, impl, renderer, sink);
         if (st != MDF_OK) {
@@ -5734,7 +5730,8 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
     }
     /* A quote inside the list starts its own block at the marker.
      * The opening line and its continuations share the visual indent. */
-    if ((impl->list_blank_pending || impl->pending_list_item_end) && ps->list_quote_level == 1 &&
+    if ((impl->list_blank_pending || impl->pending_list_item_end ||
+         (impl->ordered_active && impl->prev_quote_depth)) && ps->list_quote_level == 1 &&
         !ps->pending_quote_depth && ps->prefix[i] == '>' && i + 1 < ps->prefix_len && ps->prefix[i + 1] == ' ') {
         st = flush_pending_list_item_end(impl, renderer, sink);
         if (st != MDF_OK) return st;
@@ -6010,8 +6007,12 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         impl->ordered_active = 1;
         impl->ordered_source_indent = i;
         impl->ordered_next = ordered_display + 1;
-        impl->list_continuation_indent = after_marker;
-        impl->list_visual_continuation_indent = ps->list_marker_len + 1;
+        /* An ordered item inside a list's quote ends on this line.
+         * The next quote still belongs to the enclosing list. */
+        if (ps->list_quote_level != 1) {
+            impl->list_continuation_indent = after_marker;
+            impl->list_visual_continuation_indent = ps->list_marker_len + 1;
+        }
         st = flush_pending_list_item_end(impl, renderer, sink);
         if (st != MDF_OK) return st;
         if (impl->prev_quote_line_text && (ps->quote_depth > 0 || impl->prev_quote_depth > 0)) {
