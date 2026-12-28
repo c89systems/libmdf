@@ -5055,12 +5055,22 @@ static int ansi_pre_code_content_limit(const mdf_impl *impl)
     return used < impl->opts.width ? impl->opts.width - used : 0;
 }
 
+/* The opening quote may itself occupy several rows. Its last physical
+ * column alone cannot decide whether to put code beside the markers. */
+static int ansi_pre_code_quote_fills_line(const mdf_impl *impl)
+{
+    int depth;
+
+    depth = impl->quote_depth > 0 ? impl->quote_depth : (impl->quote_wrap_active ? 1 : 0);
+    return depth && impl->opts.width > 0 &&
+           ansi_line_start_quote_prefix_indent(impl) + depth * 2 >= impl->opts.width - impl->opts.margin_left;
+}
+
 /* Wrap once per segment. A marker may keep its following space on the
  * same line only if that line has room for the elision decision. */
 static int ansi_wrap_pre_code_segment(mdf_impl *impl, mdf_sink *sink, char first)
 {
     ansi_pre_wrap_state state;
-    int depth;
 
     /* A resize can exhaust even a freshly emitted prefix. Never pass
      * zero remaining columns to the segment writer as unlimited width. */
@@ -5071,8 +5081,7 @@ static int ansi_wrap_pre_code_segment(mdf_impl *impl, mdf_sink *sink, char first
         if (mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
         impl->code_style_open = 0;
     }
-    depth = impl->quote_depth > 0 ? impl->quote_depth : (impl->quote_wrap_active ? 1 : 0);
-    if (depth && ansi_line_start_quote_prefix_indent(impl) + depth * 2 >= impl->opts.width - impl->opts.margin_left) {
+    if (ansi_pre_code_quote_fills_line(impl)) {
         /* Repeating these markers would leave no column for code. */
         if (ansi_emit_plain_newline(impl, sink) != 0) return -1;
     } else {
@@ -11167,8 +11176,9 @@ int ansi_finish_heading_end(mdf_impl *impl, mdf_sink *sink)
 
 int ansi_resolve_emphasis_line_end(mdf_impl *impl, mdf_sink *sink)
 {
-    /* The next source line cannot be adjacent to a completed link or
-     * code span, even if a quote synthesizes its own separator. */
+    /* A synthetic separator breaks adjacency just like a literal space.
+     * Surplus closer suppression only applies within the same run. */
+    if (impl->inline_emph_nested_close_count < 0) ansi_clear_nested_emphasis(impl);
     if (impl->inline_emph_streaming == ANSI_EMPH_AFTER_ITEM) impl->inline_emph_streaming = 2;
     if (ansi_resolve_trailing_escape(impl, sink) != 0) return -1;
     return ansi_inline_flush_streamed_emphasis_closers(impl, sink);
@@ -12675,6 +12685,7 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         impl->pre_code_quote_emitted = impl->quote_open && impl->ansi_pending_space &&
                                        !impl->ansi_pending_space_plain && impl->ansi_prev_char == '>';
         if ((impl->quote_open && impl->ansi_pending_space && impl->ansi_pending_space_plain) ||
+            (impl->pre_code_quote_emitted && ansi_pre_code_quote_fills_line(impl)) ||
             (impl->list_item_open && impl->ansi_col > ansi_current_rendered_prefix_width(impl)) ||
             (impl->opts.width > 0 && impl->ansi_col && !ansi_pre_code_content_limit(impl))) {
             if (ansi_write_newline(impl, sink) != 0) return -1;

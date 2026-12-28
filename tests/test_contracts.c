@@ -5914,7 +5914,7 @@ static int test_literal_code_token_levels(void)
 
 static int test_repeated_quoted_code(void)
 {
-    static const char *const quotes[] = {"> ", "> > ", "  > ", "  >   > "};
+    static const char *const quotes[] = {"> ", "> > ", "  > ", "  >   > ", "> > > ", "> > > > ", "> > > > > "};
     static const char *const lines[] = {"one.two.three.four", "foo", "aaaaaaaaaaaaaa",
                                        "     abc/def", "a.界界/xyz", "> one.two.three.four"};
     mdf_options opts;
@@ -5938,7 +5938,7 @@ static int test_repeated_quoted_code(void)
             for (margin = 0; margin < 2; margin++) {
                 opts.margin_left = 2 * margin;
                 opts.margin_right = margin;
-                for (opts.width = 6; opts.width <= 22; opts.width++) {
+                for (opts.width = 3 + opts.margin_left + opts.margin_right; opts.width <= 22; opts.width++) {
                     size_t half;
 
                     fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, input, 4096, &whole) == MDF_OK, input);
@@ -10655,6 +10655,48 @@ static int check_html_heading_links(const char *input, const char *start, const 
     return 0;
 }
 
+static int test_html_table_links(void)
+{
+    static const char markdown[] =
+        "| [a **bold** label](url) | Right |\n"
+        "| --- | --- |\n"
+        "| [a **b**](u)[**c**](u) | [d *e* f](v) after |\n";
+    static const mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
+    static const size_t fragments[] = {1, 2, 7, sizeof(markdown) - 1};
+    mdf_options opts;
+    capture cap;
+    capture whole;
+    size_t i;
+    size_t j;
+    int boring;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    for (i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        opts.table_buffer_mode = modes[i];
+        for (boring = 0; boring <= 1; boring++) {
+            opts.boring = boring;
+            fails += expect(render_capture(MDF_FORMAT_HTML, &opts, markdown, 4096, &whole) == MDF_OK &&
+                            !whole.failed, "HTML table links render from source");
+            for (j = 0; j < sizeof(fragments) / sizeof(fragments[0]); j++) {
+                fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, markdown, fragments[j], &cap) == MDF_OK &&
+                                !cap.failed, "HTML table links render");
+                fails += expect(count_text(cap.out, "<a href=\"url\">") == 1 &&
+                                count_text(cap.out, "<a href=\"u\">") == 2 &&
+                                count_text(cap.out, "<a href=\"v\">") == 1 &&
+                                count_text(cap.out, "</a>") == 4, "one anchor per table link across style changes");
+                fails += expect_contains(cap.out, ">b</span></a><a href=\"u\">", "equal destinations keep separate labels");
+                fails += expect_capture_writes_equal(&cap, &whole, "HTML table link writes agree across feed sizes");
+                capture_free(&cap);
+            }
+            capture_free(&whole);
+        }
+    }
+    return fails;
+}
+
 static int test_html_heading_links(void)
 {
     static const char *const quotes[] = {"", "> ", "> > "};
@@ -10769,6 +10811,7 @@ static int test_html_inline_boundaries(void)
 {
     static const char recovery[] = "__See *foo_β* now__ end\n\n"
                                  "**Use *open(* to start** here\n\n"
+                                 "> _one **two _x_ y**\n> **three** four_ done\n\n"
                                  "**`abc` and `def`** plain\n\n"
                                  "*`xyz`* plain\n\n"
                                  "**Use the ` character** then continue\n\n"
@@ -10858,6 +10901,8 @@ static int test_html_inline_boundaries(void)
 
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, recovery, fragments[i], &cap) == MDF_OK,
                         "HTML delimiter recovery renders");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\"> y three</span>",
+                                 "nested strong emphasis restarts after a quoted line break");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">open(</span>"
                                  "<span style=\"color:rgb(229,229,229);font-weight:700;\"> to start</span>"
                                  "<span style=\"color:rgb(220,220,220);\"> here</span>",
@@ -13929,6 +13974,7 @@ int main(int argc, char **argv)
     fails += test_ansi_nested_emphasis_edge_contract();
     fails += test_html_quoted_headings();
     fails += test_html_heading_links();
+    fails += test_html_table_links();
     fails += test_html_prefixed_line_endings();
     fails += test_html_inline_boundaries();
     fails += test_html_blockquote_nested_emphasis_contract();

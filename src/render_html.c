@@ -3005,6 +3005,7 @@ int html_parse_ansi_inline(mdf_impl *impl, html_state *state, const char *src, s
 int html_emit_inline_state(mdf_impl *impl, html_state *state, mdf_sink *sink, int header)
 {
     size_t i;
+    size_t active_link = 0;
 
     for (i = 0; i < state->segment_count; i++) {
         html_segment *seg;
@@ -3029,9 +3030,7 @@ int html_emit_inline_state(mdf_impl *impl, html_state *state, mdf_sink *sink, in
         } else if (seg->bold || seg->italic || seg->underline || seg->fg != -1 || seg->bg != -1) {
             use_span = 1;
         }
-        if (seg->link_len > 0) {
-            if (html_write_open_link_grouped(impl, sink, seg->link, seg->link_len) != 0) return -1;
-        }
+        if (html_select_link(impl, sink, &active_link, seg->link_id, seg->link, seg->link_len) != 0) return -1;
         if (use_span) {
             if (mdf_write_cstr(sink, "<span style=\"") != 0 ||
                 html_write_style_effective(impl, sink, fg, seg->bg, bold, italic, underline, 0) != 0 ||
@@ -3070,11 +3069,8 @@ int html_emit_inline_state(mdf_impl *impl, html_state *state, mdf_sink *sink, in
         if (use_span) {
             if (mdf_write_cstr(sink, "</span>") != 0) return -1;
         }
-        if (seg->link_len > 0) {
-            if (mdf_write_cstr(sink, "</a>") != 0) return -1;
-        }
     }
-    return 0;
+    return html_select_link(impl, sink, &active_link, 0, NULL, 0);
 }
 
 int html_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
