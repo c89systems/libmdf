@@ -4888,6 +4888,7 @@ static int ansi_current_rendered_prefix_width(mdf_impl *impl)
 static void ansi_pre_code_reset_line_state(mdf_impl *impl)
 {
     impl->pre_code_prefix_state = 0;
+    impl->pre_code_quote_emitted = 0;
     impl->pre_code_scanned = 0;
     impl->pre_code_columns = 0;
     impl->pre_code_overlong = 0;
@@ -12448,6 +12449,15 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
             impl->in_paragraph = 1;
         }
         if (token->type == MDF_TOKEN_CODE_TEXT) {
+            mdf_token content;
+
+            if (impl->pre_code_quote_emitted && token->level > 0 && (size_t)token->level <= token->len) {
+                content = *token;
+                content.text += token->level;
+                content.len -= (size_t)token->level;
+                if (!content.len) return 0;
+                token = &content;
+            }
             if (impl->in_pre && impl->opts.width > 0) {
                 return ansi_feed_pre_code(impl, sink, token->text, token->len);
             }
@@ -12560,15 +12570,17 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
         if (ansi_flush_word(impl, sink) != 0) return -1;
         if (ansi_flush_pending_breaks(impl, sink) != 0) return -1;
-        /* A soft continuation after list or quote text cannot join a
-         * code block to the preceding paragraph. Code lines retain
-         * their own literal markers, so use a plain newline here. */
+        ansi_pre_code_reset_line_state(impl);
+        /* A fresh quote has already emitted the marker on this line.
+         * A continued paragraph still needs a newline and the full raw
+         * code prefix. Remember the distinction even on narrow screens. */
+        impl->pre_code_quote_emitted = impl->quote_open && impl->ansi_pending_space &&
+                                       !impl->ansi_pending_space_plain && impl->ansi_prev_char == '>';
         if ((impl->quote_open && impl->ansi_pending_space && impl->ansi_pending_space_plain) ||
             (impl->list_item_open && impl->ansi_col > ansi_current_rendered_prefix_width(impl)) ||
             (impl->opts.width > 0 && impl->ansi_col && !ansi_pre_code_content_limit(impl))) {
             if (ansi_write_newline(impl, sink) != 0) return -1;
         }
-        ansi_pre_code_reset_line_state(impl);
         impl->in_pre = 1;
         return 0;
     case MDF_TOKEN_CODE_BLOCK_END:

@@ -12,6 +12,7 @@ struct parse_state {
     size_t fence_tail_records;
     char fence_tail_byte;
     int fence_close_padding;
+    int fence_quote_len;
     int at_line_start;
     int decided;
     int mode;
@@ -3972,6 +3973,13 @@ static size_t chart_skip_container_prefixes(const char *line, size_t len)
     return table_skip_quote_prefixes(line, len);
 }
 
+/* Opening and closing ticks allow at most three extra spaces.
+ * A list continuation contributes its indent at just one quote depth. */
+static int fence_indent_allowed(size_t spaces, size_t list_indent)
+{
+    return spaces < 4 || (spaces >= list_indent && spaces - list_indent < 4);
+}
+
 static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *out_start)
 {
     size_t i;
@@ -3993,7 +4001,7 @@ static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *o
 
             indent = quotes == impl->fence_list_depth ? impl->fence_list_indent : 0;
             if (spaces < indent && i == ps->prefix_len) return 0;
-            if (spaces < indent || spaces - indent >= 4) return -1;
+            if (!fence_indent_allowed(spaces, indent)) return -1;
         }
         if (i < ps->prefix_len && ps->prefix[i] == '>') {
             if (impl->in_code_block && quotes == impl->fence_quote_depth) {
@@ -4004,6 +4012,7 @@ static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *o
             if (i < ps->prefix_len && ps->prefix[i] == ' ') {
                 i++;
             }
+            ps->fence_quote_len = (int)i;
             continue;
         }
         break;
@@ -4109,7 +4118,13 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
 
     ps->mode = impl->in_chart_block ? 8 : 3;
     start = impl->in_chart_block ? chart_skip_container_prefixes(ps->prefix, ps->prefix_len) : 0;
-    st = emit_fence_text(impl, renderer, sink, ps->prefix + start, ps->prefix_len - start);
+    /* Keep the raw code line intact. The built-in renderer may have
+     * already emitted the opening quote. Identify only its source bytes,
+     * excluding literal > characters and spaces in the code itself. */
+    if (impl->in_code_block && ps->fence_quote_len && mdf_renderer_is_builtin(renderer))
+        st = render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, ps->prefix, ps->prefix_len, ps->fence_quote_len);
+    else
+        st = emit_fence_text(impl, renderer, sink, ps->prefix + start, ps->prefix_len - start);
     if (st == MDF_OK && ps->fence_tail_len > 0) {
         st = replay_fence_tail(ps, impl, renderer, sink);
     }
@@ -4133,14 +4148,7 @@ static int chart_fence_start_matches(mdf_parser_impl *impl, parse_state *ps)
         return 0;
     }
     leading = table_leading_space_prefix(ps->prefix, ps->prefix_len);
-    if (start == leading &&
-        leading >= 4 &&
-        impl->list_visual_continuation_indent == 0 &&
-        impl->prev_quote_depth == 0 &&
-        ps->pending_quote_depth == 0 &&
-        ps->quote_depth == 0) {
-        return 0;
-    }
+    if (!fence_indent_allowed(leading, ps->list_quote_level ? 0 : impl->list_continuation_indent)) return 0;
     content_len = ps->prefix_len - start;
     if (content_len > 3) {
         content_len = 3;
@@ -5384,6 +5392,28 @@ static int format_ordered_marker(parse_state *ps, size_t visual_indent, unsigned
     return 1;
 }
 
+static mdf_status start_indented_code(parse_state *ps, mdf_parser_impl *impl,
+                                      mdf_renderer *renderer, mdf_sink *sink)
+{
+    mdf_status st;
+
+    st = flush_pending_list_item_end(impl, renderer, sink);
+    if (st != MDF_OK) return st;
+    impl->ordered_active = 0;
+    if (!impl->in_indent_code) {
+        st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
+        if (st != MDF_OK) {
+            return st;
+        }
+        impl->in_indent_code = 1;
+    }
+    ps->decided = 1;
+    ps->mode = 3;
+    st = render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, ps->prefix + 4, ps->prefix_len - 4, 0);
+    ps->prefix_len = 0;
+    return st;
+}
+
 static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, char c)
 {
     size_t i;
@@ -5500,6 +5530,14 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
                 return st;
             }
         }
+    }
+    /* Four spaces inside a quote start indented code, even when
+     * the first literal character could itself be another marker. */
+    if (ps->pending_quote_depth && ps->prefix[i] == '>' &&
+        !fence_indent_allowed(i, ps->list_quote_level ? 0 : impl->list_continuation_indent)) {
+        st = flush_pending_quote_prefix(ps, renderer, sink, 0);
+        if (st != MDF_OK) return st;
+        return start_indented_code(ps, impl, renderer, sink);
     }
     if (ps->pending_quote_depth > 0 && ps->prefix[i] != '>') {
         if (impl->pending_list_item_end) {
@@ -5820,23 +5858,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         ps->decided = 0;
         return MDF_OK;
     }
-    if (i >= 4 && !indented_list_marker) {
-        st = flush_pending_list_item_end(impl, renderer, sink);
-        if (st != MDF_OK) return st;
-        impl->ordered_active = 0;
-        if (!impl->in_indent_code) {
-            st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
-            if (st != MDF_OK) {
-                return st;
-            }
-            impl->in_indent_code = 1;
-        }
-        ps->decided = 1;
-        ps->mode = 3;
-        st = render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, ps->prefix + 4, ps->prefix_len - 4, 0);
-        ps->prefix_len = 0;
-        return st;
-    }
+    if (i >= 4 && !indented_list_marker) return start_indented_code(ps, impl, renderer, sink);
     if (hashes > 0 && hashes <= 6) {
         if (i + (size_t)hashes == ps->prefix_len) {
             return MDF_OK;

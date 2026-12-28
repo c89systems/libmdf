@@ -5226,6 +5226,12 @@ static int test_table_filter_after_fence(void)
     } cases[] = {
         {"  ```text\n  | Code |\n  | --- |\n  | Raw |\n  ```\n" TABLE_AFTER_FENCE,
          "  | Code |\n  | --- |\n  | Raw |\n"},
+        {"- item\n\n>     ```text\n>     hello\n>     ```\n\n**end**\n\n" TABLE_AFTER_FENCE,
+         "```text\n"},
+        {"> >     ```text\n> >     hello\n> >     ```\n\n**end**\n\n" TABLE_AFTER_FENCE,
+         "```text\n"},
+        {"- item\n\n>    ```text\n> **literal**\n>    ```\n\n" TABLE_AFTER_FENCE,
+         "**literal**\n"},
         {"> text\n```text\n> ```\n**literal**\n```\n" TABLE_AFTER_FENCE,
          "> ```\n**literal**\n"},
         {"> > nested\n````\n> > ````\n**literal**\n````\n" TABLE_AFTER_FENCE,
@@ -5303,6 +5309,8 @@ static int test_table_filter_after_fence(void)
             fails += expect(incremental_capture(&opts, cases[j].markdown, 1, &cap) == MDF_OK &&
                             !cap.failed, "code and table render across fragmented fence boundaries");
             fails += expect_contains(cap.out, cases[j].literal, "only a matching closing fence ends code");
+            if (strstr(cases[j].markdown, "**end**"))
+                fails += expect_contains(cap.out, "\nend\n", "indented ticks do not capture following prose");
             fails += expect_contains(cap.out, table, "table detection resumes outside the code block");
             fails += expect_trace_matches_writes(&cap, "fence boundary traces match their sink writes");
             capture_free(&cap);
@@ -5310,6 +5318,8 @@ static int test_table_filter_after_fence(void)
                             !cap.failed, "HTML renders the same fragmented fence boundaries");
             if (strstr(cases[j].literal, "**literal**"))
                 fails += expect_contains(cap.out, "**literal**", "HTML keeps emphasis markers inside the fence");
+            if (strstr(cases[j].markdown, "**end**"))
+                fails += expect_contains(cap.out, ">end</span>", "HTML resumes strong emphasis after indented ticks");
             fails += expect_contains(cap.out, "<table", "HTML resumes table detection after the real closer");
             capture_free(&cap);
         }
@@ -5738,6 +5748,61 @@ static size_t count_text(const char *text, const char *needle)
         text = found + strlen(needle);
     }
     return count;
+}
+
+static int test_quoted_fence_prefixes(void)
+{
+    static const struct {
+        const char *markdown;
+        const char *visible;
+        size_t markers;
+    } cases[] = {
+        {"- item\n\n> ```text\n> hello\n> world\n> ```\n", "- item\n\n> hello\n> world\n", 2},
+        {"> intro\n> > ```\n> > hello\n> > world\n> > ```\n", "> intro\n> > hello\n> > world\n", 5},
+        {"> ```\n>   > hello\n> world\n> ```\n", ">   > hello\n> world\n", 3},
+        {"> ```\n> > hello\n> > world\n> ```\n", "> > hello\n> > world\n", 4},
+        {">     > hello\n", "> > hello\n", 2}
+    };
+    static const int widths[] = {12, 20, 80};
+    mdf_options opts;
+    capture whole;
+    capture fed;
+    int styled;
+    size_t i;
+    size_t j;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (styled = 0; styled <= 1; styled++) {
+            opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            opts.boring = !styled;
+            for (j = 0; j < sizeof(widths) / sizeof(widths[0]); j++) {
+                char *plain;
+
+                opts.width = widths[j];
+                fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, cases[i].markdown, 4096, &whole) == MDF_OK &&
+                                !whole.failed, cases[i].markdown);
+                fails += expect(incremental_capture(&opts, cases[i].markdown, 1, &fed) == MDF_OK && !fed.failed,
+                                cases[i].markdown);
+                plain = whole.out ? strip_ansi(whole.out) : NULL;
+                fails += expect(plain && !strcmp(plain, cases[i].visible), cases[i].markdown);
+                free(plain);
+                fails += expect_capture_writes_equal(&fed, &whole, cases[i].markdown);
+                fails += expect_trace_matches_writes(&whole, cases[i].markdown);
+                fails += expect_trace_matches_writes(&fed, cases[i].markdown);
+                capture_free(&whole);
+                capture_free(&fed);
+            }
+            fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, cases[i].markdown, 1, &fed) == MDF_OK &&
+                            !fed.failed && count_text(fed.out, "&gt;") == cases[i].markers &&
+                            strstr(fed.out, "hello"), cases[i].markdown);
+            capture_free(&fed);
+        }
+    }
+    return fails;
 }
 
 static int expect_adaptive_rows(const capture *cap, size_t rows)
@@ -13580,6 +13645,7 @@ int main(int argc, char **argv)
     fails += test_table_stream_decisions();
     fails += test_fenced_diagrams();
     fails += test_table_utf8_boundaries();
+    fails += test_quoted_fence_prefixes();
     fails += test_table_filter_after_fence();
     fails += test_long_fence_close();
     fails += test_fence_padding_retention_limit();
