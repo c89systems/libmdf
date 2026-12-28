@@ -261,10 +261,12 @@ A possible closing run can cross source fragments.
 Do not interpret embedded links or emphasis.
 Keep code-local whitespace according to its rules.
 
-After closure, punctuation can affect layout.
-A provisional placement can retain the code for this reason.
-Its lifetime ends at the attachment decision.
-A later geometry change can touch only an unresolved placement.
+A matching count remains provisional through the last tick.
+The next non-tick or EOF proves the length of the run.
+A longer or shorter run belongs to the literal payload.
+The byte that confirms closure also decides punctuation attachment.
+Place the code at the current geometry at that boundary.
+Process any unconsumed neighbor in its enclosing context.
 An enclosing emphasis resumes after the code.
 
 ## Links

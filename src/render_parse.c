@@ -3758,15 +3758,15 @@ static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
            p->columns >= lists[p->level + 1].content) p->level++;
     list = lists + p->level;
     if (!p->depth) p->indent = list->padding;
-    /* Four spaces can still lead into a wider list item, but only
-     * while more indentation is possible at this quote depth. */
-    if (p->columns >= 4u + (list->quote_depth == p->depth ? list->content : 0u) &&
-        (ch != ' ' && ch != '\t' && ch != '\r')) return -1;
     if (tf->state && p->depth > tf->quote_prefix && ch != '>' && ch != ' ' && ch != '\t' && ch != '|') {
         p->depth = tf->quote_prefix;
         p->start = p->cell_start;
         return 1;
     }
+    /* Four spaces can still lead into a wider list item, but only
+     * while more indentation is possible at this quote depth. */
+    if (p->columns >= 4u + (list->quote_depth == p->depth ? list->content : 0u) &&
+        (ch != ' ' && ch != '\t' && ch != '\r')) return -1;
     if (ch == '>' && p->start == tf->line_len) return 0;
     if (p->start < tf->line_len) {
         if (ch != '>' && ch != ' ' && ch != '\t' && ch != '|') return 1;
@@ -3779,6 +3779,9 @@ static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
     if (ch == '\t') p->columns += 4 - p->columns % 4;
     if (ch != ' ' && ch != '\t' && ch != '\r') return 1;
     p->start++;
+    /* A comparison operand can follow arbitrary spacing. Check code
+     * indentation only if the next byte actually selects a container. */
+    if (tf->state && p->depth > tf->quote_prefix) return 0;
     return p->columns >= 4u + list_container(impl, p->depth, SIZE_MAX)->content ? -1 : 0;
 }
 
@@ -4437,7 +4440,7 @@ static mdf_status settle_ansi_word(mdf_renderer *renderer, mdf_sink *sink, char 
     if (render->format != MDF_FORMAT_ANSI) return MDF_OK;
     /* A tab belongs to an ordinary layout word, but it rules out
      * punctuation attached to a closed code span or link. */
-    if (boundary == '\t' && !render->placement.kind) return MDF_OK;
+    if (boundary == '\t' && !render->placement.kind && render->inline_mode != ANSI_CODE) return MDF_OK;
     if (ansi_emit_space_boundary_word(render, sink) < 0)
         return mdf_renderer_fail_from_impl(renderer, render, "sink write failed");
     return MDF_OK;

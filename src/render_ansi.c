@@ -119,6 +119,7 @@ static int ansi_resolve_empty_nested_run(mdf_impl *impl, mdf_sink *sink, int bou
 static int inline_emphasis_punctuation(unsigned long cp);
 static int inline_emphasis_boundary(unsigned long cp);
 static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink);
+static int ansi_finish_inline_code(mdf_impl *impl, mdf_sink *sink, char next);
 static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim);
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink);
 static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink, int after_item);
@@ -3164,7 +3165,7 @@ static void ansi_capture_pending_state(mdf_impl *impl, mdf_ansi_pending_state *s
 static void ansi_restore_pending_state(mdf_impl *impl, const mdf_ansi_pending_state *state);
 
 static int ansi_store_placement(mdf_impl *impl, const char *text, size_t len,
-                                mdf_placement_kind kind, const mdf_ansi_pending_state *origin)
+                                mdf_placement_kind kind)
 {
     mdf_ansi_placement *p;
 
@@ -3183,8 +3184,7 @@ static int ansi_store_placement(mdf_impl *impl, const char *text, size_t len,
     if (len) memcpy(p->text, text, len);
     p->len = len;
     p->kind = kind;
-    if (origin) p->origin = *origin;
-    else ansi_capture_pending_state(impl, &p->origin);
+    ansi_capture_pending_state(impl, &p->origin);
     impl->ansi_pending_emit_start_col = p->origin.col;
     return 0;
 }
@@ -4249,8 +4249,16 @@ static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, unsigned long
     return ansi_inline_close_streamed_emphasis(impl, sink);
 }
 
+/* Test only after a non-tick or a structural boundary. Equal length
+ * mid-run is still ambiguous, even at the end of a feed. */
+static int ansi_code_run_matches(const mdf_impl *impl)
+{
+    return impl->inline_mode == ANSI_CODE && impl->inline_code_pending_ticks == impl->inline_code_delim_len;
+}
+
 static int ansi_resolve_inline_boundary(mdf_impl *impl, mdf_sink *sink)
 {
+    if (ansi_code_run_matches(impl) && ansi_finish_inline_code(impl, sink, '\0') < 0) return -1;
     if (impl->ansi_emph_utf8_len && ansi_finish_emph_utf8(impl, sink) != 0) return -1;
     if (impl->ansi_emph_marker_pending && ansi_resolve_emph_marker(impl, sink, ' ') != 0) return -1;
     if (impl->inline_mode == ANSI_EMPHASIS && ansi_resolve_nested_run(impl, sink, ' ') != 0) return -1;
@@ -4967,12 +4975,9 @@ static int ansi_emit_inline_code_wrap_newline(mdf_impl *impl, mdf_sink *sink)
 
 enum { ANSI_EMPH_AFTER_ITEM = 3, ANSI_EMPH_IN_CODE };
 
-/* During resize the closer has already restored the delimiter context,
- * but an undecided code span still inherits the enclosing style. */
 static int ansi_code_in_emphasis(const mdf_impl *impl)
 {
-    return impl->inline_emph_streaming == ANSI_EMPH_IN_CODE ||
-           impl->inline_emph_streaming == ANSI_EMPH_AFTER_ITEM;
+    return impl->inline_emph_streaming == ANSI_EMPH_IN_CODE;
 }
 
 static const char *ansi_inline_code_style(mdf_impl *impl, char *buf, size_t cap)
@@ -5686,7 +5691,7 @@ static int ansi_restore_emphasis_code(mdf_impl *impl, mdf_sink *sink)
 
 static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
 {
-    if (impl->inline_emph_streaming == ANSI_EMPH_IN_CODE &&
+    if (impl->inline_emph_streaming == ANSI_EMPH_IN_CODE && !ansi_code_run_matches(impl) &&
         ansi_restore_emphasis_code(impl, sink) != 0) return -1;
     /* At a block boundary even an unclosed label belongs to the URL.
      * Return its undecided bytes (including a trailing escape) first.
@@ -7394,7 +7399,7 @@ static int ansi_queue_link_fallback(mdf_impl *impl, mdf_sink *sink, const char *
         mdf_impl_mark_oom(impl);
         return -1;
     }
-    if (ansi_store_placement(impl, url, url_len, ANSI_LINK_FALLBACK, NULL) != 0) {
+    if (ansi_store_placement(impl, url, url_len, ANSI_LINK_FALLBACK) != 0) {
         mdf_impl_mark_oom(impl);
         return -1;
     }
@@ -7699,7 +7704,7 @@ static int ansi_emit_autolink_text(mdf_impl *impl, mdf_sink *sink, const char *t
             return -1;
         }
         ansi_pending_emit_clear(impl);
-        if (ansi_store_placement(impl, text, text_len, ANSI_LINK_AUTOLINK, NULL) != 0 ||
+        if (ansi_store_placement(impl, text, text_len, ANSI_LINK_AUTOLINK) != 0 ||
             ansi_capture_autolink(impl, text, fit) != 0) {
             impl->ansi_pending_inline_style = saved_pending_inline_style;
             impl->ansi_active_inline_style = saved_active_inline_style;
@@ -7890,8 +7895,7 @@ static int ansi_prepare_code_space(mdf_impl *impl, mdf_sink *sink, const char *c
 static int ansi_capture_inline_code_wrapped(mdf_impl *impl,
                                             const char *code,
                                             size_t code_len,
-                                            int leading_space,
-                                            int recompute_placement)
+                                            int leading_space)
 {
     ansi_pending_emit_sink pending;
     mdf_sink capture_sink;
@@ -7909,17 +7913,6 @@ static int ansi_capture_inline_code_wrapped(mdf_impl *impl,
     saved_trace = impl->opts.write_trace;
     impl->opts.write_trace.userdata = NULL;
     impl->opts.write_trace.emit = NULL;
-    if (recompute_placement && impl->ansi_pending_space) {
-        leading_space = 0;
-        if (ansi_prepare_code_space(impl, &capture_sink, code, code_len, &leading_space) != 0) {
-            impl->opts.write_trace = saved_trace;
-            if (pending.oom) {
-                mdf_impl_mark_oom(impl);
-            }
-            ansi_pending_emit_clear(impl);
-            return -1;
-        }
-    }
     if (leading_space) {
         if (ansi_pending_emit_append(impl, " ", 1) != 0) {
             impl->opts.write_trace = saved_trace;
@@ -7960,6 +7953,24 @@ static int ansi_capture_inline_code_wrapped(mdf_impl *impl,
     return 0;
 }
 
+static const char *ansi_code_payload(const mdf_impl *impl, size_t *len)
+{
+    size_t i;
+    const char *code;
+
+    code = impl->inline_code;
+    *len = impl->inline_code_len;
+    if (*len >= 3 && code[0] == ' ' && code[*len - 1] == ' ') {
+        for (i = 1; i + 1 < *len; i++) {
+            if (code[i] != ' ') {
+                *len -= 2;
+                return code + 1;
+            }
+        }
+    }
+    return code;
+}
+
 int ansi_reflow_placement(mdf_impl *impl, size_t trailing_cols)
 {
     ansi_pending_emit_sink pending;
@@ -7969,16 +7980,26 @@ int ansi_reflow_placement(mdf_impl *impl, size_t trailing_cols)
     int rc;
     int wrapped;
 
+    if (ansi_code_run_matches(impl)) {
+        const char *code;
+        char style[160];
+        size_t len;
+
+        /* A wider line can turn an elided span into one full write.
+         * Reserve its capacity without deciding whether the run ends. */
+        code = ansi_code_payload(impl, &len);
+        if (!ansi_word_fits_here(impl, visible_cols(code, len), impl->ansi_pending_space)) return 0;
+        if (MDF_ANSI_STYLED(impl)) {
+            len += strlen(ansi_inline_code_style(impl, style, sizeof(style)));
+            if (impl->quote_text_open || impl->ansi_pending_style_reset) len += 4;
+        }
+        return mdf_emit_buffer_reserve(impl, len);
+    }
     if (!impl->ansi_pending_emit_valid || !impl->placement.kind) return 0;
     placement = impl->placement;
     /* Fragment destinations are indivisible and independent of width. */
     if (placement.kind == ANSI_LINK_FALLBACK && placement.len && placement.text[0] == '#') return 0;
     ansi_restore_pending_state(impl, &placement.origin);
-    if (placement.kind == ANSI_INLINE_CODE) {
-        rc = ansi_capture_inline_code_wrapped(impl, placement.text, placement.len, 0, 1);
-        if (!rc) impl->placement = placement;
-        return rc;
-    }
     ansi_pending_emit_clear_output(impl);
     pending.impl = impl;
     pending.oom = 0;
@@ -8036,30 +8057,12 @@ static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
     const char *prefix;
     const char *code;
     size_t code_len;
-    size_t i;
     mdf_text_view merged;
-    int trim_padding;
     int use_wrapped_code;
     int capture_leading_space;
     int had_word;
-    mdf_ansi_pending_state pending_code_state;
 
-    code = impl->inline_code;
-    code_len = impl->inline_code_len;
-    memset(&pending_code_state, 0, sizeof(pending_code_state));
-    trim_padding = 0;
-    if (code_len >= 3 && code[0] == ' ' && code[code_len - 1] == ' ') {
-        for (i = 1; i + 1 < code_len; i++) {
-            if (code[i] != ' ') {
-                trim_padding = 1;
-                break;
-            }
-        }
-    }
-    if (trim_padding) {
-        code++;
-        code_len -= 2;
-    }
+    code = ansi_code_payload(impl, &code_len);
     use_wrapped_code = impl->opts.width > 0;
     capture_leading_space = 0;
     if (impl->format == MDF_FORMAT_HTML && impl->inline_outer_paren_pending) {
@@ -8091,9 +8094,6 @@ static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
     if (had_word) {
         if (ansi_flush_word_reserved(impl, sink, code_len) != 0) return -1;
     }
-    if (use_wrapped_code && code_len > 0) {
-        ansi_capture_pending_state(impl, &pending_code_state);
-    }
     if (!had_word && use_wrapped_code) {
         if (ansi_prepare_code_space(impl, sink, code, code_len, &capture_leading_space) != 0) return -1;
     } else if (!had_word && ansi_flush_pending_space_for(impl, sink, code_len) != 0) {
@@ -8101,31 +8101,7 @@ static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
     }
     if (use_wrapped_code) {
         if (impl->inline_outer_paren_pending && ansi_ensure_left_margin(impl, sink) != 0) return -1;
-        if (code_len > 0) {
-            int saved_space;
-            int saved_space_no_split;
-            int saved_space_plain;
-
-            /* The snapshot begins after every prefix that has reached the
-             * sink, including a left margin required by an outer parenthesis. */
-            saved_space = pending_code_state.space;
-            saved_space_no_split = pending_code_state.space_no_split;
-            saved_space_plain = pending_code_state.space_plain;
-            ansi_capture_pending_state(impl, &pending_code_state);
-            if (capture_leading_space) {
-                /* This separator belongs to the pending decision rather than
-                 * the sink-visible prefix captured above. */
-                pending_code_state.space = saved_space;
-                pending_code_state.space_no_split = saved_space_no_split;
-                pending_code_state.space_plain = saved_space_plain;
-            }
-        }
-        if (code_len > 0 &&
-            ansi_capture_inline_code_wrapped(impl, code, code_len,
-                                             capture_leading_space, 0) != 0) return -1;
-        if (code_len > 0 &&
-            ansi_store_placement(impl, code, code_len, ANSI_INLINE_CODE, &pending_code_state) != 0) return -1;
-        return 0;
+        return code_len ? ansi_capture_inline_code_wrapped(impl, code, code_len, capture_leading_space) : 0;
     }
     prefix = MDF_ANSI_STYLED(impl) ? ansi_inline_code_style(impl, style, sizeof(style)) : "";
     if (impl->format == MDF_FORMAT_HTML) {
@@ -9650,20 +9626,28 @@ static void ansi_begin_inline_code_open(mdf_impl *impl)
     impl->inline_code_pending_ticks = 0;
 }
 
-static int ansi_finish_inline_code(mdf_impl *impl, mdf_sink *sink)
+/* The byte proving the close also decides punctuation attachment.
+ * Geometry can change while counting ticks, never during this call.
+ * No copy of the code is needed for a future placement. */
+static int ansi_finish_inline_code(mdf_impl *impl, mdf_sink *sink, char next)
 {
+    int emphasis;
+    int attach;
+
     if (ansi_inline_emit_code(impl, sink) != 0) return -1;
-    impl->inline_mode = ANSI_TEXT;
+    emphasis = impl->inline_emph_streaming == ANSI_EMPH_IN_CODE;
+    impl->inline_mode = emphasis ? ANSI_EMPHASIS : ANSI_TEXT;
     impl->inline_code_len = 0;
     impl->inline_code_delim_len = 0;
     impl->inline_code_pending_ticks = 0;
-    if (impl->inline_emph_streaming != ANSI_EMPH_IN_CODE) return 0;
-    /* A movable code span and its separator still depend on the next
-     * character. All other code commits at the closing backtick. */
-    if (!impl->ansi_pending_emit_leading_space && ansi_flush_pending_emit(impl, sink) != 0) return -1;
-    impl->inline_mode = ANSI_EMPHASIS;
-    ansi_note_emphasis_item(impl, ANSI_EMPH_LEFT_TEXT);
-    return ansi_resume_outer_style(impl, NULL);
+    attach = impl->ansi_pending_emit_valid && ansi_attached_punct_char(next) &&
+             (!emphasis || impl->ansi_pending_emit_leading_space);
+    if (emphasis) {
+        ansi_note_emphasis_item(impl, attach ? ANSI_EMPH_LEFT_PUNCT : ANSI_EMPH_LEFT_TEXT);
+        if (ansi_resume_outer_style(impl, NULL) != 0) return -1;
+    }
+    if (!attach) return ansi_flush_pending_emit(impl, sink);
+    return ansi_emit_pending_code_with_punct(impl, sink, next) == 0 ? 1 : -1;
 }
 
 static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim)
@@ -9903,15 +9887,6 @@ process_inline_input:
         }
         after_item = impl->inline_emph_streaming == ANSI_EMPH_AFTER_ITEM;
         if (after_item) impl->inline_emph_streaming = 2;
-        if (after_item && ansi_placement_is(impl, ANSI_INLINE_CODE)) {
-            if (ansi_resume_outer_style(impl, NULL) != 0) return -1;
-            if (impl->ansi_pending_emit_leading_space && ansi_attached_punct_char(c)) {
-                if (ansi_emit_pending_code_with_punct(impl, sink, c) != 0) return -1;
-                ansi_note_emphasis_item(impl, ANSI_EMPH_LEFT_PUNCT);
-                continue;
-            }
-            if (ansi_flush_pending_emit(impl, sink) != 0) return -1;
-        }
         /* A punctuation decision can emit the prefix here. Its marker
          * still touches that prefix even after word storage is empty. */
         after_punctuation = impl->ansi_punct_pending == ANSI_PUNCT_QUOTE_ASCII ||
@@ -10002,13 +9977,6 @@ process_inline_input:
             if (ansi_flush_pending_autolink_emit(impl, sink) != 0) return -1;
         }
         if (impl->inline_mode == ANSI_TEXT) {
-            if (impl->ansi_pending_emit_valid) {
-                if (ansi_attached_punct_char(c)) {
-                    if (ansi_emit_pending_code_with_punct(impl, sink, c) != 0) return -1;
-                    continue;
-                }
-                if (ansi_flush_pending_emit(impl, sink) != 0) return -1;
-            }
             if (ansi_handle_pending_wrapped_link_fallback_char(impl, sink, c, &consumed) != 0) return -1;
             if (consumed) {
                 continue;
@@ -10179,8 +10147,11 @@ reprocess_inline_char:
         case ANSI_CODE:
             if (c == '`') {
                 if (impl->inline_mode == ANSI_CODE_OPEN) impl->inline_code_delim_len++;
-                else if (++impl->inline_code_pending_ticks == impl->inline_code_delim_len &&
-                         ansi_finish_inline_code(impl, sink) != 0) return -1;
+                else impl->inline_code_pending_ticks++;
+            } else if (ansi_code_run_matches(impl)) {
+                consumed = ansi_finish_inline_code(impl, sink, c);
+                if (consumed < 0) return -1;
+                if (!consumed) goto process_inline_input;
             } else if (c == '\n') {
                 if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
             } else {
@@ -12535,7 +12506,7 @@ mdf_status mdf_renderer_begin_internal(mdf_renderer *self, mdf_sink *sink)
 static mdf_status html_renderer_finish_flush_ansi_tail(mdf_renderer *self, mdf_impl *impl, mdf_sink *sink)
 {
     if (!(impl->ansi_col > 0 || impl->ansi_pending_space || impl->word.len > 0 ||
-          impl->ansi_escape_pending || impl->inline_emph_pending)) {
+          impl->inline_mode != ANSI_TEXT || impl->ansi_escape_pending || impl->inline_emph_pending)) {
         return MDF_OK;
     }
     if (html_bridge_run_ansi_newline(self, sink) != 0) {

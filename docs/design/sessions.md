@@ -220,8 +220,8 @@ A delivered prefix cannot.
 Store the state once per active placement.
 Retain input specific to its kind separately.
 Use the same field list to save and restore
-code, fallback destinations and autolinks.
-Do not copy a second list of fields for code.
+fallback destinations and autolinks.
+Inline code uses the live cursor when its delimiter resolves.
 
 ### Geometry change with a pending placement
 

@@ -104,9 +104,9 @@ Any bytes needed after return require explicit retention.
 ### Single authority for a pending decision
 
 A pending placement has one pre-decision cursor.
-It can describe a code span or a visible destination.
-The type determines how to recompute the placement.
-Both use the same cursor snapshot.
+An autolink and a visible fallback destination
+use the same cursor snapshot for reflow.
+Inline code keeps its source until the run ends.
 The snapshot contains no durable output handle.
 A consumed decision relinquishes its snapshot.
 

@@ -4014,28 +4014,11 @@ int mdf_emit_buffer_reset(mdf_impl *impl)
     return 0;
 }
 
-int mdf_emit_buffer_append(mdf_impl *impl, const char *src, size_t len)
+int mdf_emit_buffer_reserve(mdf_impl *impl, size_t need)
 {
-    size_t need;
     size_t next_cap;
     char *next;
 
-    if (impl == NULL || impl->word_error != MDF_OK || (src == NULL && len != 0)) {
-        return -1;
-    }
-    if (len == 0) {
-        return 0;
-    }
-    if (impl->emit_buf == NULL) {
-        if (mdf_emit_buffer_reset(impl) != 0) {
-            return -1;
-        }
-    }
-    if (len > ((size_t)-1) - impl->emit_len) {
-        mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
-        return -1;
-    }
-    need = impl->emit_len + len;
     if (impl->emit_max_cap > 0 && need > impl->emit_max_cap) {
         mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
         return -1;
@@ -4080,6 +4063,31 @@ int mdf_emit_buffer_append(mdf_impl *impl, const char *src, size_t len)
         impl->emit_using_heap = 1;
         impl->emit_owns_buf = 1;
     }
+    return 0;
+}
+
+int mdf_emit_buffer_append(mdf_impl *impl, const char *src, size_t len)
+{
+    size_t need;
+
+    if (impl == NULL || impl->word_error != MDF_OK || (src == NULL && len != 0)) {
+        return -1;
+    }
+    if (len == 0) {
+        return 0;
+    }
+    if (impl->emit_buf == NULL) {
+        if (mdf_emit_buffer_reset(impl) != 0) {
+            return -1;
+        }
+    }
+    if (len > ((size_t)-1) - impl->emit_len) {
+        mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
+        return -1;
+    }
+    need = impl->emit_len + len;
+    if ((need > impl->emit_cap || need > impl->emit_max_cap) &&
+        mdf_emit_buffer_reserve(impl, need) != 0) return -1;
     memmove(impl->emit_buf + impl->emit_len, src, len);
     impl->emit_len += len;
     return 0;

@@ -2828,7 +2828,7 @@ int html_bridge_run_ansi_newline(mdf_renderer *self, mdf_sink *sink)
 
     impl = (mdf_impl *)self->impl;
     html_bridge_scope_begin(self, sink, &bridge);
-    if ((impl->ansi_escape_pending && ansi_inline_flush_literal(impl, &bridge.sink) != 0) ||
+    if (ansi_inline_flush_literal(impl, &bridge.sink) != 0 ||
         ansi_write_newline(impl, &bridge.sink) != 0) {
         html_bridge_scope_end(&bridge);
         return -1;
@@ -2998,11 +2998,7 @@ int html_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
             return 0;
         }
     }
-    if (token->type == MDF_TOKEN_NEWLINE && token->level < 0) {
-        if (ansi_write_token(self, token, &discard_sink) != 0) {
-            return -1;
-        }
-        return 0;
-    }
+    /* A soft list newline can settle preceding inline syntax. The
+     * renderer suppresses the break itself, but its output is real. */
     return html_bridge_run_token(self, sink, token);
 }

@@ -263,9 +263,10 @@ A retained closing delimiter can wait for a neighbor.
 The neighbor can affect whether code moves
 to a fresh line with punctuation.
 
-Keep the pre-placement cursor with the code.
-A geometry setter can recompute that decision.
-It cannot emit a speculative separator.
+Keep the cursor at the last committed output.
+A geometry setter checks capacity for a fitting span
+when the current tick count could end it.
+It cannot close the run or emit a speculative separator.
 If the code consumes an adjacent opening parenthesis,
 retain the same visible ordering on reflow.
 

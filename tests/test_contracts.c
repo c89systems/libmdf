@@ -1763,6 +1763,10 @@ static int test_line_boundaries(void)
                         "+------+-------+\n| expr | value |\n+------+-------+\n| >> 2 | right |\n| << 2 | left  |\n+------+-------+\n") ||
                     check_line_boundary(&opts, "> | x | y |\n> |---|---|\n> >> 2 | r\n> > 5 | l",
                         "> +------+---+\n> | x    | y |\n> +------+---+\n> | >> 2 | r |\n> | > 5  | l |\n> +------+---+\n") ||
+                    check_line_boundary(&opts, "| expr | value |\n| --- | --- |\n>     2 | right\n< 2 | left",
+                        "+------+-------+\n| expr | value |\n+------+-------+\n| > 2  | right |\n| < 2  | left  |\n+------+-------+\n") ||
+                    check_line_boundary(&opts, "> | x | y |\n> |---|---|\n> >>\t2 | r\n> >     5 | l",
+                        "> +-----+---+\n> | x   | y |\n> +-----+---+\n> | >>\t2 | r |\n> | > 5 | l |\n> +-----+---+\n") ||
                     check_line_boundary(&opts, "| a |\n|---|\n| b |\n>     | *hi* |\n> | more |",
                         "+---+\n| a |\n+---+\n| b |\n+---+\n> | *hi* |\n\n> | more |\n") ||
                     check_line_boundary(&opts, "| a |\n|---|\n| b |\n> \t| *hi* |\n> | more |",
@@ -2912,7 +2916,9 @@ static int test_wrap_progress(void)
                 /* The same nine usable columns must fit both path segments
                  * regardless of how many margin columns surround them. */
                 if (columns[c] >= 9 &&
-                    (check_wrap_progress(&opts, "- `(abc)/foo/bar`\n\nEND", "-(abc)/foo/barEND") ||
+                    (check_wrap_progress(&opts, "**Use ``a```b`` here**\n\nEND", "Usea```bhereEND") ||
+                     check_wrap_progress(&opts, "*Use `a``b` here*\n\nEND", "Usea``bhereEND") ||
+                     check_wrap_progress(&opts, "- `(abc)/foo/bar`\n\nEND", "-(abc)/foo/barEND") ||
                      check_wrap_progress(&opts, "- `[abc]/foo/bar`\n\nEND", "-[abc]/foo/barEND") ||
                      check_wrap_progress(&opts, "- `{abc}/foo/bar`\n\nEND", "-{abc}/foo/barEND"))) return 1;
                 if (check_wrap_progress(&opts, "**Use _**[docs](url) next\n\nEND",
@@ -8799,7 +8805,7 @@ static int test_manual_inline_boundaries(int styled)
         "example.com?next=xyz", "abc/d?efgh", "abc/d?ef&am", "abc/d?ef\\",
         "abc/d?ef*", "a*b*cde", "foo:*", "foo:**", "foo:/*", "foo:/",
         "[unfinished", "word&am", "(", "hello!\342\200", "*[broken", "**<broken",
-        "*hello world**"
+        "*hello world**", "``a```b``", "``a```"
     };
     static const char *const query_writes[][3] = {
         {"example.com?", "next=xyz", "\n"},
@@ -11756,6 +11762,10 @@ static int test_html_blockquote_nested_emphasis_contract(void)
                              "font-weight:700;font-style:italic;\">production executive",
                              "html quoted mid-line strong keeps bold italic style");
     capture_free(&cap);
+    st = render_capture(MDF_FORMAT_HTML, &opts, "**Use ``a```b`` here**\n\n- ``a```b``\n", 1, &cap);
+    fails += expect(st == MDF_OK && cap.out && count_text(cap.out, ">a```b</span>") == 2,
+                    "HTML code preserves longer runs inside emphasis and at list line endings");
+    capture_free(&cap);
     st = render_capture(MDF_FORMAT_HTML, &opts, "*Use:**bold** here*\n\n**See _https://example.com_.** Done\n\n"
                         "***2 * 3 = 6***\n\n*Use:***both*** now*\n\n**Note:***important*** text**\n\n"
                         "_Note:_important_, please_\n\n*foo.*`code` end\n\n*foo.*<https://bar> end\n\n"
@@ -12052,7 +12062,7 @@ static int test_inline_layout_decisions(void)
          {"code", " ", "next", "\n"}, 0, 1, 4},
         {"`code`", ".", " next", 16, 0, 0, 0,
          {"code", ".", " ", "next", "\n"}, 0, 2, 5},
-        {"**See (**``[a](link)`", "`", "**) now** end", 80, 0, 0, 1,
+        {"**See (**``[a](link)``", "*", "*) now** end", 80, 0, 0, 1,
          {"\033[1m\033[1;37mSee", " ", "(", "\033[0m\033[35m[a](link)",
           "\033[0m\033[1m\033[1;37m)", " ", "now", "\033[0m ", "end", "\n"}, 3, 4, 10},
         {"([hello](a)", ")", "", 8, 2, 1, 1,
@@ -12556,6 +12566,8 @@ static int test_runtime_geometry_margin_transition_matrix(void)
         {"alpha\n\n", "beta\n", "alpha\n\n  beta\n", 0, 2},
         {"alpha ", "beta\n\nnext\n", "alpha beta\n\n  next\n", 0, 2},
         {"alpha\n\nbeta ", "tail\n\nnext\n", "alpha\n\nbeta tail\n\n  next\n", 0, 2},
+        {"alpha\n\nbeta ``a``", "`b`` tail\n\nnext\n",
+         "alpha\n\nbeta a```b tail\n\n  next\n", 0, 2},
         {"alpha\n\nbeta `code`", " tail\n\nnext\n",
          "alpha\n\nbeta code tail\n\n  next\n", 0, 2},
         {"alpha\n\nbeta <https://example.com>", " tail\n\nnext\n",
@@ -14000,6 +14012,10 @@ static int test_inline_token_splits(void)
         {"__look *(_“word”_) this* bar__ end", "look (“word”) this bar end\n"},
         {"**look _(*$10*) this_ bar** end", "look ($10) this bar end\n"},
         {"**Use the ` character** then continue", "Use the ` character then continue\n"},
+        {"**Use ``a```b`` here**", "Use a```b here\n"},
+        {"*Use `a``b` here*", "Use a``b here\n"},
+        {"``a```b``", "a```b\n"},
+        {"See ``a```", "See ``a```\n"},
         {"*Use ``incomplete` ticks* end", "Use ``incomplete` ticks end\n"},
         {"*a ``b* foo(`test", "a ``b foo(`test\n"},
         {"*a ``b* https://x/[a`bc`]d foo", "a ``b https://x/[a`bc`]d foo\n"},
@@ -14511,8 +14527,8 @@ static int test_spooled_emphasis_suffix_contract(void)
 
 static int test_token_escape_finish(mdf_format format)
 {
-    static const char *const inputs[] = {"\\", "abc\\", "(\\", "http:/\\", "(\\*)", "http:/\\*"};
-    static const char *const literal[] = {"\\", "abc\\", "(\\", "http:/\\", "(*)", "http:/*"};
+    static const char *const inputs[] = {"\\", "abc\\", "(\\", "http:/\\", "(\\*)", "http:/\\*", "``a```b``"};
+    static const char *const literal[] = {"\\", "abc\\", "(\\", "http:/\\", "(*)", "http:/*", "a```b"};
     mdf_options opts;
     mdf *r;
     mdf_sink sink;

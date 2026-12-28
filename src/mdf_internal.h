@@ -78,8 +78,7 @@ typedef struct mdf_ansi_pending_state {
 typedef enum mdf_placement_kind {
     ANSI_PLACEMENT_NONE,
     ANSI_LINK_AUTOLINK,
-    ANSI_LINK_FALLBACK,
-    ANSI_INLINE_CODE
+    ANSI_LINK_FALLBACK
 } mdf_placement_kind;
 
 typedef struct mdf_ansi_placement {
@@ -431,6 +430,7 @@ void mdf_sink_callback_guard_init(mdf_sink_callback_guard *guard,
 int mdf_emit_all(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len);
 int mdf_emit_cstr(mdf_impl *impl, mdf_sink *sink, const char *src);
 int mdf_emit_buffer_reset(mdf_impl *impl);
+int mdf_emit_buffer_reserve(mdf_impl *impl, size_t need);
 int mdf_emit_buffer_append(mdf_impl *impl, const char *src, size_t len);
 int mdf_emit_buffer_append_cstr(mdf_impl *impl, const char *src);
 int mdf_emit_buffer_commit(mdf_impl *impl, mdf_sink *sink);
