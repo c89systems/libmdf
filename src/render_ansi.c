@@ -2373,10 +2373,18 @@ int ansi_emit_quote_blank_newline(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
+void ansi_defer_list_quote_blank(mdf_impl *impl)
+{
+    int indent;
+
+    indent = ansi_line_start_quote_prefix_indent(impl);
+    if (indent > 0) impl->pending_list_quote_blank_indent = indent < 4 ? 4 : indent;
+}
+
 static int ansi_emit_list_quote_blank(mdf_impl *impl, mdf_sink *sink)
 {
     if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
-    if (impl->pending_list_quote_blank_indent > 0) {
+    if (impl->opts.width <= 0 || impl->pending_list_quote_blank_indent < impl->opts.width - impl->ansi_col) {
         size_t i;
         for (i = 0; i < (size_t)impl->pending_list_quote_blank_indent; i++) {
             if (mdf_emit_cstr(impl, sink, " ") != 0) return -1;
@@ -12066,8 +12074,16 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
             if (token->type == MDF_TOKEN_SPACE) return 0;
             if (impl->quote_open && impl->ansi_quoted_list && !impl->in_pre) {
                 ansi_wrap_prefix prefix;
+                int room;
+                size_t extra;
 
-                ansi_plan_wrap_prefix(impl, &prefix);
+                room = impl->opts.width - impl->opts.margin_left - ansi_plan_wrap_prefix(impl, &prefix);
+                /* Only the first continuation carries literal indentation.
+                 * Look no further than the remaining content columns. */
+                if (prefix.list_indent && impl->opts.width > 0 && room > 0 && (size_t)room <= token->len) {
+                    for (extra = 0; extra < (size_t)room && token->text[extra] == ' '; extra++) {}
+                    if (extra == (size_t)room) prefix.list_indent = 0;
+                }
                 if (ansi_flush_pending_space(impl, sink) != 0 ||
                     ansi_write_spaces(impl, sink, prefix.list_indent) != 0) return -1;
             }
@@ -12230,12 +12246,6 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         return ansi_write_chart_token(impl, sink, token);
     case MDF_TOKEN_DOCUMENT_END:
         if (ansi_flush_pre_code_if_active(impl, sink) != 0) return -1;
-        /* An unescaped pipe can split a tag-like <name across cells.
-         * Close it only when the inline parser actually saw an opener.
-         * Numeric comparisons such as <5 and <=5 remain literal. */
-        if (impl->table_cell_mode && impl->inline_mode == ANSI_AUTOLINK && !impl->link_in_emphasis && impl->inline_url_len &&
-            ascii_is_alnum_char(impl->inline_url[0]) && !ascii_is_digit_char(impl->inline_url[0]) &&
-            ansi_inline_emit_autolink(impl, sink) != 0) return -1;
         if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
         return ansi_finish_document_end(impl, sink);
     }

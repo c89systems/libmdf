@@ -1457,7 +1457,18 @@ static int test_line_boundaries(void)
     opts.osc8 = 0;
     for (styled = 0; styled < 2; styled++) {
         opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        opts.width = 14;
+        opts.margin_left = 6;
+        opts.margin_right = 2;
+        if (check_line_boundary(&opts, "- a\n  > q\n\n  > r", "      - a\n        > q\n          >\n        > r\n")) return 1;
+        opts.margin_left = 0;
         opts.margin_right = 1;
+        for (opts.width = 6; opts.width <= 8; opts.width++) {
+            if (check_line_boundary(&opts, "9. a\n1. b  \n     c", opts.width < 8 ?
+                    "9. a\n10. b\n  c\n" : "9. a\n10. b\n      c\n")) return 1;
+        }
+        opts.width = 8;
+        if (check_line_boundary(&opts, "> 9. a\n> 1. b  \n>      c", "> 9. a\n> 10. b\n>   c\n")) return 1;
         opts.width = 7;
         if (check_line_boundary(&opts, "- [x] a  \n  b", "- [x]\na\nb\n") ||
             check_line_boundary(&opts, "- [x] a  \n      b", "- [x]\na\nb\n") ||
@@ -1502,6 +1513,12 @@ static int test_line_boundaries(void)
         opts.width = widths[w];
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            for (pad = 0; pad <= 3; pad++) {
+                sprintf(input, "- a\n  - b\n    > q\n  >%*s\n  > r\n\nend", pad, "");
+                if (check_line_boundary(&opts, input, "- a\n  - b\n    > q\n  >\n  > r\n\nend\n")) return 1;
+                sprintf(input, "- a\n  - b\n    > q\n  >%*s\nend\n\nmore", pad, "");
+                if (check_line_boundary(&opts, input, "- a\n  - b\n    > q\n\nend\n\nmore\n")) return 1;
+            }
             if (check_line_boundary(&opts, "- a\n  > 100. b  \n  text\n  > 9. c\n- d",
                                     "- a\n  > 100. b\n  text\n  > 9. c\n- d\n") ||
                 check_line_boundary(&opts, "1. a\n   > 100. b  \n   text\n   > 9. c\n1. d",
@@ -1855,6 +1872,10 @@ static int test_line_boundaries(void)
                         "> | a |\n\n+---+\n| b |\n+---+\n| c |\n+---+\n\noutside\n") ||
                     check_line_boundary(&opts, "> text\n| b |\n| c |\n\noutside",
                         "> text\n\n+---+\n| b |\n| c |\n+---+\n\noutside\n") ||
+                    check_line_boundary(&opts, "| expr | value |\n| test | x<y",
+                        "+------+-------+\n| expr | value |\n| test | x<y   |\n+------+-------+\n") ||
+                    check_line_boundary(&opts, "| expr | value |\n| x<y | a<b |\n",
+                        "+------+-------+\n| expr | value |\n| x<y  | a<b   |\n+------+-------+\n") ||
                     check_line_boundary(&opts, "| x | y |\n|---|---|\n>=5 | yes\n<5 | no",
                         "+-----+-----+\n| x   | y   |\n+-----+-----+\n| >=5 | yes |\n| <5  | no  |\n+-----+-----+\n") ||
                     check_line_boundary(&opts, "> | h | h |\n> |---|---|\n>x | y\n> z | y\n",
@@ -11553,6 +11574,11 @@ static int test_html_table_links(void)
             fails += expect(render_capture(MDF_FORMAT_HTML, &opts, markdown, 4096, &whole) == MDF_OK &&
                             !whole.failed, "HTML table links render from source");
             for (j = 0; j < sizeof(fragments) / sizeof(fragments[0]); j++) {
+                fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                                    "| expr | value |\n| test | x<y", fragments[j], &cap) == MDF_OK &&
+                                !cap.failed && strstr(cap.out, "x&lt;y</td>"),
+                                "an unterminated comparison in the final cell has no synthetic closer");
+                capture_free(&cap);
                 fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, markdown, fragments[j], &cap) == MDF_OK &&
                                 !cap.failed, "HTML table links render");
                 fails += expect(count_text(cap.out, "<a href=\"url\">") == 1 &&
@@ -11995,6 +12021,12 @@ static int test_html_blockquote_nested_emphasis_contract(void)
                              "<span style=\"color:rgb(220,220,220);\"> text</span>", "HTML triple run splits adjacent styles");
     fails += expect_contains(cap.out, "font-weight:700;\">snake_case</span>", "HTML keeps the identifier intact");
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">world</span>", "HTML nested underscore after space");
+    capture_free(&cap);
+    fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                        "- a\n  - b\n    > q\n  > \n  > r\n\nend", 1, &cap) == MDF_OK &&
+                    !cap.failed && count_text(cap.out, "&gt;") == 3 && strstr(cap.out, ">r</span>") &&
+                    !strstr(strstr(cap.out, ">r</span>"), "&gt;"),
+                    "an explicit blank quote belongs to the dedented item exactly once");
     capture_free(&cap);
     return fails;
 }

@@ -178,9 +178,7 @@ int ansi_finish_list_item(mdf_impl *impl, mdf_sink *sink)
      * task owns the separator between its checkbox and its body. */
     impl->suppress_list_hardbreak_space = 0;
     if (impl->pending_quote_end) {
-        if (impl->quote_prefix_indent > 0 && impl->ansi_wrap_indent > 0 && !impl->ansi_quoted_list) {
-            impl->pending_list_quote_blank_indent = impl->quote_prefix_indent < 4 ? 4 : impl->quote_prefix_indent;
-        }
+        if (impl->ansi_wrap_indent > 0 && !impl->ansi_quoted_list) ansi_defer_list_quote_blank(impl);
         ansi_clear_pending_quote_end_state(impl);
     }
     impl->ansi_wrap_indent = 0;

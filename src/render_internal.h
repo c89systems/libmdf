@@ -145,6 +145,7 @@ int ansi_inline_flush_literal(mdf_impl *impl, mdf_sink *sink);
 int ansi_emit_plain_newline(mdf_impl *impl, mdf_sink *sink);
 int ansi_emit_quote_newline(mdf_impl *impl, mdf_sink *sink);
 int ansi_emit_quote_blank_newline(mdf_impl *impl, mdf_sink *sink);
+void ansi_defer_list_quote_blank(mdf_impl *impl);
 int ansi_finish_heading_end(mdf_impl *impl, mdf_sink *sink);
 int ansi_emit_link_fallback_only(mdf_impl *impl, mdf_sink *sink, const char *url, size_t url_len, int outer_paren_context);
 int ansi_set_pending_list_marker_state(mdf_impl *impl, const char *text, size_t len);

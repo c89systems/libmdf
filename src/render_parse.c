@@ -1466,9 +1466,27 @@ static int table_copy_cell_markdown(mdf_allocator *allocator, const char *src, s
     return 0;
 }
 
+/* Only the table splitter knows whether a literal <x|y> straddles
+ * a separator. An incomplete angle at the end of a cell is ordinary
+ * text unless the adjacent cell contains the matching name and '>'. */
+static int table_split_angle(const char *src, size_t len, size_t remaining)
+{
+    size_t i;
+
+    if (len < 2 || remaining <= len + 2 || src[len] != '|') return 0;
+    i = len;
+    while (i && (table_is_ascii_letter(src[i - 1]) || table_is_ascii_digit(src[i - 1]))) i--;
+    if (!i || i == len || src[i - 1] != '<' || !table_is_ascii_letter(src[i]) ||
+        (i > 1 && !table_is_ascii_whitespace(src[i - 2]))) return 0;
+    i = len + 1;
+    while (i < remaining && (table_is_ascii_letter(src[i]) || table_is_ascii_digit(src[i]))) i++;
+    return i > len + 1 && i < remaining && src[i] == '>';
+}
+
 static int table_render_cell_markdown_to_ansi(mdf_impl *impl,
                                               const char *src,
                                               size_t len,
+                                              size_t remaining,
                                               int osc8,
                                               table_mem_sink *mem)
 {
@@ -1516,6 +1534,12 @@ static int table_render_cell_markdown_to_ansi(mdf_impl *impl,
     tok.len = cell_src_len;
     st = tmp->set_sink(tmp, &sink);
     if (st == MDF_OK) {
+        st = tmp->write_token(tmp, &tok);
+    }
+    if (st == MDF_OK && ((mdf_impl *)tmp->impl)->inline_mode == ANSI_AUTOLINK &&
+        !((mdf_impl *)tmp->impl)->link_in_emphasis && table_split_angle(src, len, remaining)) {
+        tok.text = ">";
+        tok.len = 1;
         st = tmp->write_token(tmp, &tok);
     }
     if (st == MDF_OK) {
@@ -2114,7 +2138,7 @@ static int table_render_cell_ansi(mdf_renderer *renderer, const char *line, size
     memset(out, 0, sizeof(*out));
     table_cell_bounds_clamped(line, len, cell, clamp_tail, &s, &e);
     if (e > s) {
-        if (table_render_cell_markdown_to_ansi(impl, line + s, e - s, impl->opts.osc8, &mem) != 0)
+        if (table_render_cell_markdown_to_ansi(impl, line + s, e - s, len - s, impl->opts.osc8, &mem) != 0)
             return -1;
         if (mem.len && memchr(mem.buf, '\n', mem.len) &&
             table_normalize_ansi_lines(&impl->allocator, &mem.buf, &mem.len, &mem.cap) != 0) {
@@ -2183,7 +2207,7 @@ static int table_render_cell_html(mdf_renderer *renderer, const char *line, size
     impl = (mdf_impl *)renderer->impl;
     save_boring = impl->opts.boring;
     impl->opts.boring = 0;
-    if (table_render_cell_markdown_to_ansi(impl, line + s, e - s, 1, &mem) != 0) {
+    if (table_render_cell_markdown_to_ansi(impl, line + s, e - s, len - s, 1, &mem) != 0) {
         impl->opts.boring = save_boring;
         return -1;
     }
@@ -4289,17 +4313,21 @@ static mdf_status emit_pending_list_item_start(parse_state *ps, mdf_parser_impl 
 
 static mdf_status flush_pending_quote_blank(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int keep_quote)
 {
+    mdf_impl *render;
     mdf_status st;
 
-    if (impl->pending_quote_blank_depth <= 0) {
-        return MDF_OK;
+    if (impl->pending_quote_blank_depth <= 0) return MDF_OK;
+    render = mdf_renderer_is_builtin(renderer) ? (mdf_impl *)renderer->impl : NULL;
+    /* An explicit blank marker supplies the separator itself. A break
+     * from the previous owner cannot follow it into the next paragraph. */
+    if (render) {
+        render->pending_quote_paragraph_separator = 0;
+        render->pending_list_quote_blank_indent = 0;
     }
     if (keep_quote > 0) {
-        if (impl->pending_quote_blank_padding && mdf_renderer_is_builtin(renderer)) {
-            mdf_impl *render;
+        if (render) {
             size_t padding;
 
-            render = (mdf_impl *)renderer->impl;
             padding = fitting_padding(renderer, impl->pending_quote_blank_depth, impl->pending_quote_blank_padding);
             render->quote_prefix_indent = (int)padding + render->opts.margin_left;
         }
@@ -4313,7 +4341,10 @@ static mdf_status flush_pending_quote_blank(parse_state *ps, mdf_parser_impl *im
     impl->pending_quote_blank_depth = 0;
     impl->prev_quote_depth = 0;
     if (keep_quote == 0) {
-        return render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
+        /* A newline inside an open quote repeats its prefix. Outside
+         * the quote the same blank line ends the paragraph instead. */
+        return render_emit(renderer, sink, render && render->pending_quote_end ?
+                           MDF_TOKEN_PARAGRAPH_END : MDF_TOKEN_NEWLINE, NULL, 0, 0);
     }
     return MDF_OK;
 }
@@ -5039,8 +5070,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
             if (render && !list->content) render->quote_prefix_indent = 0;
             if (list->content && !impl->prev_quote_depth &&
                 !(impl->list_boundary && current_list(impl)->quote_depth && render)) {
-                if (render && render->pending_quote_paragraph_separator && render->quote_prefix_indent)
-                    render->pending_list_quote_blank_indent = render->quote_prefix_indent < 4 ? 4 : render->quote_prefix_indent;
+                if (render && render->pending_quote_paragraph_separator) ansi_defer_list_quote_blank(render);
                 st = flush_pending_list_item_end(impl, renderer, sink);
                 if (st != MDF_OK) return st;
                 ps->quote_padding_pending = list->padding;
@@ -5127,7 +5157,9 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         size_t padding;
 
         i = continuation_indent(impl, list, i);
-        padding = fitting_padding(renderer, 0, list->padding);
+        /* Excess source indentation is literal. Drop optional alignment
+         * before it can displace the first content column. */
+        padding = fitting_padding(renderer, 0, list->padding + marker_visual_indent - i) ? list->padding : 0;
         if ((impl->list_boundary == LIST_BLOCK_BREAK || impl->list_boundary == LIST_HARD_BREAK) &&
             i != padding) {
             st = emit_space_prefix(renderer, sink, padding);
