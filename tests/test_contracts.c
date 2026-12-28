@@ -1723,6 +1723,21 @@ static int test_line_boundaries(void)
                         "+-----+-----+\n| x   | y   |\n+-----+-----+\n| >=5 | yes |\n| <5  | no  |\n+-----+-----+\n") ||
                     check_line_boundary(&opts, "> | x | y |\n> |---|---|\n> >=5 | yes\n> >5 | no",
                         "> +-----+-----+\n> | x   | y   |\n> +-----+-----+\n> | >=5 | yes |\n> | >5  | no  |\n> +-----+-----+\n") ||
+                    check_line_boundary(&opts, "| x | y |\n|---|---|\n>>= | r\n<<= | l",
+                        "+-----+---+\n| x   | y |\n+-----+---+\n| >>= | r |\n| <<= | l |\n+-----+---+\n") ||
+                    check_line_boundary(&opts, "> > | x | y |\n>> |---|---|\n> > >>= | r\n>> <<= | l",
+                        "> > +-----+---+\n> > | x   | y |\n> > +-----+---+\n> > | >>= | r |\n> > | <<= | l |\n> > +-----+---+\n") ||
+                    check_line_boundary(&opts, "> 8. first\n>    | A |\n>    |---|\n>    | a |\n> | B |\n> |---|\n> | b |\n> 1. next",
+                        "> 8. first\n>    +---+\n>    | A |\n>    +---+\n>    | a |\n>    +---+\n"
+                        "> +---+\n> | B |\n> +---+\n> | b |\n> +---+\n> 1. next\n") ||
+                    check_line_boundary(&opts, "> 9. a\n> 1. b\n>    | h |\n>    |---|\n>    | x |\n>    after",
+                        "> 9. a\n> 10. b\n>     +---+\n>     | h |\n>     +---+\n>     | x |\n>     +---+\n>     after\n") ||
+                    check_line_boundary(&opts, "9. a\n1. b\n   | h |\n   |---|\n   | x |\n   after",
+                        "9. a\n10. b\n    +---+\n    | h |\n    +---+\n    | x |\n    +---+\n    after\n") ||
+                    check_line_boundary(&opts, "> 100. item\n>     | h |\n>     |---|\n>     | x |",
+                        "> 100. item\n> | h |\n> |---|\n> | x |\n") ||
+                    check_line_boundary(&opts, "> 100. item\n>      | h |\n>      |---|\n>      | x |",
+                        "> 100. item\n>      +---+\n>      | h |\n>      +---+\n>      | x |\n>      +---+\n") ||
                     check_line_boundary(&opts, "> | h |\nnext", "> | h | next\n") ||
                     check_line_boundary(&opts, "> | h |\n", "> | h |\n") ||
                     check_line_boundary(&opts, "| a |\n| b |", "+---+\n| a |\n| b |\n+---+\n") ||
@@ -5530,6 +5545,17 @@ static int test_table_stream_decisions(void)
         fails += expect_output_equals(&cap, "> | a |\n\n+---+\n| b |\n+---+\n| c |\n+---+\n\noutside\n",
                                      "the unquoted table ends lazy quote continuation");
         fails += expect_trace_matches_writes(&cap, "table transition traces match sink writes");
+        capture_free(&cap);
+
+        fails += expect(mdf_reset(inst) == MDF_OK, "reuse renderer for list dedent");
+        fails += feed_bytewise(inst, &sink, &cap, "> 8. a\n>    | A |\n>    |---|\n>    | b |\n> ");
+        fails += expect_output_equals(&cap, modes[i] == MDF_TABLE_BUFFER_ROW ?
+            "> 8. a\n>    +---+\n>    | A |\n>    +---+\n>    | b |\n" : "> 8. a\n",
+            "quote prefix alone leaves the list owner undecided");
+        fails += feed_bytewise(inst, &sink, &cap, "|");
+        fails += expect_output_equals(&cap, "> 8. a\n>    +---+\n>    | A |\n>    +---+\n>    | b |\n>    +---+\n",
+                                     "dedented pipe closes the previous table immediately");
+        fails += expect_trace_matches_writes(&cap, "table dedent traces match sink writes");
         capture_free(&cap);
 
         fails += expect(mdf_reset(inst) == MDF_OK, "reuse renderer for list table");

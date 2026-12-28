@@ -435,6 +435,14 @@ typedef struct table_row {
     size_t len;
 } table_row;
 
+typedef struct table_prefix {
+    size_t start;
+    size_t columns;
+    size_t level;
+    size_t indent;
+    int depth;
+} table_prefix;
+
 typedef struct table_filter {
     mdf_allocator *allocator;
     int state;
@@ -455,7 +463,8 @@ typedef struct table_filter {
     size_t list_depth;
     size_t quote_content_indent;
     int quote_prefix;
-    int remaining_quotes;
+    table_prefix prefix;
+    size_t header_start;
     int has_header;
     int row_streaming;
     size_t row_widths[TABLE_MAX_COLUMNS];
@@ -466,8 +475,6 @@ typedef struct table_filter {
     size_t retained_bytes;
     int retention_limit_exceeded;
 } table_filter;
-
-#define TABLE_FILTER_STATE_PREFIX_PRELUDE 4
 
 static void table_filter_init(table_filter *tf, mdf_allocator *allocator)
 {
@@ -3789,19 +3796,12 @@ static void table_filter_reset_candidate(table_filter *tf)
     tf->state = 0;
 }
 
-/* Compact nested markers and leading pipes are unambiguous in table
- * prefixes. A comparison such as >=5 is cell text. */
-static int table_quote_follower(char c)
-{
-    return c == ' ' || c == '\t' || c == '>' || c == '|';
-}
-
 static size_t skip_container_prefixes(const char *line, size_t len)
 {
     size_t i;
 
     i = table_trim_left(line, 0, len);
-    while (i + 1 < len && line[i] == '>' && table_quote_follower(line[i + 1]))
+    while (i + 1 < len && line[i] == '>' && strchr(" \t>|", line[i + 1]))
         i = table_trim_left(line, i + 1, len);
     return i;
 }
@@ -4014,35 +4014,54 @@ static int fence_prefix(const parse_state *ps, size_t start)
     return len < 3 ? -1 : 1;
 }
 
-/* Walk the header's containers from outside in. After a dedent the
- * skipped item and every quote nested inside it are out of scope.
- * Save the candidate owner without changing the stack until confirmed. */
-static int table_prefix_state(table_filter *tf, mdf_parser_impl *impl)
+/* Scan each line's container once. A compact run of '>' is undecided
+ * until its neighbour distinguishes a quote (>> |) from cell text (>>=).
+ * start stays on the first marker until then, so no bytes need restoring. */
+static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
 {
-    size_t cols;
-    size_t start;
-    size_t level;
-    int depth;
+    table_prefix *p;
+    const mdf_list_level *lists;
+    const mdf_list_level *list;
 
-    start = level = 0;
-    for (depth = 0; start < tf->line_len; depth++) {
-        const mdf_list_level *list;
+    p = &tf->prefix;
+    if (!tf->line_len) memset(p, 0, sizeof(*p));
+    lists = impl->list_stack;
+    while (p->level < impl->list_stack_len && lists[p->level + 1].quote_depth == p->depth &&
+           p->columns >= lists[p->level + 1].content) p->level++;
+    list = lists + p->level;
+    if (!p->depth) p->indent = list->padding;
+    /* Four spaces can still lead into a wider list item, but only
+     * while more indentation is possible at this quote depth. */
+    if (p->columns >= 4u + (list->quote_depth == p->depth ? list->content : 0u) &&
+        (ch != ' ' && ch != '\t' && ch != '\r')) return -1;
+    if (ch == '>') return 0;
+    if (p->start < tf->line_len) {
+        if (ch != ' ' && ch != '\t' && ch != '|') return 1;
+        p->depth += (int)(tf->line_len - p->start);
+        p->start = tf->line_len;
+        p->columns = 0;
+    } else if (ch == ' ') p->columns++;
+    if (ch == '\t') p->columns += 4 - p->columns % 4;
+    if (ch != ' ' && ch != '\t' && ch != '\r') return 1;
+    p->start++;
+    return p->columns >= 4u + list_container(impl, p->depth, SIZE_MAX)->content ? -1 : 0;
+}
 
-        start += indent_bytes(tf->line + start, tf->line_len - start, SIZE_MAX, &cols);
-        while (level < impl->list_stack_len && impl->list_stack[level + 1].quote_depth == depth &&
-               (start == tf->line_len || cols >= impl->list_stack[level + 1].content)) level++;
-        list = &impl->list_stack[level];
-        if (cols >= 4u + (list->quote_depth == depth ? list->content : 0u)) return 0;
-        if (!depth) tf->indent_prefix = list->padding;
-        if (start == tf->line_len || tf->line[start] != '>') break;
-        start++;
-        if (start < tf->line_len && tf->line[start] == ' ') start++;
-    }
-    if (start == tf->line_len) return TABLE_FILTER_STATE_PREFIX_PRELUDE;
-    tf->list_depth = level;
-    tf->quote_prefix = depth;
-    tf->quote_content_indent = depth ? cols : 0;
-    return tf->line[start] == '|';
+static void table_header_prefix(table_filter *tf, const mdf_parser_impl *impl)
+{
+    const table_prefix *p;
+    const mdf_list_level *list;
+
+    p = &tf->prefix;
+    list = impl->list_stack + p->level;
+    tf->header_start = p->start;
+    tf->list_depth = p->level;
+    tf->indent_prefix = p->indent;
+    tf->quote_prefix = p->depth;
+    /* Source columns select the owner. Its rendered number may be wider. */
+    tf->quote_content_indent = 0;
+    if (p->depth) tf->quote_content_indent = list->quote_depth == p->depth ? list->padding : p->columns;
+    tf->state = 1;
 }
 
 /* Only the completed candidate belongs to the old container. Leave
@@ -4070,7 +4089,7 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
     size_t content_len;
 
     render_impl = (mdf_impl *)renderer->impl;
-    start = tf->quote_prefix ? skip_container_prefixes(tf->line, tf->line_len) : 0;
+    start = tf->line_len ? tf->prefix.start : 0;
     content = start ? tf->line + start : tf->line;
     content_len = tf->line_len - start;
     cols = table_count_cells(content, content_len);
@@ -4084,7 +4103,7 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
             trim_quote_lists(impl, 0);
             return MDF_OK;
         }
-        if (newline && cols && table_prefix_state(tf, impl) == 1) tf->state = 1;
+        if (newline && cols && *content == '|') table_header_prefix(tf, impl);
     }
     if (!cols || !tf->state) {
         st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, newline);
@@ -4108,8 +4127,8 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
     if (tf->state == 2) {
         st = table_filter_begin(tf, ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
-        if (tf->quote_prefix) {
-            start = skip_container_prefixes(tf->header, tf->header_len);
+        if (tf->header_start) {
+            start = tf->header_start;
             tf->header_len -= start;
             tf->retained_bytes -= start;
             memmove(tf->header, tf->header + start, tf->header_len + 1);
@@ -4163,21 +4182,6 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
     return MDF_OK;
 }
 
-/* A comparison and a quote share their first byte. Only consume a
- * marker after seeing its neighbour. A negative count means cell text. */
-static int table_row_changes_depth(table_filter *tf, char ch)
-{
-    if (tf->remaining_quotes < 0 || ch == '\n') return 0;
-    if (tf->line_len && tf->line[tf->line_len - 1] == '>' && table_quote_follower(ch)) {
-        if (!tf->remaining_quotes) return 1;
-        tf->remaining_quotes--;
-    }
-    if (ch == '>' || ch == ' ' || ch == '\t' || ch == '\r') return 0;
-    if (tf->remaining_quotes) return 1;
-    tf->remaining_quotes = -1;
-    return 0;
-}
-
 static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, const char *buf, size_t n)
 {
     size_t i;
@@ -4202,18 +4206,27 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
         }
     }
     for (i = 0; i < n; i++) {
+        int prefix;
+
         ch = buf[i];
-        if ((tf->state == 2 || tf->state == 3) && table_row_changes_depth(tf, ch)) {
-            st = table_filter_end(tf, ps, impl, renderer, sink, 1);
-            if (st != MDF_OK) return st;
-        }
-        if (tf->state && tf->state != TABLE_FILTER_STATE_PREFIX_PRELUDE) {
-            if (ch == '\n') {
-                st = table_filter_complete_line(tf, ps, impl, renderer, sink, 1);
-                tf->remaining_quotes = tf->quote_prefix;
+        prefix = 1;
+        if (tf->line_start && ch != '\n' && !impl->in_code_block && !impl->in_chart_block) {
+            prefix = table_scan_prefix(tf, impl, ch);
+            if (tf->state && (prefix < 0 || tf->prefix.depth > tf->quote_prefix ||
+                (prefix && (tf->prefix.depth != tf->quote_prefix || tf->prefix.level != tf->list_depth)))) {
+                st = table_filter_end(tf, ps, impl, renderer, sink, 1);
                 if (st != MDF_OK) return st;
-                continue;
             }
+            tf->line_start = !prefix;
+            if (!tf->state && prefix > 0 && ch == '|') table_header_prefix(tf, impl);
+        }
+        if (tf->state && ch == '\n') {
+            st = table_filter_complete_line(tf, ps, impl, renderer, sink, 1);
+            if (st != MDF_OK) return st;
+            tf->line_start = 1;
+            continue;
+        }
+        if (tf->state || !prefix) {
             /* Only completed rows can be released to make room for the
              * next input byte. The current line is still undecided. */
             if (tf->state == 3 && !tf->row_streaming && tf->retained_bytes == MDF_MAX_RETAINED_CONSTRUCT_BYTES) {
@@ -4223,21 +4236,10 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
             if (table_filter_append_line(tf, &ch, 1) != 0) return MDF_ERROR_NOMEM;
             continue;
         }
-        /* The block parser owns fenced content, including its closing line. */
-        if (tf->line_start && !impl->in_code_block && !impl->in_chart_block) {
-            if (ch != '\n') {
-                if (table_filter_append_line(tf, &ch, 1) != 0) return MDF_ERROR_NOMEM;
-                tf->state = table_prefix_state(tf, impl);
-                if (tf->state) continue;
-            }
-            if (tf->line_len) {
-                st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, ch == '\n');
-                if (st != MDF_OK) return st;
-                table_filter_reset_line(tf);
-                tf->state = 0;
-                tf->line_start = ch == '\n';
-                continue;
-            }
+        if (tf->line_len) {
+            st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, 0);
+            if (st != MDF_OK) return st;
+            table_filter_reset_line(tf);
         }
         st = feed_parse_bytes(ps, impl, renderer, sink, &ch, 1);
         if (st != MDF_OK) return st;
@@ -5022,8 +5024,9 @@ static mdf_status start_indented_code(parse_state *ps, mdf_parser_impl *impl,
     impl->list_stack_len = list->content ? (size_t)(list - impl->list_stack) : ps->quote_parent;
     st = flush_pending_list_item_end(impl, renderer, sink);
     if (st != MDF_OK) return st;
+    st = flush_pending_quote_prefix(ps, impl, renderer, sink);
+    if (st != MDF_OK) return st;
     if (ps->quote_depth) {
-        /* The quote prefix has already started this code line. */
         impl->prev_quote_line_text = 0;
     } else {
         st = finish_block_paragraph(ps, impl, renderer, sink);
@@ -5219,8 +5222,6 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     }
     marker = final ? 0 : list_marker_prefix(ps, i);
     if (indented && (block || impl->in_indent_code || ps->prefix[i] == '>' || (!list->content && !marker))) {
-        st = flush_pending_quote_prefix(ps, impl, renderer, sink);
-        if (st != MDF_OK) return st;
         return start_indented_code(ps, impl, renderer, sink, list);
     }
     /* Plain hanging text continues the item. In an explicit quote a
@@ -5288,12 +5289,11 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         return MDF_OK;
     }
     if (!marker && !hashes && list->content && i >= list->content) {
-        if (impl->list_boundary == LIST_BLOCK_BREAK && i > list->padding) {
-            size_t trim;
-
-            trim = i - list->padding;
-            memmove(ps->prefix, ps->prefix + trim, ps->prefix_len - trim);
-            ps->prefix_len -= trim;
+        if (impl->list_boundary == LIST_BLOCK_BREAK && i != list->padding) {
+            st = emit_space_prefix(renderer, sink, list->padding);
+            if (st != MDF_OK) return st;
+            memmove(ps->prefix, ps->prefix + i, ps->prefix_len - i);
+            ps->prefix_len -= i;
         }
         ps->decided = 1;
         ps->pending_soft_space = impl->list_boundary == LIST_SOFT_BREAK;
