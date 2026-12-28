@@ -4443,6 +4443,15 @@ static mdf_status settle_ansi_word(mdf_renderer *renderer, mdf_sink *sink, char 
     return MDF_OK;
 }
 
+/* Only the item's source offset is structural after a hard break.
+ * A printed ordinal can grow or shrink without changing the excess. */
+static size_t continuation_indent(const mdf_parser_impl *impl, const mdf_list_level *list, size_t indent)
+{
+    if (impl->list_boundary == LIST_HARD_BREAK && list->content && indent > list->content)
+        return list->content;
+    return indent;
+}
+
 /* The first non-marker byte, newline and EOF all reject a partial
  * list marker or fence in the same way. Keep the quote and drop only
  * the continuation padding before passing the literal prefix on. */
@@ -4452,13 +4461,14 @@ static mdf_status flush_quoted_item_text(parse_state *ps, mdf_parser_impl *impl,
     size_t i;
     mdf_status st;
 
+    i = indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL);
+    i = continuation_indent(impl, list_container(impl, ps->pending_quote_depth, SIZE_MAX), i);
     /* A nested quote repeats its prefix on a fresh line. Restore all
      * its markers before applying the item's continuation indent. */
     if (ps->pending_quote_depth > 1 && current_list(impl)->quote_depth == ps->pending_quote_depth)
         impl->list_boundary = LIST_BLOCK_BREAK;
     st = flush_pending_quote_prefix(ps, impl, renderer, sink);
     if (st != MDF_OK) return st;
-    i = indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL);
     if (impl->list_boundary == LIST_BLOCK_BREAK && mdf_renderer_is_builtin(renderer)) {
         mdf_impl *render;
 
@@ -4830,6 +4840,11 @@ static int heading_prefix(const parse_state *ps, size_t i)
     return ps->prefix[i] == ' ' ? (int)(i - start) : 0;
 }
 
+static int prefix_quote_depth(const parse_state *ps)
+{
+    return ps->pending_quote_depth ? ps->pending_quote_depth : ps->quote_depth;
+}
+
 static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, char c)
 {
     mdf_status st;
@@ -4871,7 +4886,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
      * in the payload. Tabs within literal code remain source bytes. */
     if (c == '\t' && impl->list_stack_len && !impl->in_chart_block &&
         ps->prefix_len < (impl->in_code_block ? list_container(impl, ps->fence_quotes, SIZE_MAX)->content :
-                          current_list(impl)->content + 4u) &&
+                          list_container(impl, prefix_quote_depth(ps), SIZE_MAX)->content + 4u) &&
         prefix_all_blank(ps)) {
         do ps->prefix[ps->prefix_len++] = ' '; while (ps->prefix_len % 4);
     } else {
@@ -4926,7 +4941,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
             return st;
         }
     }
-    depth = ps->pending_quote_depth ? ps->pending_quote_depth : ps->quote_depth;
+    depth = prefix_quote_depth(ps);
     list = list_container(impl, depth, marker_visual_indent);
     indented = marker_visual_indent >= list->content + 4u;
     quote = !indented && ps->prefix[i] == '>' &&
@@ -5053,8 +5068,11 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         impl->fence_info[0] = '\0';
         return MDF_OK;
     }
-    if (!marker && !hashes && list->content && i >= list->content) {
-        if (impl->list_boundary == LIST_BLOCK_BREAK && i != list->padding) {
+    if (!marker && !hashes && list->content &&
+        (i >= list->content || (impl->list_boundary == LIST_HARD_BREAK && !ps->quote_depth))) {
+        i = continuation_indent(impl, list, i);
+        if ((impl->list_boundary == LIST_BLOCK_BREAK || impl->list_boundary == LIST_HARD_BREAK) &&
+            i != list->padding) {
             st = emit_space_prefix(renderer, sink, list->padding);
             if (st != MDF_OK) return st;
             memmove(ps->prefix, ps->prefix + i, ps->prefix_len - i);
@@ -5077,13 +5095,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     ps->decided = 1;
     if (impl->list_boundary == LIST_SOFT_BREAK) {
         ps->pending_soft_space = 1;
-    } else if (impl->list_boundary == LIST_HARD_BREAK) {
-        if (ps->quote_depth) return flush_prefix(ps, renderer, sink);
-        if (marker_visual_indent < list->padding) {
-            st = emit_space_prefix(renderer, sink, list->padding - marker_visual_indent);
-            if (st != MDF_OK) return st;
-        }
-    } else {
+    } else if (impl->list_boundary != LIST_HARD_BREAK) {
         st = end_block_lists(impl, ps, renderer, sink);
         if (st != MDF_OK) return st;
     }

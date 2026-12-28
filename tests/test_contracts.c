@@ -1640,6 +1640,21 @@ static int test_line_boundaries(void)
                                     "> > 8. first\n> > ## Heading\n> > 9. next\n") ||
                 check_line_boundary(&opts, "> - first\n>   #tag\n> - next",
                                     "> - first #tag\n> - next\n")) return 1;
+            if (check_line_boundary(&opts, "- item\n  >     \t@make\n", "- item\n  > \t@make\n") ||
+                check_line_boundary(&opts, "- item\n  > \t@a\n  > \t\t@b", "- item\n  > @a\n  > \t@b\n") ||
+                check_line_boundary(&opts, "> - item\n>   >     \t@make\n", "> - item\n>   > \t@make\n") ||
+                check_line_boundary(&opts, "1. a\n   > 1. b\n   >    >     \t@make\n   > 1. c\n1. d",
+                                    "1. a\n   > 1. b\n   >    > \t@make\n\n   > 2. c\n2. d\n")) return 1;
+            if (check_line_boundary(&opts, "9. a\n   - child\n1. b  \n   continued\n1. c\n",
+                                    "9. a\n\n   - child\n10. b\n    continued\n11. c\n") ||
+                check_line_boundary(&opts, "9. a\n1. b  \ncontinued  \n   again  \n    extra\n1. c",
+                                    "9. a\n10. b\n    continued\n    again\n     extra\n11. c\n") ||
+                check_line_boundary(&opts, "1. a\n100. b  \n      continued\n1. c",
+                                    "1. a\n2. b\n    continued\n3. c\n") ||
+                check_line_boundary(&opts, "> 9. a\n> 1. b  \n>      continued\n> 1. c",
+                                    "> 9. a\n> 10. b\n>       continued\n> 11. c\n") ||
+                check_line_boundary(&opts, "> > 9. a\n> > 1. b  \n> >      continued\n> > 1. c",
+                                    "> > 9. a\n> > 10. b\n> >       continued\n> > 11. c\n")) return 1;
             if (check_line_boundary(&opts, "    start\n    >\n    end\n", "start\n>\nend\n") ||
                 check_line_boundary(&opts, "\tstart\n\t>", "start\n>\n") ||
                 check_line_boundary(&opts, "100. a\n\t**item**\n100. b", "100. a\n**item**\n\n100. b\n") ||
