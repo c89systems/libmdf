@@ -1566,6 +1566,17 @@ static int test_line_boundaries(void)
                                     "10. First\n\n    > Note\n\n    **literal**\n\n11. Second\n") ||
                 check_line_boundary(&opts, "1. First\n   > Note\n\n   More text\n1. Second",
                                     "1. First\n   > Note\n\n   More text\n2. Second\n")) return 1;
+            if (check_line_boundary(&opts, "> a\n\n>     code", "> a\n\n> code\n") ||
+                check_line_boundary(&opts, "> a\n>\n>     code", "> a\n>\n> code\n") ||
+                check_line_boundary(&opts, "- a\n  >     one\n  >     two", "- a\n  > one\n  > two\n") ||
+                check_line_boundary(&opts, "- a\n  > note\n  >     one\n  >     two",
+                                    "- a\n  > note\n  > one\n  > two\n") ||
+                check_line_boundary(&opts, "1. a\n   > >     one\n   > >     two\n1. b",
+                                    "1. a\n   > > one\n   > > two\n\n2. b\n") ||
+                check_line_boundary(&opts, "1. before\n   > 1. inside\n\n> - fresh\n\n7. after",
+                                    "1. before\n   > 1. inside\n\n> - fresh\n\n7. after\n") ||
+                check_line_boundary(&opts, "1. before\n   > 1. inside\n\n   > - fresh\n\n7. after",
+                                    "1. before\n   > 1. inside\n\n   > - fresh\n\n2. after\n")) return 1;
             if (check_line_boundary(&opts, "> - first\n>   # Heading\n> - next\n",
                                     "> - first\n> # Heading\n> - next\n") ||
                 check_line_boundary(&opts, "> > 8. first\n> >    ## Heading\n> > 1. next",
@@ -6344,6 +6355,17 @@ static int test_repeated_quoted_code(void)
                     fails += expect_capture_writes_equal(&fed, &whole, input);
                     fails += expect_trace_matches_writes(&whole, input);
                     fails += expect_trace_matches_writes(&fed, input);
+                    if (!j && i < 2) {
+                        char resumed[192];
+
+                        sprintf(resumed, "%snote\n\n%s", q, input);
+                        capture_free(&fed);
+                        fails += expect(incremental_capture(&opts, resumed, 1, &fed) == MDF_OK, resumed);
+                        fails += expect_trace_matches_writes(&fed, resumed);
+                        fails += expect(fed.out_len > whole.out_len &&
+                                        !memcmp(fed.out + fed.out_len - whole.out_len, whole.out, whole.out_len),
+                                        "resumed code keeps the same quote markers, wrapping and margins");
+                    }
                     capture_free(&whole);
                     capture_free(&fed);
                     if (fails) return fails;
@@ -11296,6 +11318,12 @@ static int test_html_inline_boundaries(void)
     mdf_options_init(&opts);
     opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
     for (i = 0; i < sizeof(fragments) / sizeof(fragments[0]); i++) {
+        fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, "> a\n\n>     code\n>     more",
+                                                   fragments[i], &cap) == MDF_OK, "HTML resumed quoted code renders");
+        fails += expect(count_text(cap.out, "&gt;") == 3 && count_text(cap.out, "class=\"mdf-prefix\"") == 3 &&
+                        strstr(cap.out, ">code</span>") && strstr(cap.out, ">more</span>"),
+                        "each quoted code line has one structural marker");
+        capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, input, fragments[i], &cap) == MDF_OK,
                         "HTML quote and inline transitions render");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">second</span>",

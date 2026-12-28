@@ -10950,22 +10950,14 @@ ansi_case5_content:
 
 int ansi_flush_pending_breaks(mdf_impl *impl, mdf_sink *sink)
 {
-    int emitted_break;
-
-    emitted_break = 0;
     if (impl->pending_quote_paragraph_separator) {
-        if (impl->pending_quote_paragraph_separator == 2) {
-            if (ansi_emit_resumed_quote_paragraph(impl, sink, 0, &emitted_break) != 0) {
-                return -1;
-            }
-            return 0;
-        }
+        if (impl->pending_quote_paragraph_separator == 2)
+            return ansi_emit_resumed_quote_paragraph(impl, sink, MDF_TOKEN_TEXT);
         impl->pending_quote_paragraph_separator = 0;
         if (impl->pending_quote_end && impl->ansi_col > 0) {
             if (ansi_emit_plain_newline(impl, sink) != 0) {
                 return -1;
             }
-            emitted_break = 1;
         }
         ansi_clear_pending_quote_end_state(impl);
         if (impl->pending_list_quote_blank_indent)
@@ -10976,17 +10968,14 @@ int ansi_flush_pending_breaks(mdf_impl *impl, mdf_sink *sink)
         if (impl->ansi_col && ansi_write_newline(impl, sink) != 0) {
             return -1;
         }
-        emitted_break = 1;
         ansi_clear_pending_quote_end_state(impl);
     }
     while (impl->pending_breaks > 0) {
         if (ansi_write_newline(impl, sink) != 0) {
             return -1;
         }
-        emitted_break = 1;
         impl->pending_breaks--;
     }
-    (void)emitted_break;
     return 0;
 }
 
@@ -12602,6 +12591,7 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
             }
         }
         if (ansi_start_quoted_block(impl, sink) != 0) return -1;
+        if (ansi_flush_pending_breaks(impl, sink) != 0) return -1;
         return ansi_begin_blockquote(impl, sink, prior_quote_prefix_indent, was_quote_open);
     case MDF_TOKEN_BLOCKQUOTE_END:
         return ansi_end_blockquote(impl, sink);
@@ -12617,7 +12607,9 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         if (ansi_flush_pre_code_if_active(impl, sink) != 0) return -1;
         if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
         if (ansi_flush_word(impl, sink) != 0) return -1;
-        if (ansi_flush_pending_breaks(impl, sink) != 0) return -1;
+        if (impl->pending_quote_paragraph_separator == 2) {
+            if (ansi_emit_resumed_quote_paragraph(impl, sink, token->type) != 0) return -1;
+        } else if (ansi_flush_pending_breaks(impl, sink) != 0) return -1;
         ansi_pre_code_reset_line_state(impl);
         /* Indented code has already consumed its structural markers. */
         if (token->level > 0 && ansi_start_quoted_block(impl, sink) != 0) return -1;

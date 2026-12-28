@@ -59,37 +59,27 @@ void ansi_clear_pending_quote_end_state(mdf_impl *impl)
     impl->quote_wrap_active = 0;
 }
 
-static void ansi_begin_quote_paragraph_resume(mdf_impl *impl)
+int ansi_emit_resumed_quote_paragraph(mdf_impl *impl, mdf_sink *sink, mdf_token_type type)
 {
-    impl->pending_quote_paragraph_separator = 0;
-    impl->quote_open = 1;
-    impl->quote_wrap_active = 1;
-}
+    int depth;
 
-int ansi_emit_resumed_quote_paragraph(mdf_impl *impl, mdf_sink *sink, int emit_blank_quote_line, int *emitted_break)
-{
-    ansi_begin_quote_paragraph_resume(impl);
-    if (emit_blank_quote_line) {
-        if (ansi_emit_quote_blank_newline(impl, sink) != 0) {
-            return -1;
-        }
-        if (emitted_break != NULL) {
-            *emitted_break = 1;
-        }
+    impl->pending_quote_paragraph_separator = 0;
+    if (type == MDF_TOKEN_LIST_ITEM_START) {
+        if (ansi_emit_quote_blank_newline(impl, sink) != 0) return -1;
     } else if (impl->pending_quote_end && impl->ansi_col > 0) {
-        if (ansi_emit_plain_newline(impl, sink) != 0) {
-            return -1;
-        }
-        if (emitted_break != NULL) {
-            *emitted_break = 1;
-        }
-    }
-    if (ansi_emit_quote_newline(impl, sink) != 0) {
-        return -1;
+        if (ansi_emit_plain_newline(impl, sink) != 0) return -1;
     }
     impl->pending_quote_end = 0;
-    if (emitted_break != NULL) {
-        *emitted_break = 1;
+    if (type != MDF_TOKEN_CODE_BLOCK_START) return ansi_emit_quote_newline(impl, sink);
+
+    /* Code needs the same opening markers as a fresh block. The space
+     * after the last marker is conditional on the available width. */
+    if (ansi_emit_plain_newline(impl, sink) != 0) return -1;
+    depth = impl->quote_depth;
+    impl->quote_open = 0;
+    impl->quote_depth = 0;
+    while (depth-- > 0) {
+        if (ansi_begin_blockquote(impl, sink, impl->quote_prefix_indent, impl->quote_open) != 0) return -1;
     }
     return 0;
 }
@@ -148,7 +138,7 @@ int ansi_start_list_item(mdf_impl *impl, mdf_sink *sink, const mdf_token *token)
 {
     if (ansi_flush_pre_code_if_active(impl, sink) != 0) return -1;
     if (impl->pending_quote_paragraph_separator == 2) {
-        if (ansi_emit_resumed_quote_paragraph(impl, sink, 1, NULL) != 0) return -1;
+        if (ansi_emit_resumed_quote_paragraph(impl, sink, token->type) != 0) return -1;
     }
     impl->in_paragraph = 0;
     impl->list_item_open = 1;
@@ -256,7 +246,6 @@ int ansi_begin_blockquote(mdf_impl *impl, mdf_sink *sink, int prior_quote_prefix
     int i;
     int prior_visible_indent;
 
-    if (ansi_flush_pending_breaks(impl, sink) != 0) return -1;
     /* If the next source marker needs a new line, repeating every marker
      * already emitted would overflow before the block content even starts. */
     if (was_quote_open && impl->ansi_pending_space && impl->opts.width > 0 && impl->ansi_col >= impl->opts.width - 1) {

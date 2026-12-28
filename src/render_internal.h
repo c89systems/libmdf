@@ -153,7 +153,7 @@ int ansi_flush_pending_wrapped_link_fallback(mdf_impl *impl, mdf_sink *sink);
 int ansi_flush_pending_wrapped_link_punct(mdf_impl *impl, mdf_sink *sink);
 void ansi_raise_pending_breaks(mdf_impl *impl, int count);
 void ansi_clear_pending_quote_end_state(mdf_impl *impl);
-int ansi_emit_resumed_quote_paragraph(mdf_impl *impl, mdf_sink *sink, int emit_blank_quote_line, int *emitted_break);
+int ansi_emit_resumed_quote_paragraph(mdf_impl *impl, mdf_sink *sink, mdf_token_type type);
 void ansi_clear_pending_list_marker_state(mdf_impl *impl);
 void ansi_pre_wrap_state_capture(ansi_pre_wrap_state *state, mdf_impl *impl);
 void ansi_pre_wrap_state_suspend(mdf_impl *impl);
