@@ -3736,9 +3736,12 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
         impl->ansi_pending_space = 0;
         impl->ansi_pending_space_no_split = 0;
         impl->ansi_pending_space_plain = 0;
-        can_split_after_space = ansi_terminal_link_wrap(impl) &&
-                                ansi_word_contains_url(&impl->word) &&
-                                impl->ansi_col + 1 == ansi_current_rendered_prefix_width(impl);
+        /* Repeating an indented quote before splitting its first word
+         * cannot recover any space when the continuation has the same indent. */
+        can_split_after_space = wrap && impl->ansi_col + 1 == ansi_current_rendered_prefix_width(impl) &&
+            ((impl->quote_open && impl->quote_prefix_indent > impl->opts.margin_left &&
+              !plain_space && ansi_word_needs_split(impl, word_cols)) ||
+             (ansi_terminal_link_wrap(impl) && ansi_word_contains_url(&impl->word)));
         if (wrap && !no_split_after_space && ansi_can_wrap_after_space(impl, mdf_text_word(&impl->word))) {
             can_split_after_space = 1;
         }

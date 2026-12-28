@@ -1478,6 +1478,14 @@ static int test_line_boundaries(void)
                 check_line_boundary(&opts, "- [a](url) foo\n\n  bar", "- a (url) foo\n\n  bar\n") ||
                 check_line_boundary(&opts, "- [X] foo\n\n      bar", "- [X] foo\n\n      bar\n") ||
                 check_line_boundary(&opts, "- [ ] foo\n\n      bar", "- [ ] foo\n\n      bar\n") ||
+                check_line_boundary(&opts, "1. A\n   1. B\n\n2024\n\n1. C", "1. A\n  1. B\n\n2024\n\n1. C\n") ||
+                check_line_boundary(&opts, "1. A\n   1. B\n\n   2024\n\n1. C", "1. A\n  1. B\n\n   2024\n\n2. C\n") ||
+                check_line_boundary(&opts, "1. A\n   1. B\n2024", "1. A\n  1. B 2024\n") ||
+                check_line_boundary(&opts, "1. A\n   1. B\n\n1)\n\n1. C", "1. A\n  1. B\n\n1)\n\n1. C\n") ||
+                check_line_boundary(&opts, "1. a\n   > 10. b\n   >     ```text\n   >     **raw**\n   >     ```\n   > 1. c",
+                                     "1. a\n   > 10. b\n   >     **raw**\n\n   > 11. c\n") ||
+                check_line_boundary(&opts, "10. a\n\t> 10. b\n\t> \t```\n\t> \t**raw**\n\t> \t```\n\t> \tinside\n\t> 1. c\n1. d",
+                                     "10. a\n    > 10. b\n    >     **raw**\n\n    >     inside\n    > 11. c\n11. d\n") ||
                 check_line_boundary(&opts, "10. item\n\t**inside paragraph**\n1. next",
                                      "10. item inside paragraph\n11. next\n") ||
                 check_line_boundary(&opts, "10. item\n\n \t**inside paragraph**\n1. next",
@@ -1509,6 +1517,12 @@ static int test_line_boundaries(void)
             for (n = 0; n < sizeof(modes) / sizeof(modes[0]); n++) {
                 opts.table_buffer_mode = modes[n];
                 if (check_line_boundary(&opts,
+                        "1. a\n   > 1. b\n   >    | h |\n   >    |---|\n   >    | x |\n   > 1. c\n1. d",
+                        "1. a\n   > 1. b\n   >    +---+\n   >    | h |\n   >    +---+\n   >    | x |\n   >    +---+\n   > 2. c\n2. d\n") ||
+                    check_line_boundary(&opts,
+                        "10. a\n\t> 10. b\n\t> \t| h |\n\t> \t|---|\n\t> \t| x |\n\t> \tinside\n\t> 1. c\n1. d",
+                        "10. a\n    > 10. b\n    >     +---+\n    >     | h |\n    >     +---+\n    >     | x |\n    >     +---+\n    >     inside\n    > 11. c\n11. d\n") ||
+                    check_line_boundary(&opts,
                         "1. a\n\n   | h |\n   |---|\n   | b |\n\n   after\n\n1. b",
                         "1. a\n\n   +---+\n   | h |\n   +---+\n   | b |\n   +---+\n\n   after\n\n2. b\n") ||
                     check_line_boundary(&opts,
@@ -1555,6 +1569,14 @@ static int test_line_boundaries(void)
         }
     }
     opts.margin_right = 1;
+    for (opts.width = 5; opts.width <= 11; opts.width++) {
+        for (styled = 0; styled < 2; styled++) {
+            opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            sprintf(expected, "%s%s", opts.width < 7 ? "100.\na\n" : "100. a\n",
+                    opts.width < 9 ? "> hi\n" : opts.width == 9 ? "     > h\n     > i\n" : "     > hi\n");
+            if (check_line_boundary(&opts, "100. a\n     > hi", expected)) return 1;
+        }
+    }
     for (opts.width = 9; opts.width <= 12; opts.width++) {
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
