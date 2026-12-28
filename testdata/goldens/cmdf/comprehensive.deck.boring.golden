@@ -177,7 +177,9 @@ body{background:#000;}
 <section class="mdf-slide" data-slide="20" aria-hidden="true"><div class="mdf-slide-content mdf-slide-content-centered"><div class="mdf-slide-header"><span class="mdf-heading" style="color:rgb(0,0,0);font-weight:700;font-size:32pt;font-weight:700;--mdf-heading-indent:2ch;"># Thematic Break Edge Cases</span></div><div class="mdf-slide-body"><div class="mdf-slide-body-inner"><span style="color:rgb(0,0,0);">The next fenced block contains a line that looks like a slide separator:</span>
 
 <span style="color:rgb(0,0,0);">Paragraph before a thematic break.</span>
+
 <span style="color:rgb(0,0,0);">---</span>
+
 <span style="color:rgb(0,0,0);">Paragraph after a thematic break inside an example.</span>
 
 <span style="color:rgb(0,0,0);">The deck must keep this entire fenced block on one slide.</span></div></div></div></section>

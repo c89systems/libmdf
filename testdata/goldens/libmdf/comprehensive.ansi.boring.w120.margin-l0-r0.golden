@@ -186,7 +186,9 @@ Quoted charts should inherit the surrounding container treatment without breakin
 The next fenced block contains a line that looks like a slide separator:
 
 Paragraph before a thematic break.
+
 ---
+
 Paragraph after a thematic break inside an example.
 
 The deck must keep this entire fenced block on one slide.

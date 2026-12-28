@@ -33,7 +33,7 @@ struct parse_state {
     size_t task_len;
     int quote_depth;
     int pending_quote_depth;
-    size_t quote_parent; /* list level enclosing the first indented quote */
+    size_t quote_parent; /* innermost list enclosing a quote on this line */
 };
 
 typedef struct frontmatter_filter {
@@ -4129,37 +4129,55 @@ static size_t quote_padding(mdf_renderer *renderer, int depth, size_t indent)
     return indent;
 }
 
+/* Only the innermost list at each depth contributes a hanging indent.
+ * Both the opening line and repeated code prefixes use that same stack. */
+static size_t inner_quote_padding(mdf_parser_impl *impl, mdf_renderer *renderer, int depth)
+{
+    size_t i;
+    size_t total;
+
+    total = 0;
+    for (i = 1; i <= impl->list_stack_len; i++) {
+        const mdf_list_level *level;
+
+        level = &impl->list_stack[i];
+        if (level->quote_depth >= depth) break;
+        if (level->quote_depth && (i == impl->list_stack_len || level->quote_depth != level[1].quote_depth))
+            total += level->padding;
+    }
+    return quote_padding(renderer, depth, total + list_container(impl, 0, SIZE_MAX)->padding) ? total : 0;
+}
+
 static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl,
                                         mdf_renderer *renderer, mdf_sink *sink)
 {
     size_t start;
+    size_t padding;
     mdf_status st;
     const mdf_list_level *list;
 
     list = current_list(impl);
+    padding = ps->fence_quotes ? inner_quote_padding(impl, renderer, ps->fence_quotes) : 0;
     ps->mode = impl->in_chart_block ? 8 : 3;
     start = impl->in_chart_block ? chart_skip_container_prefixes(ps->prefix, ps->prefix_len) : 0;
     /* At depth zero the renderer supplies the list indent. Inside a
      * quote, omit only the structural spaces that no longer fit. */
     if (impl->in_code_block && ps->fence_quotes == list->quote_depth &&
-        (!ps->fence_quotes || !quote_padding(renderer, ps->fence_quotes, list->content))) {
+        (!ps->fence_quotes || !quote_padding(renderer, ps->fence_quotes, padding + list_container(impl, 0, SIZE_MAX)->padding + list->content))) {
         start = indent_bytes(ps->prefix, ps->prefix_len, list->content, NULL);
     }
     /* The structural markers are counted separately from literal code.
      * Only a rejected closing fence needs them rendered. */
     if (ps->fence_quotes) {
         mdf_impl *render;
-        size_t padding;
         int n;
 
-        padding = list->quote_depth > 0 && list->quote_depth < ps->fence_quotes ?
-            quote_padding(renderer, ps->fence_quotes, current_list(impl)->padding) : 0;
         render = mdf_renderer_is_builtin(renderer) ? (mdf_impl *)renderer->impl : NULL;
         if (render && !render->pre_code_quote_emitted && render->in_pre)
             render->pre_code_quote_remaining = (size_t)ps->fence_quotes * 2 + padding;
         for (n = 0; n < ps->fence_quotes && !(render && render->pre_code_quote_emitted); n++) {
-            if (padding && n == list->quote_depth) {
-                st = emit_fence_run(impl, renderer, sink, ' ', padding);
+            if (padding && n) {
+                st = emit_fence_run(impl, renderer, sink, ' ', list_container(impl, n, SIZE_MAX)->padding);
                 if (st != MDF_OK) return st;
             }
             st = emit_fence_text(impl, renderer, sink, "> ", 2);
@@ -4825,28 +4843,23 @@ static mdf_status flush_pending_quote_prefix(parse_state *ps, mdf_parser_impl *i
                                              mdf_renderer *renderer, mdf_sink *sink)
 {
     mdf_status st;
+    mdf_impl *render;
     int new_block;
+    int depth;
 
-    if (ps->pending_quote_depth <= 0) return MDF_OK;
-    new_block = impl->prev_quote_depth > ps->pending_quote_depth || impl->list_boundary == LIST_BLOCK_BREAK;
-    if (impl->list_stack[ps->quote_parent].quote_depth && mdf_renderer_is_builtin(renderer) &&
-        fence_prefix(ps, indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL)) > 0) {
-        mdf_impl *render;
-
-        /* Place the hanging indent before the first marker inside the
-         * item. Ordinary text spaces would fold into the quote separator. */
-        st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->list_stack[ps->quote_parent].quote_depth, new_block);
-        if (st != MDF_OK) return st;
-        render = (mdf_impl *)renderer->impl;
-        render->quote_marker_padding = quote_padding(renderer, ps->pending_quote_depth,
-                                                          current_list(impl)->padding);
-        st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->list_stack[ps->quote_parent].quote_depth + 1, new_block);
+    depth = ps->pending_quote_depth;
+    if (!depth) return MDF_OK;
+    ps->pending_quote_depth = 0;
+    new_block = impl->prev_quote_depth > depth || impl->list_boundary == LIST_BLOCK_BREAK;
+    if (!ps->quote_parent || !mdf_renderer_is_builtin(renderer) || !inner_quote_padding(impl, renderer, depth))
+        return emit_quote_prefix_depth_level(ps, renderer, sink, depth, new_block);
+    render = (mdf_impl *)renderer->impl;
+    while (ps->quote_depth < depth) {
+        if (ps->quote_depth) render->quote_marker_padding = list_container(impl, ps->quote_depth, SIZE_MAX)->padding;
+        st = emit_quote_prefix_depth_level(ps, renderer, sink, ps->quote_depth + 1, new_block);
         render->quote_marker_padding = 0;
         if (st != MDF_OK) return st;
     }
-    st = emit_quote_prefix_depth_level(ps, renderer, sink, ps->pending_quote_depth, new_block);
-    if (st != MDF_OK) return st;
-    ps->pending_quote_depth = 0;
     return MDF_OK;
 }
 
@@ -4957,17 +4970,18 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
     mdf_status st;
 
     if (ps->mode == 7) {
-        int kind;
-
-        kind = chart_info_kind(impl->fence_info, impl->fence_info_len);
         impl->fence_quote_depth = ps->quote_depth;
+        impl->chart_kind = chart_info_kind(impl->fence_info, impl->fence_info_len);
         impl->fence_info_len = 0;
         impl->fence_info[0] = '\0';
-        if (kind != 0) {
-            st = emit_chart_block(ps, impl, renderer, sink, kind);
-        } else {
+        if (!impl->chart_kind) {
             impl->in_code_block = 1;
             st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
+        } else {
+            impl->chart_len = 0;
+            if (impl->chart_buf) impl->chart_buf[0] = '\0';
+            impl->in_chart_block = newline;
+            st = newline ? MDF_OK : emit_chart_block(ps, impl, renderer, sink, impl->chart_kind);
         }
         goto reset_line;
     }
@@ -4995,7 +5009,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         st = MDF_OK;
         goto reset_line;
     }
-    if (impl->in_code_block && !ps->decided && (ps->prefix_len || ps->fence_quotes)) {
+    if (impl->in_code_block && !ps->decided) {
         if (ps->fence_close_ticks >= impl->fence_ticks) {
             impl->in_code_block = 0;
             ps->mode = 6;
@@ -5053,7 +5067,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         }
         /* A blank ends items inside the quote. An enclosing item may
          * still own the next indented paragraph or quote. */
-        if (impl->prev_quote_depth && !ps->pending_quote_depth)
+        if (!ps->pending_quote_depth)
             ps->quote_parent = (size_t)(list_container(impl, 0, SIZE_MAX) - impl->list_stack);
         st = end_block_lists(impl, ps, renderer, sink);
         if (st != MDF_OK) return st;
@@ -5237,6 +5251,8 @@ static mdf_status start_indented_code(parse_state *ps, mdf_parser_impl *impl,
 
     st = list ? flush_pending_list_item_end(impl, renderer, sink) : end_block_lists(impl, ps, renderer, sink);
     if (st != MDF_OK) return st;
+    st = finish_block_paragraph(ps, impl, renderer, sink);
+    if (st != MDF_OK) return st;
     if (list) {
         st = emit_space_prefix(renderer, sink, list->padding);
         if (st != MDF_OK) return st;
@@ -5273,18 +5289,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
     if (c == '\r') {
         return MDF_OK;
     }
-    if (c == '\n') {
-        ps->hard_break = ps->trailing_spaces >= 2;
-        if (ps->list_task_probe && ps->task_len > 0) {
-            st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->task, ps->task_len, 0);
-            if (st != MDF_OK) {
-                return st;
-            }
-            ps->task_len = 0;
-            ps->list_task_probe = 0;
-        }
-        return end_line(ps, impl, renderer, sink, 1);
-    }
+    if (c == '\n') return end_line(ps, impl, renderer, sink, 1);
     if (ps->fence_quote_space) {
         ps->fence_quote_space = 0;
         if (c == ' ') return MDF_OK;
@@ -5381,7 +5386,8 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     }
     /* Decide indentation inside a continued quote before emitting its
      * marker. The first > alone cannot end the preceding code line. */
-    if (impl->in_indent_code && marker_visual_indent < 4 &&
+    list = current_list(impl);
+    if (impl->in_indent_code && marker_visual_indent < 4u + list->content &&
         !(impl->prev_quote_depth && quote)) {
         st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
         if (st != MDF_OK) return st;
@@ -5391,9 +5397,14 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         impl->prev_quote_depth = 0;
         impl->prev_quote_line_text = 0;
     }
+    if ((impl->in_indent_code || impl->list_boundary == LIST_BLOCK_BREAK) &&
+        marker_visual_indent >= list->content + 4u) {
+        st = flush_pending_quote_prefix(ps, impl, renderer, sink);
+        if (st != MDF_OK) return st;
+        return start_indented_code(ps, impl, renderer, sink, list->content ? list : NULL);
+    }
     marker = final ? 0 : list_marker_prefix(ps, i);
     hashes = final ? 0 : heading_prefix(ps, i);
-    list = current_list(impl);
     opens_fence = final ? 0 : fence_prefix(ps, i);
     if (opens_fence < 0) return MDF_OK;
     if (opens_fence > 0 || ps->prefix[i] == '>' || (impl->list_boundary == LIST_BLOCK_BREAK && !marker)) {
@@ -5477,7 +5488,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
             if (list->content && render->pending_quote_paragraph_separator && render->quote_prefix_indent)
                 render->pending_list_quote_blank_indent = render->quote_prefix_indent < 4 ? 4 : render->quote_prefix_indent;
         }
-        if (list->content && !ps->quote_parent) {
+        if (list->content) {
             ps->quote_parent = (size_t)(list - impl->list_stack);
             /* An inner item can continue across an explicit quote
              * marker. Only its content determines whether to close it. */
@@ -5507,8 +5518,6 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         ps->prefix_len = 0;
         return MDF_OK;
     }
-    if (impl->list_boundary == LIST_BLOCK_BREAK && list->content && marker_visual_indent >= list->content + 4u)
-        return start_indented_code(ps, impl, renderer, sink, list);
     if (marker < 0 && list->content &&
         (i >= 4 || i >= list->content)) return MDF_OK;
     if (opens_fence) {
@@ -5582,27 +5591,7 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
         return MDF_OK;
     }
     if (ps->mode == 7) {
-        if (c == '\n') {
-            int kind;
-
-            kind = chart_info_kind(impl->fence_info, impl->fence_info_len);
-            impl->fence_quote_depth = ps->quote_depth;
-            impl->fence_info_len = 0;
-            impl->fence_info[0] = '\0';
-            if (kind != 0) {
-                impl->in_chart_block = 1;
-                impl->chart_kind = kind;
-                impl->chart_len = 0;
-                if (impl->chart_buf != NULL) {
-                    impl->chart_buf[0] = '\0';
-                }
-                parse_reset_line(ps, impl);
-                return MDF_OK;
-            }
-            impl->in_code_block = 1;
-            parse_reset_line(ps, impl);
-            return render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
-        }
+        if (c == '\n') return end_line(ps, impl, renderer, sink, 1);
         if (impl->fence_info_len == 0 && c == '`') {
             impl->fence_ticks++;
         } else if (impl->fence_info_len + 1 < sizeof(impl->fence_info)) {

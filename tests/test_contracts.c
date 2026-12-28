@@ -1465,6 +1465,32 @@ static int test_line_boundaries(void)
                 check_line_boundary(&opts, "> - item\n--\nworld", "> - item -- world\n") ||
                 check_line_boundary(&opts, "> - item\n---word\nworld", "> - item ---word world\n") ||
                 check_line_boundary(&opts, "> - item\n**bold**\nworld", "> - item bold world\n") ||
+                check_line_boundary(&opts, "1. a\n   > 10. b\n   >     > ```\n   >     > abc\n   >     > def\n   >     > ```\n   > 1. c\n1. d",
+                                     "1. a\n   > 10. b\n   >     > abc\n   >     > def\n\n   > 11. c\n2. d\n") ||
+                check_line_boundary(&opts, "1. a\n   > 10. b\n   >     > 100. c\n   >     >      > ```\n   >     >      > abc\n   >     >      > def\n   >     >      > ```\n   >     > 1. d\n   > 1. e\n1. f",
+                                     "1. a\n   > 10. b\n   >     > 100. c\n   >     >      > abc\n   >     >      > def\n\n   >     > 101. d\n   > 11. e\n2. f\n") ||
+                check_line_boundary(&opts, "1. a\n   > 10. b\n   >     > 100. c\n   >     >      ```\n   >     >      abc\n   >     >      def\n   >     >      ```\n   >     > 1. d\n   > 1. e\n1. f",
+                                     "1. a\n   > 10. b\n   >     > 100. c\n   >     >      abc\n   >     >      def\n\n   >     > 101. d\n   > 11. e\n2. f\n") ||
+                check_line_boundary(&opts, "1. a\n   > 10. b\n   >     > # title\n   > 1. c\n1. d",
+                                     "1. a\n   > 10. b\n   >     > # title\n   > 11. c\n2. d\n") ||
+                check_line_boundary(&opts, "1. a\n   > 10. b\n   >     > abc\n   > 1. c\n1. d",
+                                     "1. a\n   > 10. b\n   >     > abc\n   > 11. c\n2. d\n") ||
+                check_line_boundary(&opts, "1. a\n   ```\n   x\n\n   y\n   ```\n1. b",
+                                     "1. a\n   x\n\n   y\n\n2. b\n") ||
+                check_line_boundary(&opts, "1. a\n   ```\n   x\n   \n   y\n   ```\n1. b",
+                                     "1. a\n   x\n\n   y\n\n2. b\n") ||
+                check_line_boundary(&opts, "10. item\n\n\t\t**one**\n\t\t**two**\n\t\t**three**\n1. next",
+                                     "10. item\n\n    **one**\n    **two**\n    **three**\n\n11. next\n") ||
+                check_line_boundary(&opts, "first\n\tsecond\nthird",
+                                     "first\n\nsecond\n\nthird\n") ||
+                check_line_boundary(&opts, "first\n    second\nthird",
+                                     "first\n\nsecond\n\nthird\n") ||
+                check_line_boundary(&opts, "1. A\n   > # title\n\n1. B",
+                                     "1. A\n   > # title\n2. B\n") ||
+                check_line_boundary(&opts, "1. A\n   > ```\n   > foo\n   > ```\n\n1. B",
+                                     "1. A\n   > foo\n\n\n2. B\n") ||
+                check_line_boundary(&opts, "1. a\n\n       **abc**\n       - foo\n       # foo\n       ```\n       > foo\n       end\n1. b",
+                                     "1. a\n\n   **abc**\n   - foo\n   # foo\n   ```\n   > foo\n   end\n\n2. b\n") ||
                 check_line_boundary(&opts, "1. p\n   1. c\n   1. d\n1. n\n   1. e",
                                            "1. p\n  1. c\n  2. d\n2. n\n  1. e\n") ||
                 check_line_boundary(&opts, "7) a\n   2) b\n      3) c\n   2) d\n7) e\n",
@@ -1581,6 +1607,9 @@ static int test_line_boundaries(void)
         }
     }
     opts.margin_right = 1;
+    opts.width = 12;
+    if (check_line_boundary(&opts, "1. a\n   > 10. b\n   >     > ```\n   >     > abc\n   >     > def\n   >     > ```\n   > 1. c\n1. d",
+                            "1. a\n   > 10. b\n   > > abc\n   > > def\n\n   > 11. c\n2. d\n")) return 1;
     for (opts.width = 5; opts.width <= 11; opts.width++) {
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
@@ -13480,6 +13509,10 @@ static int test_inline_token_splits(void)
         const char *input;
         const char *output;
     } cases[] = {
+        {"**look _(*\"word\"*) this_ bar** end", "look (\"word\") this bar end\n"},
+        {"**look _(*`word`*) this_ bar** end", "look (word) this bar end\n"},
+        {"__look *(_“word”_) this* bar__ end", "look (“word”) this bar end\n"},
+        {"**look _(*$10*) this_ bar** end", "look ($10) this bar end\n"},
         {"**Use the ` character** then continue", "Use the ` character then continue\n"},
         {"*Use ``incomplete` ticks* end", "Use ``incomplete` ticks end\n"},
         {"*a ``b* foo(`test", "a ``b foo(`test\n"},

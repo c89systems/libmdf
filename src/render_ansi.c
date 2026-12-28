@@ -2284,7 +2284,8 @@ static int ansi_plan_wrap_prefix(const mdf_impl *impl, ansi_wrap_prefix *prefix)
     if (impl->opts.width > 0 && width + prefix->quote_indent >= available) prefix->quote_indent = 0;
     width += prefix->quote_indent;
     prefix->list_indent = !impl->quote_wrap_active || impl->ansi_quoted_list ? impl->ansi_wrap_indent : 0;
-    if (impl->opts.width > 0 && width + prefix->list_indent >= available) prefix->list_indent = 0;
+    if (impl->quote_marker_padding || (impl->opts.width > 0 && width + prefix->list_indent >= available))
+        prefix->list_indent = 0;
     width += prefix->list_indent;
     prefix->heading_indent = impl->heading_open && !impl->quote_wrap_active ? impl->heading_level + 1 : 0;
     if (impl->opts.width > 0 && width + prefix->heading_indent >= available) prefix->heading_indent = 0;
@@ -9264,8 +9265,8 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
         }
         /* Between a bracket and another boundary, a lone outer marker
          * can still close the span. Recover the inner opener first. */
-        if (left == ANSI_EMPH_LEFT_PUNCT && marker == impl->inline_emph_delim &&
-            marker != impl->inline_emph_nested_delim &&
+        if (left == ANSI_EMPH_LEFT_PUNCT && impl->inline_emph_count == 1 &&
+            marker == impl->inline_emph_delim && marker != impl->inline_emph_nested_delim &&
             next != (unsigned char)marker && inline_emphasis_boundary(next) &&
             !mdf_unicode_is_opening_punctuation(next)) {
             if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
@@ -11019,7 +11020,12 @@ int ansi_flush_pending_list_marker(mdf_impl *impl, mdf_sink *sink)
         return 0;
     }
     if (ansi_flush_pending_breaks(impl, sink) != 0) return -1;
-    if (ansi_flush_pending_space(impl, sink) != 0) return -1;
+    /* A nested quote prefix may already occupy the row. Repeating
+     * it here cannot make any more room for the marker. */
+    if (impl->ansi_col && impl->opts.width > 0 &&
+        impl->ansi_col + impl->ansi_pending_space + (int)impl->pending_list_marker_len > impl->opts.width) {
+        if (ansi_write_newline(impl, sink) != 0) return -1;
+    } else if (ansi_flush_pending_space(impl, sink) != 0) return -1;
     marker_start = 0;
     while (marker_start < impl->pending_list_marker_len &&
            (impl->pending_list_marker_text[marker_start] == ' ' ||
@@ -11041,20 +11047,15 @@ int ansi_flush_pending_list_marker(mdf_impl *impl, mdf_sink *sink)
                                                  impl->pending_list_marker_len - marker_start);
     impl->ansi_wrap_indent = (int)impl->pending_list_marker_len + 1;
     impl->ansi_quoted_list = impl->quote_open ? ANSI_QUOTED_MARKER : ANSI_NO_QUOTED_LIST;
-    if (MDF_ANSI_STYLED(impl) && ordered_marker && impl->pending_list_marker_quote_context) {
-        if (mdf_emit_cstr(impl, sink, "\033[0m ") != 0) return -1;
+    if (MDF_ANSI_STYLED(impl) && impl->pending_list_marker_quote_context &&
+        (impl->opts.width <= 0 || impl->ansi_col < impl->opts.width)) {
+        if (mdf_emit_cstr(impl, sink, ordered_marker ? "\033[0m " : "\033[0m") != 0) return -1;
+        if (!ordered_marker && mdf_emit_cstr(impl, sink, " ") != 0) return -1;
         impl->ansi_col++;
         impl->ansi_prev_char = ' ';
         impl->ansi_line_has_space = 1;
-    } else if (MDF_ANSI_STYLED(impl)) {
-        if (mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
-        if (impl->pending_list_marker_quote_context) {
-            if (mdf_emit_cstr(impl, sink, " ") != 0) return -1;
-            impl->ansi_col++;
-            impl->ansi_prev_char = ' ';
-            impl->ansi_line_has_space = 1;
-        } else if (ansi_write_visible_cstr(impl, sink, " ") != 0) return -1;
     } else {
+        if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
         if (ansi_write_visible_cstr(impl, sink, " ") != 0) return -1;
     }
     impl->suppress_list_marker_padding = ordered_marker && impl->pending_list_marker_quote_context;
