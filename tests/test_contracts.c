@@ -1463,6 +1463,15 @@ static int test_line_boundaries(void)
                                            "7) a\n  2) b\n    3) c\n  3) d\n8) e\n") ||
                 check_line_boundary(&opts, "1. p\n   1. c\n\n1. n", "1. p\n  1. c\n\n2. n\n") ||
                 check_line_boundary(&opts, "> 1. p\n>    1. sub\n> 1. next", "> 1. p\n>   1. sub\n> 2. next\n") ||
+                check_line_boundary(&opts, "1. A\n   1. C\n      1. D\n\n   after\n\n1. B",
+                                     "1. A\n  1. C\n    1. D\n\n   after\n\n2. B\n") ||
+                check_line_boundary(&opts, "1. A\n   1. C\n      1. D\n\n      after\n\n   1. D\n1. B",
+                                     "1. A\n  1. C\n    1. D\n\n     after\n\n  2. D\n2. B\n") ||
+                check_line_boundary(&opts, "1. A\n   - [x] foo\n\n   after\n\n1. B",
+                                     "1. A\n\n   - [x] foo\n\n   after\n\n2. B\n") ||
+                check_line_boundary(&opts, "1. A\n\n   # part\n\n1. B", "1. A\n\n   # part\n\n2. B\n") ||
+                check_line_boundary(&opts, "1. A\n   1. C\n\noutside\n\n1. B",
+                                     "1. A\n  1. C\n\noutside\n\n1. B\n") ||
                 check_line_boundary(&opts, "> 1. p\n1. n", "> 1. p\n1. n\n")) return 1;
             for (q = 0; q < sizeof(quotes) / sizeof(quotes[0]); q++) {
                 for (i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
@@ -1482,6 +1491,14 @@ static int test_line_boundaries(void)
                     }
                 }
             }
+        }
+    }
+    opts.margin_right = 1;
+    for (opts.width = 9; opts.width <= 12; opts.width++) {
+        for (styled = 0; styled < 2; styled++) {
+            opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            if (check_line_boundary(&opts, "1. A\n   1. C\n\n   after more text\n\n1. B",
+                                     "1. A\n  1. C\n\n   after\n   more\n   text\n\n2. B\n")) return 1;
         }
     }
     return 0;
@@ -5938,6 +5955,9 @@ static int test_quoted_fence_prefixes(void)
         {"> > hello  \n> > 1. b\n", "> > hello\n> >\n> > 1. b\n", 6},
         {"- item\n  > hi  \n  > 1. hello\n", "- item\n  > hi\n  >\n  > 1. hello\n", 3},
         {"> hello  \n# title\n", "> hello\n# title\n", 1},
+        {"> 1. a  \n> # hello\nBody", "> 1. a\n> # hello\nBody\n", 2},
+        {"> - a\n> # hello\nBody", "> - a\n> # hello\nBody\n", 2},
+        {"> - hello  \n> #tag\n", "> - hello\n>   #tag\n", 2},
         {"> hello  \n> # title\n", "> hello\n> # title\n", 2},
         {"> *hello  \n> b*\n", "> hello\n> b\n", 2},
         {"> hello  \n\nb\n", "> hello\n\nb\n", 1},
@@ -10823,6 +10843,8 @@ static int test_html_quoted_headings(void)
                 tail[0] = '\0';
                 if (continued) sprintf(tail, "\n%sText", quotes[q]);
                 sprintf(input, "%sQuoted\n%s%s Inside & more%s", quotes[q], quotes[q], hashes, tail);
+                if (check_html_quoted_heading(input, heading, 2 + continued, (q + 1) * (2 + continued))) return 1;
+                sprintf(input, "%s1. first  \n%s%s Inside & more%s", quotes[q], quotes[q], hashes, tail);
                 if (check_html_quoted_heading(input, heading, 2 + continued, (q + 1) * (2 + continued))) return 1;
                 for (l = 0; l < sizeof(lists) / sizeof(lists[0]); l++) {
                     sprintf(input, "%s%s%s Inside & more%s", lists[l], quotes[q], hashes, tail);

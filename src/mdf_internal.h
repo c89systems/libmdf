@@ -330,8 +330,10 @@ typedef struct mdf_sink_callback_guard {
 
 typedef struct mdf_list_level {
     /* Both offsets are bounded by the fixed line and marker prefixes. */
-    unsigned short source;
-    unsigned short visual;
+    unsigned char source;
+    unsigned char visual;
+    unsigned char content;
+    unsigned char padding;
     int quote_depth;
     unsigned long next;
 } mdf_list_level;
@@ -344,9 +346,7 @@ typedef struct mdf_parser_impl {
     int at_line_start;
     int in_code_block;
     int in_indent_code;
-    size_t list_continuation_indent;
-    size_t list_visual_continuation_indent;
-    mdf_list_level list_stack[16];
+    mdf_list_level list_stack[17]; /* level zero is outside any list */
     size_t list_stack_len;
     enum {
         LIST_CLOSED,

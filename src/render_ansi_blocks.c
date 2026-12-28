@@ -152,6 +152,7 @@ int ansi_start_list_item(mdf_impl *impl, mdf_sink *sink, const mdf_token *token)
     }
     impl->in_paragraph = 0;
     impl->list_item_open = 1;
+    impl->suppress_list_hardbreak_space = 0;
     if (ansi_set_pending_list_marker_state(impl, token->text, token->len) != 0) {
         return -1;
     }
