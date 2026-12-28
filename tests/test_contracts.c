@@ -1595,6 +1595,11 @@ static int test_line_boundaries(void)
                                     "1. before\n   > 1. inside\n\n   > - fresh\n\n2. after\n")) return 1;
             if (check_line_boundary(&opts, "> - first\n>   # Heading\n> - next\n",
                                     "> - first\n> # Heading\n> - next\n") ||
+                check_line_boundary(&opts, "> > 8. first\n> >    continued once again\n> > 1. last",
+                                    "> > 8. first\n> >    continued once again\n> > 9. last\n") ||
+                check_line_boundary(&opts, "> > > - a\n> > >   b c\n> > > - d",
+                                    "> > > - a\n> > >   b c\n> > > - d\n") ||
+                check_line_boundary(&opts, "> - a\n>   > b c\n> - d", "> - a\n>   > b c\n> - d\n") ||
                 check_line_boundary(&opts, "> > 8. first\n> >    ## Heading\n> > 1. next",
                                     "> > 8. first\n> > ## Heading\n> > 9. next\n") ||
                 check_line_boundary(&opts, "> - first\n>   #tag\n> - next",
@@ -1704,6 +1709,15 @@ static int test_line_boundaries(void)
                     }
                 }
             }
+        }
+    }
+    for (opts.width = 16; opts.width <= 21; opts.width++) {
+        for (styled = 0; styled < 2; styled++) {
+            opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            if (check_line_boundary(&opts, "> > 8. first\n> >    continued once again\n> > 1. last",
+                                    opts.width == 16 ? "> > 8. first\n> >    continued\n> >    once\n> >    again\n> > 9. last\n" :
+                                    opts.width < 21 ? "> > 8. first\n> >    continued\n> >    once again\n> > 9. last\n" :
+                                                     "> > 8. first\n> >    continued once\n> >    again\n> > 9. last\n")) return 1;
         }
     }
     opts.margin_right = 1;
@@ -11337,6 +11351,7 @@ static int test_html_inline_boundaries(void)
                                  "__See *foo_β* now__ end\n\n"
                                  "*Note—**use \"*this*\" option**. End*\n\n"
                                  "Try ***see \"**$10**\" today*** now\n\n"
+                                 "_Price (_$10_) today_ end\n\n"
                                  "**\\_**abc tail\n\n"
                                  "**Use *open(* to start** here\n\n"
                                  "> _one **two _x_ y**\n> **three** four_ done\n\n"
@@ -11435,6 +11450,11 @@ static int test_html_inline_boundaries(void)
 
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, recovery, fragments[i], &cap) == MDF_OK,
                         "HTML delimiter recovery renders");
+        fails += expect_contains(cap.out, "font-style:italic;\">Price (</span>"
+                                 "<span style=\"color:rgb(220,220,220);\">$10</span>"
+                                 "<span style=\"color:rgb(59,156,255);font-style:italic;\">) today</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> end</span>",
+                                 "nested price resumes and closes the surrounding style");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">bar</span>"
                                  "<span style=\"color:rgb(220,220,220);\">baz</span>",
                                  "HTML nested emphasis starts after an emitted prefix");
@@ -13683,6 +13703,11 @@ static int test_inline_token_splits(void)
         {"*a ``b* AT&T`", "a ``b AT&T`\n"},
         {"*a ``b* a\\`*bold*", "a ``b a`bold\n"},
         {"*a ```b* a\\``", "a ```b a``\n"},
+        {"_Price (_$10_) today_ end", "Price ($10) today end\n"},
+        {"_Price （_€10_） today_ end", "Price （€10） today end\n"},
+        {"_Price “_£10_” today_ end", "Price “£10” today end\n"},
+        {"_Price:_€10.00 now", "Price:€10.00 now\n"},
+        {"_See (_<https://a.com>_) here_ end", "See (https://a.com) here end\n"},
         {"_2*3_*ok* end", "2*3ok end\n"},
         {"*Note—**use \"*this*\" option**. End*", "Note—use \"this\" option. End\n"},
         {"*Note—**use '*this*' option**. End*", "Note—use 'this' option. End\n"},

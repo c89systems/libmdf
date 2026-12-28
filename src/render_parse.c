@@ -4920,6 +4920,10 @@ static mdf_status flush_quoted_item_text(parse_state *ps, mdf_parser_impl *impl,
     size_t i;
     mdf_status st;
 
+    /* A nested quote repeats its prefix on a fresh line. Restore all
+     * its markers before applying the item's continuation indent. */
+    if (ps->pending_quote_depth > 1 && current_list(impl)->quote_depth == ps->pending_quote_depth)
+        impl->list_boundary = LIST_BLOCK_BREAK;
     st = flush_pending_quote_prefix(ps, impl, renderer, sink);
     if (st != MDF_OK) return st;
     i = indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL);

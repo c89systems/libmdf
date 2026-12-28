@@ -9043,32 +9043,37 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     return 0;
 }
 
-/* Separators can be deferred, already emitted, or part of a word
- * (NBSP). Line breaks and hanging padding all separate delimiters. */
-static int ansi_emphasis_after_space(mdf_impl *impl)
+/* The lexical tail includes Unicode brackets and survives truncation.
+ * A deferred separator is also whitespace, even before its sink write. */
+static int ansi_emphasis_left_context(mdf_impl *impl)
 {
-    if (ansi_emphasis_has_content(impl))
-        return mdf_unicode_is_whitespace(ansi_emphasis_previous_codepoint(impl));
-    return !impl->word.emitted &&
-           (impl->ansi_pending_space || impl->ansi_prev_char == 0 || impl->ansi_prev_char == ' ');
+    unsigned long prev;
+
+    if (!ansi_emphasis_has_content(impl))
+        return !impl->word.emitted && (impl->ansi_pending_space || !impl->ansi_prev_char || impl->ansi_prev_char == ' ')
+            ? ANSI_EMPH_LEFT_SPACE : ANSI_EMPH_LEFT_TEXT;
+    prev = ansi_emphasis_previous_codepoint(impl);
+    if (mdf_unicode_is_whitespace(prev)) return ANSI_EMPH_LEFT_SPACE;
+    return ansi_emphasis_opening_punctuation(impl, prev) ? ANSI_EMPH_LEFT_PUNCT : ANSI_EMPH_LEFT_TEXT;
 }
 
 static int ansi_nested_opener_context(mdf_impl *impl)
 {
-    unsigned long prev;
-
     if (!impl->inline_emph_nested_count ||
         (impl->inline_emph_nested_close_count && !impl->ansi_emph_marker_pending)) return ANSI_EMPH_LEFT_TEXT;
-    if (ansi_emphasis_after_space(impl)) return ANSI_EMPH_LEFT_SPACE;
-    if (!ansi_emphasis_has_content(impl)) return ANSI_EMPH_LEFT_TEXT;
-    prev = ansi_emphasis_previous_codepoint(impl);
-    return ansi_emphasis_opening_punctuation(impl, prev) ? ANSI_EMPH_LEFT_PUNCT : ANSI_EMPH_LEFT_TEXT;
+    return ansi_emphasis_left_context(impl);
 }
 
 static int ansi_nested_identifier_candidate(const mdf_impl *impl)
 {
     return impl->inline_emph_delim == '_' && impl->inline_emph_nested_delim == '*' &&
            impl->inline_emph_nested_count > 0;
+}
+
+static int ansi_emphasis_run_after_opener(mdf_impl *impl)
+{
+    if (ansi_emphasis_has_content(impl)) return ansi_emphasis_left_context(impl) == ANSI_EMPH_LEFT_PUNCT;
+    return impl->inline_emph_streaming >= 2 && ansi_emphasis_left_context(impl) == ANSI_EMPH_LEFT_SPACE;
 }
 
 /* A pair inside single emphasis can open strong text. For the first
@@ -9124,10 +9129,11 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
     }
     if (!impl->inline_emph_close_count && !impl->inline_emph_nested_delim) {
         if (next != marker) {
-            /* Between punctuation and a word the marker can only open
-             * emphasis, as in _Note:_important_, please_. A space or
-             * punctuation on the right still permits the outer closer. */
-            if (impl->ansi_emph_left == ANSI_EMPH_LEFT_PUNCT && !inline_emphasis_boundary(next))
+            /* A word can open after punctuation (_Note:_important_).
+             * A bracket also permits a symbol, as in (_$10_). A backslash
+             * starts an escape and supplies no visible symbol yet. */
+            if (impl->ansi_emph_left == ANSI_EMPH_LEFT_PUNCT && next != '\\' && !mdf_unicode_is_whitespace(next) &&
+                (!inline_emphasis_punctuation(next) || ansi_emphasis_left_context(impl) == ANSI_EMPH_LEFT_PUNCT))
                 return ansi_begin_nested_style(impl, sink, marker);
             return ansi_inline_close_streamed_emphasis(impl, sink);
         }
@@ -9590,9 +9596,8 @@ static int ansi_emphasis_needs_lookahead(mdf_impl *impl, int after_item)
         impl->inline_emph_close_count) return 0;
     if (after_item) return impl->inline_emph_count == 1;
     if (!ansi_emphasis_has_content(impl)) {
-        if (!ansi_emphasis_after_space(impl)) return 0;
-        impl->ansi_emph_left = ANSI_EMPH_LEFT_SPACE;
-        return 1;
+        impl->ansi_emph_left = ansi_emphasis_left_context(impl);
+        return impl->ansi_emph_left == ANSI_EMPH_LEFT_SPACE;
     }
     impl->ansi_emph_left = ANSI_EMPH_LEFT_TEXT;
     if (ansi_emphasis_payload(impl)->entity_state != MDF_WORD_ENTITY_END) {
@@ -9606,16 +9611,6 @@ static int ansi_emphasis_needs_lookahead(mdf_impl *impl, int after_item)
             impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
     }
     return impl->inline_emph_count == 1 || impl->ansi_emph_left == ANSI_EMPH_LEFT_SPACE;
-}
-
-/* The left context is unchanged until the run resolves. Use it both
- * when the run reaches the enclosing length and when its payload starts.
- * The lexical tail survives truncation and includes Unicode brackets. */
-static int ansi_emphasis_run_after_opener(mdf_impl *impl)
-{
-    if (!ansi_emphasis_has_content(impl))
-        return impl->inline_emph_streaming >= 2 && ansi_emphasis_after_space(impl);
-    return ansi_emphasis_opening_punctuation(impl, ansi_emphasis_previous_codepoint(impl));
 }
 
 static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *sink, int after_item)
