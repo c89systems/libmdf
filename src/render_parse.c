@@ -3518,16 +3518,6 @@ static void table_filter_reset_candidate(table_filter *tf)
     tf->state = 0;
 }
 
-static size_t skip_container_prefixes(const char *line, size_t len)
-{
-    size_t i;
-
-    i = table_trim_left(line, 0, len);
-    while (i + 1 < len && line[i] == '>' && strchr(" \t>|", line[i + 1]))
-        i = table_trim_left(line, i + 1, len);
-    return i;
-}
-
 /* Use the same tab stops to recognize both delimiters and to strip
  * structural indentation. Return the number of source bytes consumed. */
 static size_t indent_bytes(const char *s, size_t len, size_t limit, size_t *cols)
@@ -3556,38 +3546,21 @@ static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *o
 {
     size_t i;
     size_t spaces;
-    int quotes;
 
-    i = 0;
-    quotes = ps->fence_quotes;
-    for (;;) {
-        i += indent_bytes(ps->prefix + i, ps->prefix_len - i, SIZE_MAX, &spaces);
-        /* Discount the list indent once, at the same quote depth as on
-         * the opener. Four extra spaces on either side of > are code. */
-        if (spaces >= 4) {
-            size_t indent;
+    i = indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, &spaces);
+    if (spaces >= 4) {
+        size_t indent;
 
-            indent = list_container(impl, quotes, SIZE_MAX)->content;
-            if (spaces < indent && i == ps->prefix_len) return 0;
-            if (!fence_indent_allowed(spaces, indent)) return -1;
-        }
-        if (i < ps->prefix_len && ps->prefix[i] == '>') {
-            if (impl->in_code_block && quotes == impl->fence_quote_depth) {
-                return -1;
-            }
-            quotes++;
-            i++;
-            if (i < ps->prefix_len && ps->prefix[i] == ' ') {
-                i++;
-            }
-            continue;
-        }
-        break;
+        indent = list_container(impl, ps->fence_quotes, SIZE_MAX)->content;
+        if (spaces < indent && i == ps->prefix_len) return 0;
+        if (!fence_indent_allowed(spaces, indent)) return -1;
     }
-    if (impl->in_code_block && i < ps->prefix_len &&
-        quotes != impl->fence_quote_depth) return -1;
+    if (i == ps->prefix_len) return 0;
+    /* Code and chart fences consume the same markers, one at a time.
+     * Beyond the opening depth, a greater-than sign belongs to data. */
+    if (ps->fence_quotes < impl->fence_quote_depth) return ps->prefix[i] == '>' ? 0 : -1;
     *out_start = i;
-    return i < ps->prefix_len ? 1 : 0;
+    return 1;
 }
 
 static mdf_status fence_tail_error(mdf_parser_impl *impl)
@@ -3686,19 +3659,19 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
     const mdf_list_level *list;
 
     list = current_list(impl);
-    padding = ps->fence_quotes ? set_quote_gaps(impl, renderer, ps->fence_quotes) : 0;
     ps->mode = impl->in_chart_block ? 8 : 3;
-    start = impl->in_chart_block ? skip_container_prefixes(ps->prefix, ps->prefix_len) : 0;
+    start = impl->in_chart_block ? table_trim_left(ps->prefix, 0, ps->prefix_len) : 0;
     /* Source indentation selects the owner. Its printed ordinal can
      * have a different width. Keep only the excess as literal code. */
     if (impl->in_code_block && ps->fence_quotes == list->quote_depth)
         start = indent_bytes(ps->prefix, ps->prefix_len, list->content, NULL);
     /* The structural markers are counted separately from literal code.
      * Only a rejected closing fence needs them rendered. */
-    if (ps->fence_quotes) {
+    if (impl->in_code_block && ps->fence_quotes) {
         mdf_impl *render;
         int n;
 
+        padding = set_quote_gaps(impl, renderer, ps->fence_quotes);
         render = mdf_renderer_is_builtin(renderer) ? (mdf_impl *)renderer->impl : NULL;
         if (render && !render->pre_code_quote_emitted && render->in_pre)
             render->pre_code_quote_remaining = (size_t)ps->fence_quotes * 2 + padding;
@@ -3711,7 +3684,7 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
             if (st != MDF_OK) return st;
         }
         /* The opener owns the padding even on a line with no source indent. */
-        if (impl->in_code_block && list->quote_depth == ps->fence_quotes &&
+        if (list->quote_depth == ps->fence_quotes &&
             ps->prefix_len && list->padding &&
             quote_padding(renderer, ps->fence_quotes,
                           padding + list_container(impl, 0, SIZE_MAX)->padding + list->padding)) {
@@ -3769,7 +3742,9 @@ static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
         (ch != ' ' && ch != '\t' && ch != '\r')) return -1;
     if (ch == '>' && p->start == tf->line_len) return 0;
     if (p->start < tf->line_len) {
-        if (ch != '>' && ch != ' ' && ch != '\t' && ch != '|') return 1;
+        /* An existing owner accepts >cell as well as > cell. Only
+         * additional markers compete with first-cell operators. */
+        if (p->depth >= tf->quote_prefix && ch != '>' && ch != ' ' && ch != '\t' && ch != '|') return 1;
         if (p->depth == tf->quote_prefix) p->cell_start = p->start;
         p->depth++;
         p->start = tf->line_len;
@@ -4937,7 +4912,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         if (content == 0) {
             /* Consume each confirmed marker and its optional separator
              * as on the opener. Only the next indentation remains pending. */
-            if (impl->in_code_block && c == '>') {
+            if (c == '>') {
                 ps->fence_quotes++;
                 ps->fence_quote_space = 1;
                 ps->prefix_len = 0;

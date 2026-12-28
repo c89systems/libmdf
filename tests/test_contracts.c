@@ -1778,6 +1778,12 @@ static int test_line_boundaries(void)
                         "> text\n\n+---+\n| b |\n| c |\n+---+\n\noutside\n") ||
                     check_line_boundary(&opts, "| x | y |\n|---|---|\n>=5 | yes\n<5 | no",
                         "+-----+-----+\n| x   | y   |\n+-----+-----+\n| >=5 | yes |\n| <5  | no  |\n+-----+-----+\n") ||
+                    check_line_boundary(&opts, "> | h | h |\n> |---|---|\n>x | y\n> z | y\n",
+                        "> +---+---+\n> | h | h |\n> +---+---+\n> | x | y |\n> | z | y |\n> +---+---+\n") ||
+                    check_line_boundary(&opts, "> > | h | h |\n>>|---|---|\n>>x | y\n> >z | y",
+                        "> > +---+---+\n> > | h | h |\n> > +---+---+\n> > | x | y |\n> > | z | y |\n> > +---+---+\n") ||
+                    check_line_boundary(&opts, "> | x | y |\n>|---|---|\n>>=5 | yes\n>>5 | no",
+                        "> +-----+-----+\n> | x   | y   |\n> +-----+-----+\n> | >=5 | yes |\n> | >5  | no  |\n> +-----+-----+\n") ||
                     check_line_boundary(&opts, "> | x | y |\n> |---|---|\n> >=5 | yes\n> >5 | no",
                         "> +-----+-----+\n> | x   | y   |\n> +-----+-----+\n> | >=5 | yes |\n> | >5  | no  |\n> +-----+-----+\n") ||
                     check_line_boundary(&opts, "| expr | value |\n| --- | --- |\n>> 2 | right\n<< 2 | left",
@@ -7168,6 +7174,25 @@ static int test_chart_trace_contract(void)
     opts.margin_left = 4;
     opts.margin_right = 3;
     opts.boring = 0;
+    {
+        static const char *const charts[][2] = {
+            {"> ```mdf-bar-chart\n> Build,40\n> Test,25\n> ```\n", "> ```mdf-bar-chart\n>Build,40\n> Test,25\n>```\n"},
+            {"> > ```mdf-bar-chart\n> > Build,40\n> > Test,25\n> > ```\n", "> > ```mdf-bar-chart\n>>Build,40\n> >Test,25\n>>```\n"},
+            {"> ```mdf-bar-chart\n> >5,40\n> Test,25\n> ```\n", "> ```mdf-bar-chart\n>>5,40\n>Test,25\n>```\n"}
+        };
+        size_t i;
+        capture fed;
+
+        for (i = 0; i < sizeof(charts) / sizeof(charts[0]); i++) {
+            fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, charts[i][0], 4096, &cap) == MDF_OK, charts[i][0]);
+            fails += expect(incremental_capture(&opts, charts[i][1], 1, &fed) == MDF_OK, charts[i][1]);
+            fails += expect_capture_writes_equal(&fed, &cap, charts[i][1]);
+            fails += expect_trace_matches_writes(&fed, charts[i][1]);
+            fails += expect_contains(fed.out, i == 2 ? ">5" : "Build", charts[i][1]);
+            capture_free(&cap);
+            capture_free(&fed);
+        }
+    }
     st = render_capture(MDF_FORMAT_ANSI, &opts, markdown, 3, &cap);
     fails += expect(st == MDF_OK && cap.failed == 0, "ansi chart trace corpus render succeeds");
     fails += expect_trace_matches_writes(&cap, "ansi chart writes match traces");
