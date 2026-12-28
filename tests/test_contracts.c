@@ -1625,7 +1625,15 @@ static int test_line_boundaries(void)
             opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
             for (n = 0; n < sizeof(modes) / sizeof(modes[0]); n++) {
                 opts.table_buffer_mode = modes[n];
-                if (check_line_boundary(&opts,
+                if (check_line_boundary(&opts, "1. *.md files\n   | H |\n   |---|\n   | b |\n1. next",
+                        "1. .md files\n   +---+\n   | H |\n   +---+\n   | b |\n   +---+\n2. next\n") ||
+                    check_line_boundary(&opts, "> 1. *.md files\n>    | H |\n>    |---|\n>    | b |\n> 1. next",
+                        "> 1. .md files\n>    +---+\n>    | H |\n>    +---+\n>    | b |\n>    +---+\n> 2. next\n") ||
+                    check_line_boundary(&opts, "- *.md files\n\n  |a|\n  |b|\n- next",
+                        "- .md files\n\n  +---+\n  | a |\n  | b |\n  +---+\n- next\n") ||
+                    check_line_boundary(&opts, "Files\n| H |\n|---|\n| b |\nNotes",
+                        "Files\n\n+---+\n| H |\n+---+\n| b |\n+---+\nNotes\n") ||
+                    check_line_boundary(&opts,
                         "1. first\n   > 8. inner\n   >    | h |\n   >    |---|\n   >    | b |\n\n   > 1. new\n1. last",
                         "1. first\n   > 8. inner\n   >    +---+\n   >    | h |\n   >    +---+\n   >    | b |\n   >    +---+\n\n   > 1. new\n2. last\n") ||
                     check_line_boundary(&opts, "> 8. first\n>    |a|\n>    |b|\n \n> 1. second",
@@ -1699,6 +1707,20 @@ static int test_line_boundaries(void)
         }
     }
     opts.margin_right = 1;
+    for (opts.width = 8; opts.width <= 10; opts.width++) {
+        for (styled = 0; styled < 2; styled++) {
+            opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            pad = opts.width - 3;
+            sprintf(expected, "> a\n> %.*s\n> %s\n", pad, "abcdefgh", "abcdefgh" + pad);
+            if (check_line_boundary(&opts, "> a  \n> abcdefgh\n", expected) ||
+                check_line_boundary(&opts, "> a  \n> **abcdefgh**\n", expected)) return 1;
+            pad -= 2;
+            sprintf(expected, "> > a\n> > %.*s\n> > %s\n", pad, "abcdef", "abcdef" + pad);
+            if (check_line_boundary(&opts, "> > a  \n> > abcdef\n", expected)) return 1;
+        }
+    }
+    opts.width = 10;
+    if (check_line_boundary(&opts, "> a  \n> 界界界界\n", "> a\n> 界界界\n> 界\n")) return 1;
     opts.width = 12;
     if (check_line_boundary(&opts, "1. a\n   > 10. b\n   >     > ```\n   >     > abc\n   >     > def\n   >     > ```\n   > 1. c\n1. d",
                             "1. a\n   > 10. b\n   > > abc\n   > > def\n\n   > 11. c\n2. d\n")) return 1;
@@ -5427,6 +5449,20 @@ static int test_table_stream_decisions(void)
         fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "table stream finishes");
         fails += expect_output_equals(&cap, closed, "finishing the document does not replay the table");
         fails += expect_trace_matches_writes(&cap, "table finish traces match sink writes");
+        capture_free(&cap);
+
+        fails += expect(mdf_reset(inst) == MDF_OK, "reuse renderer for list table");
+        fails += feed_bytewise(inst, &sink, &cap, "- *.md files\n  | H |\n  |---|");
+        fails += expect_output_equals(&cap, "- .md files", "list text precedes an undecided table");
+        fails += feed_bytewise(inst, &sink, &cap, "\n");
+        fails += expect_output_equals(&cap, "- .md files\n", "confirmed table immediately closes list text");
+        fails += expect(cap.write_count == 6, "table confirmation adds one newline decision");
+        fails += expect_trace_matches_writes(&cap, "table boundary traces match sink writes");
+        fails += feed_bytewise(inst, &sink, &cap, "  | b |\n");
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "list table finishes");
+        fails += expect_output_equals(&cap, "- .md files\n  +---+\n  | H |\n  +---+\n  | b |\n  +---+\n",
+                                     "list table retains its indent and emits the boundary once");
+        fails += expect_trace_matches_writes(&cap, "list table traces match sink writes");
         inst->destroy(inst);
         capture_free(&cap);
     }

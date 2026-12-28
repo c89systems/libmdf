@@ -56,7 +56,7 @@ void ansi_raise_pending_breaks(mdf_impl *impl, int count)
 void ansi_clear_pending_quote_end_state(mdf_impl *impl)
 {
     impl->pending_quote_end = 0;
-    impl->quote_wrap_active = 0;
+    impl->quote_wrap_active = ANSI_QUOTE_INACTIVE;
 }
 
 int ansi_emit_resumed_quote_paragraph(mdf_impl *impl, mdf_sink *sink, mdf_token_type type)
@@ -253,7 +253,7 @@ int ansi_begin_blockquote(mdf_impl *impl, mdf_sink *sink, int prior_quote_prefix
     } else if (ansi_flush_pending_space(impl, sink) != 0) return -1;
     impl->quote_open = 1;
     impl->quote_depth++;
-    impl->quote_wrap_active = 1;
+    if (!impl->quote_wrap_active) impl->quote_wrap_active = ANSI_QUOTE_OPEN;
     if (impl->ansi_col == 0 && prior_quote_prefix_indent > 0) {
         prior_visible_indent = prior_quote_prefix_indent;
         if (impl->opts.margin_left > 0 && prior_visible_indent >= impl->opts.margin_left) {
@@ -294,6 +294,7 @@ int ansi_end_blockquote(mdf_impl *impl, mdf_sink *sink)
         impl->quote_depth--;
     }
     impl->quote_open = impl->quote_depth > 0;
+    if (impl->source_hard_break) impl->quote_wrap_active = ANSI_QUOTE_CONTINUATION;
     if (impl->inline_mode == 5 || impl->source_hard_break) {
         impl->pending_quote_end = 1;
         return 0;
@@ -344,11 +345,11 @@ int ansi_end_paragraph(mdf_impl *impl, mdf_sink *sink)
         return 0;
     }
     if (!impl->in_paragraph) {
-        impl->quote_wrap_active = 0;
+        impl->quote_wrap_active = ANSI_QUOTE_INACTIVE;
         return 0;
     }
     impl->in_paragraph = 0;
-    impl->quote_wrap_active = 0;
+    impl->quote_wrap_active = ANSI_QUOTE_INACTIVE;
     ansi_raise_pending_breaks(impl, 2);
     return 0;
 }

@@ -138,7 +138,11 @@ typedef struct mdf_impl {
     int html_title_auto;
     void *html_state;
     int quote_open;
-    int quote_wrap_active;
+    enum {
+        ANSI_QUOTE_INACTIVE,
+        ANSI_QUOTE_OPEN,
+        ANSI_QUOTE_CONTINUATION
+    } quote_wrap_active;
     int quote_depth;
     int quote_text_open;
     int quote_prefix_indent;

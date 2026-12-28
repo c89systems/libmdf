@@ -3675,6 +3675,16 @@ static int ansi_can_preserve_prefix_line(mdf_impl *impl)
     return impl->ansi_col == ansi_current_prefix_width(impl);
 }
 
+/* An indented or hard-broken quote is already on its continuation.
+ * Repeating the same prefix before splitting a word gains no space. */
+static int ansi_split_on_quote_line(mdf_impl *impl, size_t columns)
+{
+    return impl->quote_open && !impl->ansi_pending_space_plain &&
+           impl->ansi_col + 1 == ansi_current_rendered_prefix_width(impl) &&
+           (impl->quote_wrap_active == ANSI_QUOTE_CONTINUATION ||
+            (impl->quote_prefix_indent > impl->opts.margin_left && ansi_word_needs_split(impl, columns)));
+}
+
 static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trailing_reserve)
 {
     const char *punct_prefix;
@@ -3733,15 +3743,12 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
 
         no_split_after_space = impl->ansi_pending_space_no_split;
         plain_space = impl->ansi_pending_space_plain;
+        can_split_after_space = wrap && (ansi_split_on_quote_line(impl, word_cols) ||
+            (ansi_terminal_link_wrap(impl) && ansi_word_contains_url(&impl->word) &&
+             impl->ansi_col + 1 == ansi_current_rendered_prefix_width(impl)));
         impl->ansi_pending_space = 0;
         impl->ansi_pending_space_no_split = 0;
         impl->ansi_pending_space_plain = 0;
-        /* Repeating an indented quote before splitting its first word
-         * cannot recover any space when the continuation has the same indent. */
-        can_split_after_space = wrap && impl->ansi_col + 1 == ansi_current_rendered_prefix_width(impl) &&
-            ((impl->quote_open && impl->quote_prefix_indent > impl->opts.margin_left &&
-              !plain_space && ansi_word_needs_split(impl, word_cols)) ||
-             (ansi_terminal_link_wrap(impl) && ansi_word_contains_url(&impl->word)));
         if (wrap && !no_split_after_space && ansi_can_wrap_after_space(impl, mdf_text_word(&impl->word))) {
             can_split_after_space = 1;
         }
@@ -4450,39 +4457,7 @@ int ansi_emit_final_decision(mdf_impl *impl, mdf_sink *sink)
     return ansi_flush_word(impl, sink);
 }
 
-static int ansi_flush_pending_space_for(mdf_impl *impl, mdf_sink *sink, size_t next_len)
-{
-    int plain_space;
-
-    if (ansi_flush_word(impl, sink) != 0) {
-        return -1;
-    }
-    if (!impl->ansi_pending_space) {
-        return 0;
-    }
-    plain_space = impl->ansi_pending_space_plain;
-    impl->ansi_pending_space = 0;
-    impl->ansi_pending_space_no_split = 0;
-    impl->ansi_pending_space_plain = 0;
-    if (impl->in_pre) {
-        impl->ansi_col++;
-        impl->ansi_prev_char = ' ';
-        return mdf_emit_cstr(impl, sink, " ");
-    }
-    if (impl->ansi_col > 0 && !ansi_word_fits_here(impl, next_len, 1)) {
-        return ansi_emit_newline(impl, sink);
-    }
-    if (plain_space) {
-        if (mdf_emit_all(impl, sink, " ", 1) != 0) return -1;
-        impl->ansi_col++;
-        impl->ansi_prev_char = ' ';
-        impl->ansi_line_has_space = 1;
-        return 0;
-    }
-    return ansi_emit_visible_chunk(impl, sink, " ", 1);
-}
-
-static int ansi_flush_pending_space_only_for(mdf_impl *impl, mdf_sink *sink, size_t next_len)
+static int ansi_place_separator(mdf_impl *impl, mdf_sink *sink, size_t next_len, int preserve_marker)
 {
     int list_prefix_only_line;
     int plain_space;
@@ -4491,7 +4466,8 @@ static int ansi_flush_pending_space_only_for(mdf_impl *impl, mdf_sink *sink, siz
         return 0;
     }
     plain_space = impl->ansi_pending_space_plain;
-    list_prefix_only_line = impl->list_item_open &&
+    if (ansi_split_on_quote_line(impl, next_len)) next_len = 0;
+    list_prefix_only_line = preserve_marker && impl->list_item_open &&
                             impl->ansi_wrap_indent > 0 &&
                             impl->ansi_col + 1 == impl->ansi_wrap_indent;
     impl->ansi_pending_space = 0;
@@ -4518,6 +4494,17 @@ static int ansi_flush_pending_space_only_for(mdf_impl *impl, mdf_sink *sink, siz
         return 0;
     }
     return ansi_emit_visible_chunk(impl, sink, " ", 1);
+}
+
+static int ansi_flush_pending_space_for(mdf_impl *impl, mdf_sink *sink, size_t next_len)
+{
+    if (ansi_flush_word(impl, sink) != 0) return -1;
+    return ansi_place_separator(impl, sink, next_len, 0);
+}
+
+static int ansi_flush_pending_space_only_for(mdf_impl *impl, mdf_sink *sink, size_t next_len)
+{
+    return ansi_place_separator(impl, sink, next_len, 1);
 }
 
 int ansi_flush_pending_space(mdf_impl *impl, mdf_sink *sink)
@@ -12583,7 +12570,7 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
             impl->quote_depth++;
             impl->pending_quote_paragraph_separator = 2;
             impl->quote_open = 1;
-            impl->quote_wrap_active = 1;
+            impl->quote_wrap_active = ANSI_QUOTE_OPEN;
             return 0;
         }
         if (impl->pending_quote_end) {
