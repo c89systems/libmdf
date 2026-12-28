@@ -1457,6 +1457,19 @@ static int test_line_boundaries(void)
     opts.osc8 = 0;
     for (styled = 0; styled < 2; styled++) {
         opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        opts.margin_left = 1;
+        opts.margin_right = 1;
+        opts.width = 6;
+        if (check_line_boundary(&opts, "9. a\n1. b\n   1. c", " 9. a\n 10.\n b\n 1. c\n") ||
+            check_line_boundary(&opts, "999999999. a\n1. b", " 9999\n 9999\n 9. a\n 1000\n 0000\n 00.\n b\n")) return 1;
+        opts.width = 8;
+        if (check_line_boundary(&opts, "9. a\n1. b\n   1. c", " 9. a\n 10. b\n     1.\n c\n")) return 1;
+        opts.width = 44;
+        if (check_line_boundary(&opts, "1. parent\n   18446744073709551616. first\n   1. next",
+                                " 1. parent 18446744073709551616. first\n   1. next\n") ||
+            check_line_boundary(&opts, "999999999. a\n1. b", " 999999999. a\n 1000000000. b\n") ||
+            check_line_boundary(&opts, "0000000001. text\n1. a", " 0000000001. text\n\n 1. a\n")) return 1;
+        opts.margin_right = 0;
         opts.width = 22;
         opts.margin_left = 3;
         if (check_line_boundary(&opts, "  - a\n\n    > q\n\n    > r",
@@ -3048,7 +3061,9 @@ static int test_wrap_progress(void)
 
                 opts.ansi_mode = mode ? MDF_ANSI_ON : MDF_ANSI_OFF;
                 opts.osc8 = mode == 2;
-                if (check_wrap_progress(&opts, "> - abc  \n>   def\n- END", "-abcdef-END") ||
+                if (check_wrap_progress(&opts, "9. a\n1. b\n   1. c\n1. END", "9.a10.b1.c11.END") ||
+                    check_wrap_progress(&opts, "999999999. a\n1. END", "999999999.a1000000000.END") ||
+                    check_wrap_progress(&opts, "> - abc  \n>   def\n- END", "-abcdef-END") ||
                     check_wrap_progress(&opts, "> *hi  \n> **see** next* END", "hiseenextEND")) return 1;
                 if (check_repeated_task(&opts, "- [x] `abc`") ||
                     check_repeated_task(&opts, "- [x] `abc`.") ||

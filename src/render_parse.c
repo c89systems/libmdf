@@ -1,5 +1,6 @@
 #include "render_internal.h"
 
+#include <limits.h>
 #include <stdint.h>
 
 #define MDF_TABLE_CELL_RENDER_WIDTH 1000000000
@@ -4563,9 +4564,9 @@ static int list_marker_prefix(const parse_state *ps, size_t i)
 
     j = i;
     while (j < ps->prefix_len && ps->prefix[j] >= '0' && ps->prefix[j] <= '9') j++;
-    /* The source probe accepts up to 30 digits, independently of
-     * the hanging indent and the printed ordinal. */
-    if (j - i > 30) return 0;
+    /* Markdown permits one to nine digits. A tenth digit settles
+     * ordinary text before conversion, even on a 32-bit target. */
+    if (j - i > 9) return 0;
     if (j == ps->prefix_len) return -1;
     if (j == i ? (ps->prefix[j] != '-' && ps->prefix[j] != '*' && ps->prefix[j] != '+') :
                  (ps->prefix[j] != '.' && ps->prefix[j] != ')')) return 0;
@@ -4827,6 +4828,12 @@ static mdf_status start_list_item(parse_state *ps, mdf_parser_impl *impl, mdf_re
         if (!number) {
             for (i = indent; i + 1 < separator; i++)
                 number = number * 10 + (unsigned long)(ps->prefix[i] - '0');
+        }
+        /* A generated ordinal may grow beyond the source digit limit.
+         * Never roll its successor over to the unnumbered sentinel. */
+        if (number == ULONG_MAX) {
+            ps->decided = 1;
+            return flush_prefix(ps, renderer, sink);
         }
         length = sprintf(marker, "%lu%c", number, ps->prefix[separator - 1]);
         level.next = number + 1;

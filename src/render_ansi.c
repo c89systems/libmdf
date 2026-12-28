@@ -10508,37 +10508,54 @@ int ansi_flush_pending_breaks(mdf_impl *impl, mdf_sink *sink)
 int ansi_flush_pending_list_marker(mdf_impl *impl, mdf_sink *sink)
 {
     size_t marker_start;
+    size_t marker_len;
+    const char *marker;
     int ordered_marker;
 
     if (!impl->pending_list_marker) {
         return 0;
     }
     if (ansi_flush_pending_breaks(impl, sink) != 0) return -1;
-    /* A nested quote prefix may already occupy the row. Repeating
-     * it here cannot make any more room for the marker. */
-    if (impl->ansi_col && impl->opts.width > 0 &&
-        impl->ansi_col + impl->ansi_pending_space + (int)impl->pending_list_marker_len > impl->opts.width) {
-        if (ansi_write_newline(impl, sink) != 0) return -1;
-    } else if (ansi_flush_pending_space(impl, sink) != 0) return -1;
     marker_start = 0;
     while (marker_start < impl->pending_list_marker_len &&
            (impl->pending_list_marker_text[marker_start] == ' ' ||
             impl->pending_list_marker_text[marker_start] == '\t')) {
         marker_start++;
     }
-    if (marker_start > 0) {
+    marker = impl->pending_list_marker_text + marker_start;
+    marker_len = impl->pending_list_marker_len - marker_start;
+    ordered_marker = ansi_is_ordered_list_marker(marker, marker_len);
+    /* Fit the marker before spending columns on optional indentation.
+     * Even a fresh line can owe a left margin. */
+    if (impl->ansi_col && !ansi_word_fits_here(impl, marker_len, impl->ansi_pending_space)) {
+        if (ansi_write_newline(impl, sink) != 0) return -1;
+    } else if (ansi_flush_pending_space(impl, sink) != 0) return -1;
+    if (marker_start && ansi_word_fits_here(impl, impl->pending_list_marker_len, 0)) {
         if (ansi_write_visible(impl, sink, impl->pending_list_marker_text, marker_start) != 0) return -1;
         if (ansi_flush_word(impl, sink) != 0) return -1;
     }
-    if (MDF_ANSI_STYLED(impl)) {
-        if (ansi_emit_styled_visible_chunk(impl, sink, mdf_theme_list_marker(impl),
-                impl->pending_list_marker_text + marker_start,
-                impl->pending_list_marker_len - marker_start) != 0) return -1;
-    } else if (ansi_emit_visible_chunk(impl, sink,
-            impl->pending_list_marker_text + marker_start,
-            impl->pending_list_marker_len - marker_start) != 0) return -1;
-    ordered_marker = ansi_is_ordered_list_marker(impl->pending_list_marker_text + marker_start,
-                                                 impl->pending_list_marker_len - marker_start);
+    while (marker_len) {
+        size_t n;
+
+        n = marker_len;
+        /* An ordered marker consists entirely of ASCII digits and its
+         * delimiter. It can itself be wider than a fresh content line. */
+        if (ordered_marker && !ansi_word_fits_here(impl, marker_len, 0)) {
+            int room;
+
+            room = impl->opts.width - impl->ansi_col - ansi_left_margin_due(impl);
+            n = room > 0 ? (size_t)room : 1;
+        }
+        if (MDF_ANSI_STYLED(impl)) {
+            if (ansi_emit_styled_visible_chunk(impl, sink, mdf_theme_list_marker(impl), marker, n) != 0) return -1;
+        } else if (ansi_emit_visible_chunk(impl, sink, marker, n) != 0) return -1;
+        marker += n;
+        marker_len -= n;
+        if (marker_len) {
+            if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
+            if (ansi_write_newline(impl, sink) != 0) return -1;
+        }
+    }
     impl->ansi_wrap_indent = (int)impl->pending_list_marker_len + 1;
     impl->wrap_list_depth = impl->quote_depth;
     impl->ansi_quoted_list = impl->quote_open ? ANSI_QUOTED_MARKER : ANSI_NO_QUOTED_LIST;

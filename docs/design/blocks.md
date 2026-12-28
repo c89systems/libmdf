@@ -100,8 +100,10 @@ A thematic break candidate needs the remainder
 of the line to satisfy its marker grammar.
 
 An unordered list marker waits for its separator.
-An ordered marker requires its numeric part,
-marker punctuation and separator.
+An ordered marker requires one to nine decimal digits,
+marker punctuation and a separator.
+A tenth source digit establishes ordinary text.
+A generated ordinal can widen as numbering advances.
 An incompatible byte settles ordinary text.
 Once ordinary text is known,
 subsequent words flow directly to inline parsing.
