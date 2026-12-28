@@ -1470,6 +1470,14 @@ static int test_line_boundaries(void)
                                      "1. A\n  1. C\n    1. D\n\n     after\n\n  2. D\n2. B\n") ||
                 check_line_boundary(&opts, "1. A\n   - [x] foo\n\n   after\n\n1. B",
                                      "1. A\n\n   - [x] foo\n\n   after\n\n2. B\n") ||
+                check_line_boundary(&opts, "- item\n\n  > # title", "- item\n\n  > # title\n") ||
+                check_line_boundary(&opts, "1. item\n\n   > - x\n   > - y\n1. next",
+                                     "1. item\n\n   > - x\n   > - y\n2. next\n") ||
+                check_line_boundary(&opts, "> 1. a\n   - next", "> 1. a\n  - next\n") ||
+                check_line_boundary(&opts, "- [a] foo\n\n  bar", "- [a] foo\n\n  bar\n") ||
+                check_line_boundary(&opts, "- [a](url) foo\n\n  bar", "- a (url) foo\n\n  bar\n") ||
+                check_line_boundary(&opts, "- [X] foo\n\n      bar", "- [X] foo\n\n      bar\n") ||
+                check_line_boundary(&opts, "- [ ] foo\n\n      bar", "- [ ] foo\n\n      bar\n") ||
                 check_line_boundary(&opts, "10. item\n\t**inside paragraph**\n1. next",
                                      "10. item inside paragraph\n11. next\n") ||
                 check_line_boundary(&opts, "10. item\n\n \t**inside paragraph**\n1. next",
@@ -1501,6 +1509,24 @@ static int test_line_boundaries(void)
             for (n = 0; n < sizeof(modes) / sizeof(modes[0]); n++) {
                 opts.table_buffer_mode = modes[n];
                 if (check_line_boundary(&opts,
+                        "1. a\n\n   | h |\n   |---|\n   | b |\n\n   after\n\n1. b",
+                        "1. a\n\n   +---+\n   | h |\n   +---+\n   | b |\n   +---+\n\n   after\n\n2. b\n") ||
+                    check_line_boundary(&opts,
+                        "10. item\n\n\t| h |\n\t|---|\n\t| b |\n\n1. next",
+                        "10. item\n\n    +---+\n    | h |\n    +---+\n    | b |\n    +---+\n\n11. next\n") ||
+                    check_line_boundary(&opts,
+                        "> 1. a\n>    | h |\n>    |---|\n>    | b |\n>    after\n> 1. b",
+                        "> 1. a\n>    +---+\n>    | h |\n>    +---+\n>    | b |\n>    +---+\n>    after\n> 2. b\n") ||
+                    check_line_boundary(&opts,
+                        "1. a\n   > | h |\n   > |---|\n   > | b |",
+                        "1. a\n   > +---+\n   > | h |\n   > +---+\n   > | b |\n   > +---+\n") ||
+                    check_line_boundary(&opts, "> | h |\nnext", "> | h | next\n") ||
+                    check_line_boundary(&opts, "> | h |\n", "> | h |\n") ||
+                    check_line_boundary(&opts, "| a |\n| b |", "+---+\n| a |\n| b |\n+---+\n") ||
+                    check_line_boundary(&opts,
+                        "1. a\n   1. c\n   | h |\n   |---|\n   | b |\n\n   ```\n   code\n   ```\n1. b",
+                        "1. a\n  1. c\n   +---+\n   | h |\n   +---+\n   | b |\n   +---+\n\n   code\n\n2. b\n") ||
+                    check_line_boundary(&opts,
                         "1. start\n   - item\n\n| x | y |\n|---|---|\n| a | b |\n\n1. again",
                         "1. start\n\n   - item\n\n+---+---+\n| x | y |\n+---+---+\n| a | b |\n+---+---+\n\n1. again\n") ||
                     check_line_boundary(&opts,
@@ -10976,6 +11002,12 @@ static int test_html_table_links(void)
                 capture_free(&cap);
             }
             capture_free(&whole);
+            fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                                "1. a\n   > | h |\n   > |---|\n   > | b |", 1, &cap) == MDF_OK &&
+                            !cap.failed && count_text(cap.out, "&gt;") == 1 &&
+                            strstr(cap.out, ">   </span><span") && strstr(cap.out, ">b</td>"),
+                            "quoted table keeps the outer hanging indent and the final row at EOF");
+            capture_free(&cap);
         }
     }
     return fails;

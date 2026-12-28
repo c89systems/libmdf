@@ -10988,6 +10988,8 @@ int ansi_flush_pending_breaks(mdf_impl *impl, mdf_sink *sink)
             emitted_break = 1;
         }
         ansi_clear_pending_quote_end_state(impl);
+        if (impl->pending_list_quote_blank_indent)
+            return ansi_emit_list_quote_blank(impl, sink);
         ansi_raise_pending_breaks(impl, 1);
     }
     if (impl->pending_quote_end) {
