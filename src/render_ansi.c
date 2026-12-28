@@ -9172,7 +9172,9 @@ static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink)
     len = impl->ansi_emph_utf8_len;
     impl->ansi_emph_utf8_len = 0;
     if (utf8_decode_codepoint(impl->ansi_emph_utf8, len, &cp) != len) cp = 0xfffd;
-    if (ansi_empty_emphasis(impl)) {
+    /* A fourth marker can already be waiting to open the inner span.
+     * Resolve that run below before accepting its first character. */
+    if (ansi_empty_emphasis(impl) && !impl->inline_emph_close_count) {
         if (!mdf_unicode_is_whitespace(cp)) return ansi_restore_emphasis_text(impl, sink, impl->ansi_emph_utf8, len);
         if (ansi_recover_inline_literal(impl, sink) != 0) return -1;
         return ansi_write_visible(impl, sink, impl->ansi_emph_utf8, len);

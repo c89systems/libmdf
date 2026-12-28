@@ -1466,6 +1466,16 @@ static int test_line_boundaries(void)
         opts.width = widths[w];
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            if (check_line_boundary(&opts, "42  \nunits", "42\nunits\n") ||
+                check_line_boundary(&opts, "> 42  \n> units", "> 42\n> units\n") ||
+                check_line_boundary(&opts, "- total:  \n  42  \n  units", "- total:\n  42\n  units\n") ||
+                check_line_boundary(&opts, "- total:  \n  42 \n  units", "- total:\n  42 units\n") ||
+                check_line_boundary(&opts, "- total:  \n  42\t  \n  units", "- total:\n  42\n  units\n") ||
+                check_line_boundary(&opts, "- total:  \n  42 \t \n  units", "- total:\n  42 units\n") ||
+                check_line_boundary(&opts, "- [  \n  units", "- [\n  units\n") ||
+                check_line_boundary(&opts, "- total:  \n  42  kg\n  units", "- total:\n  42 kg units\n") ||
+                check_line_boundary(&opts, "> - total:  \n>   42  \n>   units", "> - total:\n>   42\n>   units\n") ||
+                check_line_boundary(&opts, "1. total  \n   42  \n   units", "1. total\n   42\n   units\n")) return 1;
             if (check_line_boundary(&opts, "- [", "- [\n") ||
                 check_line_boundary(&opts, "- [x", "- [x\n") ||
                 check_line_boundary(&opts, "- [x]", "- [x]\n") ||
@@ -14022,6 +14032,12 @@ static int test_inline_token_splits(void)
         {"*Use ``incomplete` ticks* end", "Use ``incomplete` ticks end\n"},
         {"*a ``b* foo(`test", "a ``b foo(`test\n"},
         {"*a ``b* https://x/[a`bc`]d foo", "a ``b https://x/[a`bc`]d foo\n"},
+        {"At ____Aland____ next", "At Aland next\n"},
+        {"At ____Åland____ next", "At Åland next\n"},
+        {"At ____世界____ next", "At 世界 next\n"},
+        {"At ____🎉____ next", "At 🎉 next\n"},
+        {"At ****Åland**** next", "At Åland next\n"},
+        {"At _____Åland_____ next", "At Åland next\n"},
         {"foo**_bar_**baz", "foobarbaz\n"},
         {"“**_abc_ end**” tail", "“abc end” tail\n"},
         {"\"**_abc_ end**\" tail", "\"abc end\" tail\n"},

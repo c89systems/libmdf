@@ -4214,25 +4214,6 @@ static int frontmatter_decide(frontmatter_filter *fm, int eof, const char **out,
     return 0;
 }
 
-static mdf_status flush_prefix(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink)
-{
-    mdf_status st;
-
-    if (ps->prefix_len == 0) {
-        return MDF_OK;
-    }
-    if (ps->pending_soft_space) {
-        st = render_emit(renderer, sink, MDF_TOKEN_SPACE, " ", 1, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        ps->pending_soft_space = 0;
-    }
-    st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->prefix, ps->prefix_len, 0);
-    ps->prefix_len = 0;
-    return st;
-}
-
 static mdf_status flush_immediate_spaces(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink)
 {
     size_t i;
@@ -4444,6 +4425,59 @@ static mdf_status settle_ansi_word(mdf_renderer *renderer, mdf_sink *sink, char 
     if (ansi_emit_space_boundary_word(render, sink) < 0)
         return mdf_renderer_fail_from_impl(renderer, render, "sink write failed");
     return MDF_OK;
+}
+
+static mdf_status feed_separator(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink, char c)
+{
+    mdf_status st;
+
+    if (!ps->immediate_spaces_len) {
+        st = settle_ansi_word(renderer, sink, c);
+        if (st != MDF_OK) return st;
+    }
+    if (c == '\t') ps->trailing_spaces = 0;
+    else if (ps->trailing_spaces < 2) ps->trailing_spaces++;
+    if (ps->immediate_spaces_len == sizeof(ps->immediate_spaces)) {
+        st = flush_immediate_spaces(ps, renderer, sink);
+        if (st != MDF_OK) return st;
+        return render_emit(renderer, sink, MDF_TOKEN_SPACE, &c, 1, 0);
+    }
+    ps->immediate_spaces[ps->immediate_spaces_len++] = c;
+    return MDF_OK;
+}
+
+/* The separator that rules out a marker is already the first byte
+ * of the next whitespace decision. Keep structural padding as text. */
+static mdf_status emit_probe_text(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink, const char *text, size_t len)
+{
+    size_t n;
+    mdf_status st;
+
+    n = len;
+    while (n && (text[n - 1] == ' ' || text[n - 1] == '\t')) n--;
+    if (!n) n = len;
+    st = render_emit(renderer, sink, MDF_TOKEN_TEXT, text, n, 0);
+    while (st == MDF_OK && n < len) st = feed_separator(ps, renderer, sink, text[n++]);
+    return st;
+}
+
+static mdf_status flush_prefix(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink)
+{
+    mdf_status st;
+
+    if (ps->prefix_len == 0) {
+        return MDF_OK;
+    }
+    if (ps->pending_soft_space) {
+        st = render_emit(renderer, sink, MDF_TOKEN_SPACE, " ", 1, 0);
+        if (st != MDF_OK) {
+            return st;
+        }
+        ps->pending_soft_space = 0;
+    }
+    st = emit_probe_text(ps, renderer, sink, ps->prefix, ps->prefix_len);
+    ps->prefix_len = 0;
+    return st;
 }
 
 /* Only the item's source offset is structural after a hard break.
@@ -5173,7 +5207,7 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
             if (ps->task[1] == ' ') return render_emit(renderer, sink, MDF_TOKEN_TASK_UNCHECKED, NULL, 0, 0);
             return render_emit(renderer, sink, MDF_TOKEN_TASK_CHECKED, ps->task + 1, 1, 0);
         }
-        st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->task, ps->task_len, 0);
+        st = emit_probe_text(ps, renderer, sink, ps->task, ps->task_len);
         ps->task_len = 0;
         return st;
     }
@@ -5187,21 +5221,7 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
         }
         ps->pending_task_space = 0;
     }
-    if (c == ' ' || c == '\t') {
-        if (!ps->immediate_spaces_len) {
-            st = settle_ansi_word(renderer, sink, c);
-            if (st != MDF_OK) return st;
-        }
-        if (c == '\t') ps->trailing_spaces = 0;
-        else if (ps->trailing_spaces < 2) ps->trailing_spaces++;
-        if (ps->immediate_spaces_len == sizeof(ps->immediate_spaces)) {
-            st = flush_immediate_spaces(ps, renderer, sink);
-            if (st != MDF_OK) return st;
-            return render_emit(renderer, sink, MDF_TOKEN_SPACE, &c, 1, 0);
-        }
-        ps->immediate_spaces[ps->immediate_spaces_len++] = c;
-        return MDF_OK;
-    }
+    if (c == ' ' || c == '\t') return feed_separator(ps, renderer, sink, c);
     if (ps->immediate_spaces_len) {
         st = flush_immediate_spaces(ps, renderer, sink);
         if (st != MDF_OK) return st;
