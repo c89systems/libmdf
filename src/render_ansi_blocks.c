@@ -241,6 +241,16 @@ int ansi_handle_pending_quote_block_start(mdf_impl *impl, mdf_sink *sink, const 
     return 0;
 }
 
+int mdf_quote_gap(const mdf_impl *impl, int depth)
+{
+    int i;
+
+    for (i = 0; i < impl->quote_gaps; i++) {
+        if (impl->quote_gap_depth[i] == depth) return impl->quote_gap_width[i];
+    }
+    return 0;
+}
+
 int ansi_begin_blockquote(mdf_impl *impl, mdf_sink *sink, int prior_quote_prefix_indent, int was_quote_open)
 {
     int i;
@@ -268,7 +278,7 @@ int ansi_begin_blockquote(mdf_impl *impl, mdf_sink *sink, int prior_quote_prefix
     if (!was_quote_open) {
         impl->quote_prefix_indent = impl->ansi_col;
     }
-    if (impl->quote_marker_padding && ansi_write_spaces(impl, sink, impl->quote_marker_padding) != 0) return -1;
+    if (impl->quote_gaps && ansi_write_spaces(impl, sink, mdf_quote_gap(impl, impl->quote_depth - 1)) != 0) return -1;
     if (ansi_emit_quote_marker(impl, sink, 0) != 0) return -1;
     impl->ansi_col++;
     impl->ansi_prev_char = '>';

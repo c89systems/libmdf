@@ -1455,6 +1455,13 @@ static int test_line_boundaries(void)
 
     mdf_options_init(&opts);
     opts.osc8 = 0;
+    for (styled = 0; styled < 2; styled++) {
+        opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        for (opts.width = 16; opts.width <= 20; opts.width++) {
+            if (check_line_boundary(&opts, "> 1. item\n>    > text more text more",
+                                    "> 1. item\n>    > text more\n>    > text more\n")) return 1;
+        }
+    }
     for (w = 0; w < sizeof(widths) / sizeof(widths[0]); w++) {
         opts.width = widths[w];
         for (styled = 0; styled < 2; styled++) {
@@ -1693,6 +1700,17 @@ static int test_line_boundaries(void)
                         "1. item\n   > > +---+\n   > > | h |\n   > > +---+\n   > > | b |\n   > > +---+\n2. next\n") ||
                     check_line_boundary(&opts, ">>> | a |\n> > > | b |",
                         "> > > +---+\n> > > | a |\n> > > | b |\n> > > +---+\n") ||
+                    check_line_boundary(&opts,
+                        "> > | X |\n> > |---|\n> > | 1 |\n> | A |\n> |---|\n> | 2 |",
+                        "> > +---+\n> > | X |\n> > +---+\n> > | 1 |\n> > +---+\n"
+                        "> +---+\n> | A |\n> +---+\n> | 2 |\n> +---+\n") ||
+                    check_line_boundary(&opts,
+                        "| X |\n| 1 |\n> | A |\n> | 2 |\n| Y |\n| 3 |\n",
+                        "+---+\n| X |\n| 1 |\n+---+\n> +---+\n> | A |\n> | 2 |\n> +---+\n"
+                        "+---+\n| Y |\n| 3 |\n+---+\n") ||
+                    check_line_boundary(&opts,
+                        "> 1. item\n>    > text\n>    > | h |\n>    > |---|\n>    > | b |",
+                        "> 1. item\n>    > text\n>    > +---+\n>    > | h |\n>    > +---+\n>    > | b |\n>    > +---+\n") ||
                     check_line_boundary(&opts, "> | h |\nnext", "> | h | next\n") ||
                     check_line_boundary(&opts, "> | h |\n", "> | h |\n") ||
                     check_line_boundary(&opts, "| a |\n| b |", "+---+\n| a |\n| b |\n+---+\n") ||
@@ -11324,6 +11342,14 @@ static int test_html_table_links(void)
                             count_text(cap.out, "</th>") == 1 && count_text(cap.out, "</td>") == 1 &&
                             strstr(cap.out, ">b</td>"),
                             "nested quote markers stay outside the table cells");
+            capture_free(&cap);
+            fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                                "> 1. item\n>    > text\n>    > | h |\n>    > |---|\n>    > | b |\n"
+                                "> | A |\n> |---|\n> | B |", 1, &cap) == MDF_OK &&
+                            !cap.failed && count_text(cap.out, "</table>") == 2 &&
+                            count_text(cap.out, "</th>") == 2 && count_text(cap.out, "</td>") == 2 &&
+                            count_text(cap.out, "&gt;") == 6 && strstr(cap.out, ">   </span><span"),
+                            "a table dedent retains list padding on the first table only");
             capture_free(&cap);
         }
     }

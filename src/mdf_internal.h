@@ -86,6 +86,8 @@ mdf_status mdf_plain_filter_feed(mdf_plain_filter *state, const char *data, size
                                 mdf_plain_consumer consume, void *userdata);
 mdf_status mdf_plain_filter_finish(mdf_plain_filter *state, mdf_plain_consumer consume, void *userdata);
 
+#define MDF_MAX_LIST_DEPTH 16
+
 typedef struct mdf_impl {
     mdf_format format;
     mdf_options opts;
@@ -146,7 +148,12 @@ typedef struct mdf_impl {
     int quote_depth;
     int quote_text_open;
     int quote_prefix_indent;
-    size_t quote_marker_padding;
+    /* Only lists add gaps between markers. Quote depth itself is unbounded. */
+    int quote_gap_depth[MDF_MAX_LIST_DEPTH];
+    unsigned char quote_gap_width[MDF_MAX_LIST_DEPTH];
+    int quote_gaps;
+    int quote_gap_cols;
+    int wrap_list_depth;
     int list_item_open;
     int list_blank_newline_emitted;
     int suppress_list_hardbreak_space;
@@ -349,7 +356,7 @@ typedef struct mdf_parser_impl {
     char error[256];
     int in_code_block;
     int in_indent_code;
-    mdf_list_level list_stack[17]; /* level zero is outside any list */
+    mdf_list_level list_stack[MDF_MAX_LIST_DEPTH + 1]; /* level zero is outside any list */
     size_t list_stack_len;
     enum {
         LIST_CLOSED,

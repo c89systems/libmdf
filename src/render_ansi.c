@@ -2263,6 +2263,7 @@ int ansi_emit_quote_marker(mdf_impl *impl, mdf_sink *sink, int trailing_space)
 typedef struct {
     int quote_depth;
     int quote_indent;
+    int gaps;
     int list_indent;
     int heading_indent;
 } ansi_wrap_prefix;
@@ -2283,9 +2284,12 @@ static int ansi_plan_wrap_prefix(const mdf_impl *impl, ansi_wrap_prefix *prefix)
      * than the quote itself. Only their leading padding is optional. */
     if (impl->opts.width > 0 && width + prefix->quote_indent >= available) prefix->quote_indent = 0;
     width += prefix->quote_indent;
-    prefix->list_indent = !impl->quote_wrap_active || impl->ansi_quoted_list ? impl->ansi_wrap_indent : 0;
-    if (impl->quote_marker_padding || (impl->opts.width > 0 && width + prefix->list_indent >= available))
-        prefix->list_indent = 0;
+    prefix->gaps = prefix->quote_depth > 1 ? impl->quote_gap_cols : 0;
+    if (impl->opts.width > 0 && width + prefix->gaps >= available) prefix->gaps = 0;
+    width += prefix->gaps;
+    prefix->list_indent = impl->ansi_wrap_indent;
+    if ((impl->quote_wrap_active && (!impl->ansi_quoted_list || mdf_quote_gap(impl, impl->wrap_list_depth))) ||
+        (impl->opts.width > 0 && width + prefix->list_indent >= available)) prefix->list_indent = 0;
     width += prefix->list_indent;
     prefix->heading_indent = impl->heading_open && !impl->quote_wrap_active ? impl->heading_level + 1 : 0;
     if (impl->opts.width > 0 && width + prefix->heading_indent >= available) prefix->heading_indent = 0;
@@ -2330,23 +2334,28 @@ static int ansi_emit_continuation(mdf_impl *impl, mdf_sink *sink, int split_mark
         unit = MDF_ANSI_STYLED(impl) ? "[90m>[0m " : "> ";
         unit_len = strlen(unit);
         if ((!MDF_ANSI_STYLED(impl) || strcmp(mdf_theme_quote(impl), "[90m") == 0) &&
-            prefix.quote_indent + prefix.list_indent + prefix.quote_depth * unit_len <= sizeof(buf)) {
+            prefix.quote_indent + prefix.gaps + prefix.list_indent + prefix.quote_depth * unit_len <= sizeof(buf)) {
             off = prefix.quote_indent;
             memset(buf, ' ', off);
             for (i = 0; i < prefix.quote_depth; i++) {
+                size_t gap;
+
+                gap = prefix.gaps ? mdf_quote_gap(impl, i) : 0;
+                memset(buf + off, ' ', gap);
+                off += gap;
                 memcpy(buf + off, unit, unit_len);
                 off += unit_len;
             }
             memset(buf + off, ' ', prefix.list_indent);
             if (mdf_emit_all(impl, sink, buf, off + prefix.list_indent) != 0) return -1;
-            impl->ansi_col += prefix.quote_indent + prefix.quote_depth * 2 + prefix.list_indent;
+            impl->ansi_col += prefix.quote_indent + prefix.quote_depth * 2 + prefix.gaps + prefix.list_indent;
             impl->ansi_prev_char = ' ';
             impl->ansi_line_has_space = 1;
             return 0;
         }
         if (ansi_write_spaces(impl, sink, prefix.quote_indent) != 0) return -1;
         for (i = 0; i < prefix.quote_depth; i++) {
-            if (ansi_emit_quote_prefix(impl, sink, 0, 0) != 0) return -1;
+            if (ansi_emit_quote_prefix(impl, sink, prefix.gaps ? mdf_quote_gap(impl, i) : 0, 0) != 0) return -1;
         }
     }
     if (prefix.list_indent && ansi_write_spaces(impl, sink, prefix.list_indent) != 0) return -1;
@@ -10992,6 +11001,7 @@ int ansi_flush_pending_list_marker(mdf_impl *impl, mdf_sink *sink)
     ordered_marker = ansi_is_ordered_list_marker(impl->pending_list_marker_text + marker_start,
                                                  impl->pending_list_marker_len - marker_start);
     impl->ansi_wrap_indent = (int)impl->pending_list_marker_len + 1;
+    impl->wrap_list_depth = impl->quote_depth;
     impl->ansi_quoted_list = impl->quote_open ? ANSI_QUOTED_MARKER : ANSI_NO_QUOTED_LIST;
     if (MDF_ANSI_STYLED(impl) && impl->pending_list_marker_quote_context &&
         (impl->opts.width <= 0 || impl->ansi_col < impl->opts.width)) {
