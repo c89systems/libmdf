@@ -4131,7 +4131,7 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
         int n;
 
         render = mdf_renderer_is_builtin(renderer) ? (mdf_impl *)renderer->impl : NULL;
-        if (render && !render->pre_code_quote_emitted && render->in_pre && render->opts.width > 0)
+        if (render && !render->pre_code_quote_emitted && render->in_pre)
             render->pre_code_quote_remaining = (size_t)ps->fence_quotes * 2;
         for (n = 0; n < ps->fence_quotes && !(render && render->pre_code_quote_emitted); n++) {
             st = emit_fence_text(impl, renderer, sink, "> ", 2);
@@ -4999,20 +4999,6 @@ static int prefix_is_bare_quote(parse_state *ps)
     return ps->prefix[i] == '>';
 }
 
-static mdf_status emit_quote_prefix_depth(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink, int depth)
-{
-    mdf_status st;
-
-    while (ps->quote_depth < depth) {
-        st = render_emit(renderer, sink, MDF_TOKEN_BLOCKQUOTE_START, NULL, 0, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        ps->quote_depth++;
-    }
-    return MDF_OK;
-}
-
 static mdf_status emit_quote_prefix_depth_level(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink, int depth, int level)
 {
     mdf_status st;
@@ -5027,22 +5013,19 @@ static mdf_status emit_quote_prefix_depth_level(parse_state *ps, mdf_renderer *r
     return MDF_OK;
 }
 
-static mdf_status flush_pending_quote_prefix(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink, size_t trim)
+static mdf_status flush_pending_quote_prefix(parse_state *ps, mdf_parser_impl *impl,
+                                             mdf_renderer *renderer, mdf_sink *sink)
 {
     mdf_status st;
+    int new_block;
 
-    if (ps->pending_quote_depth <= 0) {
-        return MDF_OK;
-    }
-    st = emit_quote_prefix_depth(ps, renderer, sink, ps->pending_quote_depth);
-    if (st != MDF_OK) {
-        return st;
-    }
+    if (ps->pending_quote_depth <= 0) return MDF_OK;
+    /* The complete prefix is known here. Returning to a shallower quote
+     * starts a block before the first marker can become a soft space. */
+    new_block = impl->prev_quote_depth > ps->pending_quote_depth;
+    st = emit_quote_prefix_depth_level(ps, renderer, sink, ps->pending_quote_depth, new_block);
+    if (st != MDF_OK) return st;
     ps->pending_quote_depth = 0;
-    if (trim > 0 && trim <= ps->prefix_len) {
-        memmove(ps->prefix, ps->prefix + trim, ps->prefix_len - trim);
-        ps->prefix_len -= trim;
-    }
     return MDF_OK;
 }
 
@@ -5261,7 +5244,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         /* A line ending within the hash run is still lazy quote text. */
         if (!ps->decided && impl->prev_quote_depth > 0 && !ps->quote_depth &&
             ps->prefix_len && ps->prefix[0] == '#') {
-            st = emit_quote_prefix_depth(ps, renderer, sink, impl->prev_quote_depth);
+            st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->prev_quote_depth, 0);
             if (st != MDF_OK) return st;
         }
         st = flush_prefix(ps, renderer, sink);
@@ -5594,7 +5577,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
      * the first literal character could itself be another marker. */
     if (ps->pending_quote_depth && ps->prefix[i] == '>' &&
         !fence_indent_allowed(i, ps->list_quote_level ? 0 : impl->list_continuation_indent)) {
-        st = flush_pending_quote_prefix(ps, renderer, sink, 0);
+        st = flush_pending_quote_prefix(ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
         return start_indented_code(ps, impl, renderer, sink);
     }
@@ -5609,7 +5592,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
                     if (st != MDF_OK) {
                         return st;
                     }
-                    st = flush_pending_quote_prefix(ps, renderer, sink, 0);
+                    st = flush_pending_quote_prefix(ps, impl, renderer, sink);
                     if (st != MDF_OK) {
                         return st;
                     }
@@ -5617,7 +5600,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
                     i = 0;
                     while (i < ps->prefix_len && (ps->prefix[i] == ' ' || ps->prefix[i] == '\t')) i++;
                 } else {
-                    st = flush_pending_quote_prefix(ps, renderer, sink, 0);
+                    st = flush_pending_quote_prefix(ps, impl, renderer, sink);
                     if (st != MDF_OK) {
                         return st;
                     }
@@ -5648,7 +5631,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
                         if (st != MDF_OK) {
                             return st;
                         }
-                        st = flush_pending_quote_prefix(ps, renderer, sink, 0);
+                        st = flush_pending_quote_prefix(ps, impl, renderer, sink);
                         if (st != MDF_OK) {
                             return st;
                         }
@@ -5656,7 +5639,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
                         i = 0;
                         while (i < ps->prefix_len && (ps->prefix[i] == ' ' || ps->prefix[i] == '\t')) i++;
                     } else {
-                        st = flush_pending_quote_prefix(ps, renderer, sink, 0);
+                        st = flush_pending_quote_prefix(ps, impl, renderer, sink);
                         if (st != MDF_OK) {
                             return st;
                         }
@@ -5669,7 +5652,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
                         return flush_prefix(ps, renderer, sink);
                     }
                 } else {
-                    st = flush_pending_quote_prefix(ps, renderer, sink, 0);
+                    st = flush_pending_quote_prefix(ps, impl, renderer, sink);
                     if (st != MDF_OK) {
                         return st;
                     }
@@ -5682,7 +5665,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
                     return flush_prefix(ps, renderer, sink);
                 }
             } else {
-                st = flush_pending_quote_prefix(ps, renderer, sink, 0);
+                st = flush_pending_quote_prefix(ps, impl, renderer, sink);
                 if (st != MDF_OK) {
                     return st;
                 }
@@ -5708,7 +5691,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
             }
             impl->prev_quote_line_text = 0;
         }
-        st = flush_pending_quote_prefix(ps, renderer, sink, 0);
+        st = flush_pending_quote_prefix(ps, impl, renderer, sink);
         if (st != MDF_OK) {
             return st;
         }
@@ -5751,7 +5734,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
             }
             impl->prev_quote_line_text = 0;
         }
-        st = emit_quote_prefix_depth(ps, renderer, sink, impl->prev_quote_depth);
+        st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->prev_quote_depth, 0);
         if (st != MDF_OK) {
             return st;
         }

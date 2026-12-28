@@ -5036,10 +5036,15 @@ static int ansi_pre_code_prepare_segment(mdf_impl *impl, mdf_sink *sink, const c
  * indent is optional if it would leave no room even for an ellipsis. */
 static int ansi_pre_code_list_indent(const mdf_impl *impl)
 {
-    if (!impl->list_item_open || impl->ansi_col || impl->ansi_pending_space ||
-        impl->pre_code_prefix_state || impl->ansi_wrap_indent >= impl->opts.width - ansi_left_margin_due(impl))
-        return 0;
-    return impl->ansi_wrap_indent;
+    int indent;
+
+    if (impl->ansi_col || impl->ansi_pending_space || impl->pre_code_prefix_state) return 0;
+    /* A list can end its item token before opening a quoted fence.
+     * Reuse the visual indent of that quote on each subsequent line. */
+    if (impl->pre_code_quote_remaining) indent = ansi_line_start_quote_prefix_indent(impl);
+    else indent = impl->list_item_open ? impl->ansi_wrap_indent : 0;
+    if (impl->opts.width > 0 && indent >= impl->opts.width - ansi_left_margin_due(impl)) return 0;
+    return indent;
 }
 
 static int ansi_pre_code_content_limit(const mdf_impl *impl)
@@ -5587,20 +5592,23 @@ static int ansi_write_preformatted_code(mdf_impl *impl, mdf_sink *sink, const ch
     return 0;
 }
 
-static int ansi_emit_pre_code_prefix(mdf_impl *impl, mdf_sink *sink, size_t len)
+static int ansi_emit_pre_code_indent(mdf_impl *impl, mdf_sink *sink)
 {
     int i;
     int indent;
 
-    if (len == 0) {
-        return 0;
-    }
-    if (ansi_flush_pending_space(impl, sink) != 0) return -1;
     indent = ansi_pre_code_list_indent(impl);
     for (i = 0; i < indent; i++) {
         if (mdf_emit_cstr(impl, sink, " ") != 0) return -1;
         impl->ansi_col++;
     }
+    return 0;
+}
+
+static int ansi_emit_pre_code_prefix(mdf_impl *impl, mdf_sink *sink, size_t len)
+{
+    if (len == 0) return 0;
+    if (ansi_flush_pending_space(impl, sink) != 0 || ansi_emit_pre_code_indent(impl, sink) != 0) return -1;
     if (ansi_write_preformatted_code(impl, sink, impl->pre_code_buf, len) != 0) {
         return -1;
     }
@@ -5622,12 +5630,14 @@ int ansi_flush_pre_code_buffer(mdf_impl *impl, mdf_sink *sink)
 static int ansi_pre_code_quote_line(mdf_impl *impl, mdf_sink *sink)
 {
     size_t depth;
+    size_t i;
 
+    if (ansi_emit_pre_code_indent(impl, sink) != 0) return -1;
     depth = impl->pre_code_quote_remaining / 2;
     impl->pre_code_quote_remaining = 0;
     impl->pre_code_quote_emitted = 1;
-    while (depth--) {
-        if (impl->ansi_col > 0) {
+    for (i = 0; i < depth; i++) {
+        if (i > 0) {
             if (impl->ansi_col >= impl->opts.width - 1) {
                 if (ansi_write_newline(impl, sink) != 0) return -1;
             } else if (ansi_write_spaces(impl, sink, 1) != 0) return -1;
@@ -12554,12 +12564,7 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
             }
             if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
             if (ansi_flush_pending_space(impl, sink) != 0) return -1;
-            if (impl->in_pre && impl->list_item_open && impl->ansi_col == 0 && impl->ansi_wrap_indent > 0) {
-                for (i = 0; i < impl->ansi_wrap_indent; i++) {
-                    if (mdf_emit_cstr(impl, sink, " ") != 0) return -1;
-                    impl->ansi_col++;
-                }
-            }
+            if (impl->in_pre && ansi_emit_pre_code_indent(impl, sink) != 0) return -1;
             if (impl->in_pre && impl->code_style_open && token->len > 0 && token->text[0] == ' ' &&
                 (impl->ansi_prev_char == '-' || impl->ansi_prev_char == '#')) {
                 if (mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;

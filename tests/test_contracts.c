@@ -5800,6 +5800,12 @@ static int test_quoted_fence_prefixes(void)
         size_t markers;
     } cases[] = {
         {"- item\n\n> ```text\n> hello\n> world\n> ```\n", "- item\n\n> hello\n> world\n", 2},
+        {"- item\n\n  > ```text\n  > hello\n  > world\n  > ```\n", "- item\n\n  > hello\n  > world\n", 2},
+        {"- item\n\n  > > ```\n  > > hello\n  > > world\n  > > ```\n", "- item\n\n  > > hello\n  > > world\n", 4},
+        {"> outer\n> > hello\n> back\n", "> outer\n> > hello\n> back\n", 4},
+        {"> a\n> > hello\n> b\n", "> a\n> > hello\n> b\n", 4},
+        {"> > > hello\n> > back\n> done\n", "> > > hello\n> > back\n> done\n", 6},
+        {"> hello\n> same\n", "> hello same\n", 1},
         {"> intro\n> > ```\n> > hello\n> > world\n> > ```\n", "> intro\n> > hello\n> > world\n", 5},
         {"> ```\n>   > hello\n> world\n> ```\n", ">   > hello\n> world\n", 3},
         {"> ```\n> > hello\n> > world\n> ```\n", "> > hello\n> > world\n", 4},
@@ -5847,6 +5853,12 @@ static int test_quoted_fence_prefixes(void)
             fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, cases[i].markdown, 1, &fed) == MDF_OK &&
                             !fed.failed && count_text(fed.out, "&gt;") == cases[i].markers &&
                             strstr(fed.out, strstr(cases[i].markdown, "alpha") ? "alpha" : "hello"), cases[i].markdown);
+            if (strstr(cases[i].markdown, "- item\n\n  >")) {
+                const char *indent;
+
+                indent = styled ? "color:rgb(220,220,220);\">  </span>" : "color:rgb(0,0,0);\">  &gt;";
+                fails += expect(count_text(fed.out, indent) == 2, "both HTML quote prefixes keep the list indent");
+            }
             capture_free(&fed);
         }
     }
