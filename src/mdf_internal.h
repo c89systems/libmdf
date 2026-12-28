@@ -142,6 +142,7 @@ typedef struct mdf_impl {
     int quote_depth;
     int quote_text_open;
     int quote_prefix_indent;
+    size_t quote_marker_padding;
     int list_item_open;
     int list_blank_newline_emitted;
     int suppress_list_hardbreak_space;

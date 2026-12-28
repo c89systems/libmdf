@@ -278,6 +278,7 @@ int ansi_begin_blockquote(mdf_impl *impl, mdf_sink *sink, int prior_quote_prefix
     if (!was_quote_open) {
         impl->quote_prefix_indent = impl->ansi_col;
     }
+    if (impl->quote_marker_padding && ansi_write_spaces(impl, sink, impl->quote_marker_padding) != 0) return -1;
     if (ansi_emit_quote_marker(impl, sink, 0) != 0) return -1;
     impl->ansi_col++;
     impl->ansi_prev_char = '>';

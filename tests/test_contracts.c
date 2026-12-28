@@ -5807,6 +5807,13 @@ static int test_quoted_fence_prefixes(void)
         const char *visible;
         size_t markers;
     } cases[] = {
+        {"- before\n\n> hello\n- first\n- second", "- before\n\n> hello\n- first\n- second\n", 1},
+        {"> hello\n2. first\n3. second", "> hello\n2. first\n3. second\n", 1},
+        {"> hello\n2024", "> hello 2024\n", 1},
+        {"> hello\n2024\n", "> hello 2024\n", 1},
+        {"> hello\n1.\nx", "> hello 1. x\n", 1},
+        {"> - a\n>   > ```\n>   > hello\n>   > world\n>   > ```\n", "> - a\n>   > hello\n>   > world\n", 5},
+        {"> 1. a\n>    > ```\n>    > hello\n>    > world\n>    > ```\n", "> 1. a\n>    > hello\n>    > world\n", 5},
         {"- item\n\n> ```text\n> hello\n> world\n> ```\n", "- item\n\n> hello\n> world\n", 2},
         {"- item\n\n  > ```text\n  > hello\n  > world\n  > ```\n", "- item\n\n  > hello\n  > world\n", 2},
         {"- item\n  > ```text\n  > hello\n  > world\n  > ```\n", "- item\n  > hello\n  > world\n", 2},
