@@ -343,7 +343,6 @@ typedef struct mdf_parser_impl {
     mdf_options opts;
     mdf_allocator allocator;
     char error[256];
-    int at_line_start;
     int in_code_block;
     int in_indent_code;
     mdf_list_level list_stack[17]; /* level zero is outside any list */
@@ -355,14 +354,10 @@ typedef struct mdf_parser_impl {
         LIST_BLANK_PENDING,
         LIST_BLOCK_BREAK
     } list_boundary;
-    int pending_quoted_list_blank_depth;
-    int pending_bare_quote_blank_depth;
+    int pending_quote_blank_depth;
     int prev_quote_depth;
     int prev_quote_line_text;
     int prev_hard_break;
-    int pending_space;
-    char marker[8];
-    size_t marker_len;
     int in_chart_block;
     size_t fence_ticks;
     FILE *fence_tail;

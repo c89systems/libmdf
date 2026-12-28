@@ -2687,7 +2687,6 @@ mdf_status mdf_parser_create(const mdf_options *opts, mdf_parser **out)
     }
     impl->opts = defaults;
     impl->allocator = defaults.allocator;
-    impl->at_line_start = 1;
     mdf_parser_bind_methods(p);
     p->impl = impl;
     *out = p;

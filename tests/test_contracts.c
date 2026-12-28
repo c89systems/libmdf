@@ -1546,9 +1546,38 @@ static int test_line_boundaries(void)
                 check_line_boundary(&opts, "1. A\n   1. C\n\noutside\n\n1. B",
                                      "1. A\n  1. C\n\noutside\n\n1. B\n") ||
                 check_line_boundary(&opts, "> 1. p\n1. n", "> 1. p\n1. n\n")) return 1;
+            for (q = 1; q < sizeof(quotes) / sizeof(quotes[0]); q++) {
+                for (i = 0; i <= 3; i++) {
+                    const char *prefix;
+
+                    prefix = quotes[q];
+                    sprintf(input, "%s1. First\n%.*s%*s\n%s1. Second", prefix, (int)strlen(prefix) - 1,
+                            prefix, (int)i, "", prefix);
+                    sprintf(expected, "%s1. First\n%.*s\n%s2. Second\n", prefix, (int)strlen(prefix) - 1,
+                            prefix, prefix);
+                    if (check_line_boundary(&opts, input, expected)) return 1;
+                }
+            }
+            if (check_line_boundary(&opts, "> 1. First\n> \n>    More text\n> 1. Second",
+                                          "> 1. First\n>\n>    More text\n> 2. Second\n") ||
+                check_line_boundary(&opts, "- First\n\n  > Note\n\n      **literal**\n      next\n- Second",
+                                    "- First\n\n  > Note\n\n  **literal**\n  next\n\n- Second\n") ||
+                check_line_boundary(&opts, "10. First\n\n    > Note\n\n    ```\n    **literal**\n    ```\n1. Second",
+                                    "10. First\n\n    > Note\n\n    **literal**\n\n11. Second\n") ||
+                check_line_boundary(&opts, "1. First\n   > Note\n\n   More text\n1. Second",
+                                    "1. First\n   > Note\n\n   More text\n2. Second\n")) return 1;
             opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
             for (n = 0; n < sizeof(modes) / sizeof(modes[0]); n++) {
                 opts.table_buffer_mode = modes[n];
+                if (check_line_boundary(&opts,
+                        "- Item\n\n  > Note\n\n      | A |\n      | --- |\n      | B |\n- Next",
+                        "- Item\n\n  > Note\n\n  | A |\n  | --- |\n  | B |\n\n- Next\n") ||
+                    check_line_boundary(&opts,
+                        "- Item\n\n  > Note\n\n  | A |\n  | --- |\n  | B |\n- Next",
+                        "- Item\n\n  > Note\n\n  +---+\n  | A |\n  +---+\n  | B |\n  +---+\n- Next\n") ||
+                    check_line_boundary(&opts,
+                        "> 1. Item\n> \n>        | A |\n>        | --- |\n>        | B |\n> 1. Next",
+                        "> 1. Item\n>\n>    | A |\n>    | --- |\n>    | B |\n\n> 2. Next\n")) return 1;
                 if (check_line_boundary(&opts,
                         "1. a\n   > 1. b\n   >    | h |\n   >    |---|\n   >    | x |\n   > 1. c\n1. d",
                         "1. a\n   > 1. b\n   >    +---+\n   >    | h |\n   >    +---+\n   >    | x |\n   >    +---+\n   > 2. c\n2. d\n") ||
