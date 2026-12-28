@@ -5389,66 +5389,6 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         impl->prev_quote_depth = 0;
         impl->prev_quote_line_text = 0;
     }
-    marker = final ? 0 : list_marker_prefix(ps, i);
-    if (indented && (block || impl->in_indent_code || ps->prefix[i] == '>' || (!list->content && !marker))) {
-        st = flush_pending_quote_prefix(ps, impl, renderer, sink);
-        if (st != MDF_OK) return st;
-        return start_indented_code(ps, impl, renderer, sink, list);
-    }
-    /* Plain hanging text continues the item. In an explicit quote a
-     * heading owns its line, while the list still owns its numbering. */
-    hashes = final || indented || (!depth && list->content) ? 0 : heading_prefix(ps, i);
-    opens_fence = final || indented ? 0 : fence_prefix(ps, i);
-    if (opens_fence < 0) return MDF_OK;
-    /* Only the content after a quote marker establishes the list owner. */
-    if (ps->prefix[i] != '>') {
-        if (hashes <= 0 && !opens_fence && (!block || marker)) {
-            list = current_list(impl);
-        } else if (list->content) {
-            enter_list_block(impl, renderer, list);
-        } else {
-            st = end_block_lists(impl, ps, renderer, sink);
-            if (st != MDF_OK) return st;
-        }
-    }
-    if (ps->pending_quote_depth && ps->prefix[i] != '>') {
-        if (impl->list_boundary && !opens_fence) {
-            if (marker < 0 || hashes < 0) return MDF_OK;
-            if (!marker && !hashes)
-                return flush_quoted_item_text(ps, impl, renderer, sink);
-            st = flush_pending_list_item_end(impl, renderer, sink);
-            if (st != MDF_OK) return st;
-        }
-        if (impl->prev_quote_line_text && marker) {
-            if (marker < 0) return MDF_OK;
-            st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
-            if (st != MDF_OK) return st;
-            impl->prev_quote_line_text = 0;
-        }
-        st = flush_pending_quote_prefix(ps, impl, renderer, sink);
-        if (st != MDF_OK) return st;
-    }
-    /* An explicit quote or a list continuation owns its literal
-     * markers. Only a block-level rule can interrupt a lazy quote.
-     * Count the whole retained run, including a possible first bullet. */
-    if (!final && !ps->quote_depth && marker_visual_indent < 4 &&
-        (c == '-' || c == '*' || c == '_') && c == ps->prefix[i] &&
-        !list_container(impl, 0, marker_visual_indent)->content) {
-        ps->thematic_count = ps->prefix_len - i;
-        return MDF_OK;
-    }
-    /* Only plain text inherits a lazy quote. A fence needs the previous
-     * depth until finish_block_paragraph closes that block. */
-    if (impl->prev_quote_depth && !ps->quote_depth && (!i || i < list->content)) {
-        if (marker < 0 || hashes < 0) return MDF_OK;
-        if (marker || hashes) {
-            impl->prev_quote_depth = 0;
-            impl->prev_quote_line_text = 0;
-        } else if (!opens_fence && !i && ps->prefix[i] != '>') {
-            st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->prev_quote_depth, 0);
-            if (st != MDF_OK) return st;
-        }
-    }
     if (quote) {
         if (ps->pending_soft_space) {
             st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
@@ -5487,6 +5427,63 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         ps->prefix_len = 0;
         return MDF_OK;
     }
+    marker = final ? 0 : list_marker_prefix(ps, i);
+    if (indented && (block || impl->in_indent_code || ps->prefix[i] == '>' || (!list->content && !marker))) {
+        st = flush_pending_quote_prefix(ps, impl, renderer, sink);
+        if (st != MDF_OK) return st;
+        return start_indented_code(ps, impl, renderer, sink, list);
+    }
+    /* Plain hanging text continues the item. In an explicit quote a
+     * heading owns its line, while the list still owns its numbering. */
+    hashes = final || indented || (!depth && list->content) ? 0 : heading_prefix(ps, i);
+    opens_fence = final || indented ? 0 : fence_prefix(ps, i);
+    if (opens_fence < 0) return MDF_OK;
+    if (hashes <= 0 && !opens_fence && (!block || marker)) {
+        list = current_list(impl);
+    } else if (list->content) {
+        enter_list_block(impl, renderer, list);
+    } else {
+        st = end_block_lists(impl, ps, renderer, sink);
+        if (st != MDF_OK) return st;
+    }
+    if (ps->pending_quote_depth) {
+        if (impl->list_boundary && !opens_fence) {
+            if (marker < 0 || hashes < 0) return MDF_OK;
+            if (!marker && !hashes)
+                return flush_quoted_item_text(ps, impl, renderer, sink);
+            st = flush_pending_list_item_end(impl, renderer, sink);
+            if (st != MDF_OK) return st;
+        }
+        if (impl->prev_quote_line_text && marker) {
+            if (marker < 0) return MDF_OK;
+            st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
+            if (st != MDF_OK) return st;
+            impl->prev_quote_line_text = 0;
+        }
+        st = flush_pending_quote_prefix(ps, impl, renderer, sink);
+        if (st != MDF_OK) return st;
+    }
+    /* An explicit quote or a list continuation owns its literal
+     * markers. Only a block-level rule can interrupt a lazy quote.
+     * Count the whole retained run, including a possible first bullet. */
+    if (!final && !ps->quote_depth && marker_visual_indent < 4 &&
+        (c == '-' || c == '*' || c == '_') && c == ps->prefix[i] &&
+        !list_container(impl, 0, marker_visual_indent)->content) {
+        ps->thematic_count = ps->prefix_len - i;
+        return MDF_OK;
+    }
+    /* Only plain text inherits a lazy quote. A fence needs the previous
+     * depth until finish_block_paragraph closes that block. */
+    if (impl->prev_quote_depth && !ps->quote_depth && (!i || i < list->content)) {
+        if (marker < 0 || hashes < 0) return MDF_OK;
+        if (marker || hashes) {
+            impl->prev_quote_depth = 0;
+            impl->prev_quote_line_text = 0;
+        } else if (!opens_fence && !i) {
+            st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->prev_quote_depth, 0);
+            if (st != MDF_OK) return st;
+        }
+    }
     if (marker < 0 && list->content &&
         (i >= 4 || i >= list->content)) return MDF_OK;
     if (opens_fence) {
@@ -5500,8 +5497,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         impl->fence_info[0] = '\0';
         return MDF_OK;
     }
-    if (!marker && list->content && i >= list->content &&
-        ps->prefix[i] != '>' && !hashes) {
+    if (!marker && !hashes && list->content && i >= list->content) {
         if (impl->list_boundary == LIST_BLOCK_BREAK && i > list->padding) {
             size_t trim;
 

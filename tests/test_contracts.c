@@ -1459,6 +1459,22 @@ static int test_line_boundaries(void)
         opts.width = widths[w];
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            if (check_line_boundary(&opts, "> hi  \n\n> I\n> am here", "> hi\n\n> I am here\n") ||
+                check_line_boundary(&opts, "> hi\n\n> I\n> am here", "> hi\n\n> I am here\n") ||
+                check_line_boundary(&opts, "> hi\n\n> I\nam here", "> hi\n\n> I am here\n") ||
+                check_line_boundary(&opts, "> hi\n>\n> I\n> agree", "> hi\n>\n> I agree\n") ||
+                check_line_boundary(&opts, "> hi\n\n> > A\n> > B", "> hi\n\n> > A\n> > B\n")) return 1;
+            for (i = 0; i < 2; i++) {
+                char op;
+
+                op = i ? '<' : '>';
+                sprintf(input, "1. list\n\n   %c= 5\n\n1. next", op);
+                sprintf(expected, "1. list\n\n   %c= 5\n\n2. next\n", op);
+                if (check_line_boundary(&opts, input, expected)) return 1;
+                sprintf(input, "> 1. list\n>\n>    %c= 5\n> 1. next", op);
+                sprintf(expected, "> 1. list\n>\n>    %c= 5\n> 2. next\n", op);
+                if (check_line_boundary(&opts, input, expected)) return 1;
+            }
             if (check_line_boundary(&opts, "plain\n---\nworld", "plain\n\nworld\n") ||
                 check_line_boundary(&opts, "> - item\n  ---\nworld", "> - item\nworld\n") ||
                 check_line_boundary(&opts, "> - item\n> ---\n> next", "> - item --- next\n") ||

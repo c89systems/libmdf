@@ -2373,9 +2373,8 @@ int ansi_emit_plain_newline(mdf_impl *impl, mdf_sink *sink)
 
 int ansi_emit_quote_newline(mdf_impl *impl, mdf_sink *sink)
 {
-    if (ansi_emit_plain_newline(impl, sink) != 0 || ansi_emit_continuation(impl, sink, 1) != 0) return -1;
-    impl->pending_quote_reopen_prefix = 1;
-    return 0;
+    if (ansi_emit_plain_newline(impl, sink) != 0) return -1;
+    return ansi_emit_continuation(impl, sink, 1);
 }
 
 int ansi_emit_quote_blank_newline(mdf_impl *impl, mdf_sink *sink)
@@ -11127,6 +11126,9 @@ static int ansi_handle_token_newline(mdf_impl *impl, mdf_sink *sink)
         if (impl->heading_open) {
             return ansi_emit_newline(impl, sink);
         }
+        /* Only an explicit newline anticipates another quote token.
+         * A resumed paragraph is already consuming its first word. */
+        impl->pending_quote_reopen_prefix = 1;
         return ansi_emit_quote_newline(impl, sink);
     }
     if (impl->list_item_open && !impl->in_pre) {
