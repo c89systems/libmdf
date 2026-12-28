@@ -5388,12 +5388,14 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         if (st != MDF_OK) return st;
         return start_indented_code(ps, impl, renderer, sink, list);
     }
-    hashes = final ? 0 : heading_prefix(ps, i);
+    /* Plain hanging text continues the item. In an explicit quote a
+     * heading owns its line, while the list still owns its numbering. */
+    hashes = final || indented || (!depth && list->content) ? 0 : heading_prefix(ps, i);
     opens_fence = final || indented ? 0 : fence_prefix(ps, i);
     if (opens_fence < 0) return MDF_OK;
     /* Only the content after a quote marker establishes the list owner. */
     if (ps->prefix[i] != '>') {
-        if (!opens_fence && (!block || marker)) {
+        if (hashes <= 0 && !opens_fence && (!block || marker)) {
             list = current_list(impl);
         } else if (list->content) {
             enter_list_block(impl, renderer, list);
@@ -5500,7 +5502,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         return MDF_OK;
     }
     if (!marker && list->content && i >= list->content &&
-        ps->prefix[i] != '>') {
+        ps->prefix[i] != '>' && !hashes) {
         if (impl->list_boundary == LIST_BLOCK_BREAK && i > list->padding) {
             size_t trim;
 
@@ -5514,8 +5516,6 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     }
     if (hashes < 0) return MDF_OK;
     if (hashes) {
-        st = end_block_lists(impl, ps, renderer, sink);
-        if (st != MDF_OK) return st;
         ps->prefix_len = 0;
         ps->decided = 1;
         ps->mode = 1;

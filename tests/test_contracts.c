@@ -1566,6 +1566,12 @@ static int test_line_boundaries(void)
                                     "10. First\n\n    > Note\n\n    **literal**\n\n11. Second\n") ||
                 check_line_boundary(&opts, "1. First\n   > Note\n\n   More text\n1. Second",
                                     "1. First\n   > Note\n\n   More text\n2. Second\n")) return 1;
+            if (check_line_boundary(&opts, "> - first\n>   # Heading\n> - next\n",
+                                    "> - first\n> # Heading\n> - next\n") ||
+                check_line_boundary(&opts, "> > 8. first\n> >    ## Heading\n> > 1. next",
+                                    "> > 8. first\n> > ## Heading\n> > 9. next\n") ||
+                check_line_boundary(&opts, "> - first\n>   #tag\n> - next",
+                                    "> - first #tag\n> - next\n")) return 1;
             if (check_line_boundary(&opts, "    start\n    >\n    end\n", "start\n>\nend\n") ||
                 check_line_boundary(&opts, "\tstart\n\t>", "start\n>\n") ||
                 check_line_boundary(&opts, "100. a\n\t**item**\n100. b", "100. a\n**item**\n\n100. b\n") ||
@@ -11044,6 +11050,8 @@ static int test_html_quoted_headings(void)
                 if (check_html_quoted_heading(input, heading, 2 + continued, (q + 1) * (2 + continued))) return 1;
                 sprintf(input, "%s1. first  \n%s%s Inside & more%s", quotes[q], quotes[q], hashes, tail);
                 if (check_html_quoted_heading(input, heading, 2 + continued, (q + 1) * (2 + continued))) return 1;
+                sprintf(input, "%s8. first\n%s   %s Inside & more%s", quotes[q], quotes[q], hashes, tail);
+                if (check_html_quoted_heading(input, heading, 2 + continued, (q + 1) * (2 + continued))) return 1;
                 for (l = 0; l < sizeof(lists) / sizeof(lists[0]); l++) {
                     sprintf(input, "%s%s%s Inside & more%s", lists[l], quotes[q], hashes, tail);
                     if (check_html_quoted_heading(input, heading, 2 + continued, (q + 1) * (1 + continued))) return 1;
@@ -11249,7 +11257,10 @@ static int test_html_prefixed_line_endings(void)
 
 static int test_html_inline_boundaries(void)
 {
-    static const char recovery[] = "__See *foo_β* now__ end\n\n"
+    static const char recovery[] = "foo**_bar_**baz\n\n"
+                                 "**_A_**&[B](url)\n\n"
+                                 "A&am[C](other)\n\n"
+                                 "__See *foo_β* now__ end\n\n"
                                  "*Note—**use \"*this*\" option**. End*\n\n"
                                  "Try ***see \"**$10**\" today*** now\n\n"
                                  "**\\_**abc tail\n\n"
@@ -11344,6 +11355,11 @@ static int test_html_inline_boundaries(void)
 
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, recovery, fragments[i], &cap) == MDF_OK,
                         "HTML delimiter recovery renders");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">bar</span>"
+                                 "<span style=\"color:rgb(220,220,220);\">baz</span>",
+                                 "HTML nested emphasis starts after an emitted prefix");
+        fails += expect_contains(cap.out, ">&amp;</span><a href=\"url\">", "HTML ampersand precedes the anchor");
+        fails += expect_contains(cap.out, ">A&amp;am</span><a href=\"other\">", "HTML partial entity precedes the anchor");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">use &#34;</span>"
                                  "<span style=\"color:rgb(229,229,229);font-weight:700;\">this</span>"
                                  "<span style=\"color:rgb(205,0,205);font-weight:700;font-style:italic;\">&#34; option</span>"
@@ -13576,6 +13592,13 @@ static int test_inline_token_splits(void)
         {"*Use ``incomplete` ticks* end", "Use ``incomplete` ticks end\n"},
         {"*a ``b* foo(`test", "a ``b foo(`test\n"},
         {"*a ``b* https://x/[a`bc`]d foo", "a ``b https://x/[a`bc`]d foo\n"},
+        {"foo**_bar_**baz", "foobarbaz\n"},
+        {"foo**_β_**baz", "fooβbaz\n"},
+        {"foo**_snake_case_**baz", "foosnake_casebaz\n"},
+        {"**_A_**&[B](url)", "A&B (url)\n"},
+        {"A&am[B](url)", "A&amB (url)\n"},
+        {"A&*B* and C&`D`", "A&B and C&D\n"},
+        {"A&amp;[B](url)", "A&B (url)\n"},
         {"*a ``b* AT&T`test", "a ``b AT&T`test\n"},
         {"*a ``b* AT&T`", "a ``b AT&T`\n"},
         {"*a ``b* a\\`*bold*", "a ``b a`bold\n"},

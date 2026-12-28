@@ -9703,7 +9703,7 @@ static const struct {
     {"&nbsp;", " "}, {"&#160;", " "}, {"&#xa0;", " "}, {"&#xA0;", " "}
 };
 
-static int ansi_entity_continues(const mdf_impl *impl, char c)
+static const char *ansi_entity_match(const mdf_impl *impl, char c)
 {
     size_t i;
     size_t n;
@@ -9715,48 +9715,31 @@ static int ansi_entity_continues(const mdf_impl *impl, char c)
         if (impl->inline_mode == ANSI_INLINE_URL_ENTITY &&
             *ansi_entities[i].visible != ' ' && *ansi_entities[i].visible != '"') continue;
         name = ansi_entities[i].source + 1;
-        if (n < strlen(name) && name[n] == c && (!n || !memcmp(name, impl->inline_entity, n))) return 1;
+        if (n < strlen(name) && name[n] == c && (!n || !memcmp(name, impl->inline_entity, n)))
+            return ansi_entities[i].visible;
     }
-    return 0;
+    return NULL;
 }
 
-static int ansi_inline_emit_entity(mdf_impl *impl, mdf_sink *sink)
+static int ansi_inline_emit_entity(mdf_impl *impl, mdf_sink *sink, const char *decoded)
 {
-    const char *decoded;
-    size_t i;
     int nbsp_entity;
-    int quote_entity;
 
-    decoded = NULL;
-    for (i = 0; i < sizeof(ansi_entities) / sizeof(ansi_entities[0]); i++) {
-        if (impl->inline_entity_len + 2 == strlen(ansi_entities[i].source) &&
-            memcmp(impl->inline_entity, ansi_entities[i].source + 1, impl->inline_entity_len) == 0) {
-            decoded = ansi_entities[i].visible;
-            break;
-        }
-    }
-    quote_entity = decoded != NULL && *decoded == '"';
-    nbsp_entity = decoded != NULL && *decoded == ' ';
+    nbsp_entity = *decoded == ' ';
     if (impl->inline_mode == ANSI_INLINE_URL_ENTITY) {
         impl->inline_mode = 5;
         if (ansi_resolve_url_delimiter(impl, sink, ANSI_URL_ATTACHED_SUFFIX) != 0) return -1;
     }
     if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE) {
         impl->ansi_punct_pending = ANSI_PUNCT_NONE;
-        if (!nbsp_entity && !quote_entity && ansi_flush_word(impl, sink) != 0) return -1;
+        if (!nbsp_entity && *decoded != '"' && ansi_flush_word(impl, sink) != 0) return -1;
     }
     if (nbsp_entity && impl->format == MDF_FORMAT_HTML) {
         impl->inline_html_nbsp_pending = 1;
         impl->inline_html_nbsp_prev_digit = ascii_is_digit_char(impl->ansi_prev_char);
     } else if (nbsp_entity) {
         if (ansi_write_visible_nbsp(impl, sink) != 0) return -1;
-    } else if (decoded != NULL) {
-        if (ansi_write_visible_cstr(impl, sink, decoded) != 0) return -1;
-    } else {
-        if (ansi_write_visible_cstr(impl, sink, "&") != 0) return -1;
-        if (impl->inline_entity_len > 0 && ansi_write_visible(impl, sink, impl->inline_entity, impl->inline_entity_len) != 0) return -1;
-        if (ansi_write_visible_cstr(impl, sink, ";") != 0) return -1;
-    }
+    } else if (ansi_write_visible_cstr(impl, sink, decoded) != 0) return -1;
     if (impl->inline_mode == 6) impl->inline_mode = 0;
     if (!impl->inline_html_nbsp_pending) {
         impl->inline_entity_len = 0;
@@ -10821,7 +10804,8 @@ ansi_case5_content:
                     impl->inline_emph_nested_close_count = 1;
                     break;
                 }
-                if (c == '_' && inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
+                if (c == '_' && impl->inline_emph_streaming &&
+                    inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
                     impl->ansi_emph_marker_pending = c;
                     break;
                 }
@@ -10928,28 +10912,23 @@ ansi_case5_content:
             }
             break;
         case ANSI_INLINE_URL_ENTITY:
-        case 6:
-            if (impl->inline_mode == ANSI_INLINE_URL_ENTITY) {
-                if (!ansi_entity_continues(impl, c)) {
+        case 6: {
+            const char *decoded;
+
+            decoded = ansi_entity_match(impl, c);
+            if (!decoded) {
+                if (impl->inline_mode == ANSI_INLINE_URL_ENTITY) {
                     if (ansi_restore_url_entity(impl, sink) != 0) return -1;
-                    goto process_inline_input;
-                }
-            } else if (c == '\\' || ((impl->inline_emph_pending ||
-                ansi_word_in_url(&impl->word)) &&
-                !ansi_entity_continues(impl, c))) {
-                if (ansi_append_literal_entity(impl, sink) != 0) return -1;
-                goto reprocess_inline_char;
+                } else if (ansi_append_literal_entity(impl, sink) != 0) return -1;
+                goto process_inline_input;
             }
             if (c == ';') {
-                if (ansi_inline_emit_entity(impl, sink) != 0) return -1;
-            } else if (c == ' ' || c == '\t') {
-                if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
-            } else if (c == '\n' || impl->inline_entity_len >= 32) {
-                if (ansi_inline_flush_literal_char(impl, sink, c) != 0) return -1;
+                if (ansi_inline_emit_entity(impl, sink, decoded) != 0) return -1;
             } else if (ansi_inline_append(impl, &impl->inline_entity, &impl->inline_entity_len, &impl->inline_entity_cap, &c, 1) != 0) {
                 return -1;
             }
             break;
+        }
         case 7:
             if (c == '>') {
                 if (ansi_inline_emit_autolink(impl, sink) != 0) return -1;
