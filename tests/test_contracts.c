@@ -1615,6 +1615,18 @@ static int test_line_boundaries(void)
                                     "- build\n  > \t@make all\n  > \t@make test\n\n- last\n") ||
                 check_line_boundary(&opts, "1. item\n   > ```\n   > \tfoo\n   > ```", "1. item\n   > \tfoo\n") ||
                 check_line_boundary(&opts, "> 1. item\n>    ```\n> \tfoo\n>    ```", "> 1. item\n>     foo\n") ||
+                check_line_boundary(&opts, "> 9. a\n> 1. b\n>    - child",
+                                    "> 9. a\n> 10. b\n>     - child\n") ||
+                check_line_boundary(&opts, "> 9. a\n> 1. b\n>    1. child",
+                                    "> 9. a\n> 10. b\n>     1. child\n") ||
+                check_line_boundary(&opts, "9. a\n1. b\n   > note\n   - child",
+                                    "9. a\n10. b\n    > note\n\n    - child\n") ||
+                check_line_boundary(&opts, "> 9. a\n> 1. b\n>    > note\n>    - child",
+                                    "> 9. a\n> 10. b\n>     > note\n>     - child\n") ||
+                check_line_boundary(&opts, "> - parent\n>   ```\n>   one\n> two\n>   three\n>   ```",
+                                    "> - parent\n>   one\n>   two\n>   three\n") ||
+                check_line_boundary(&opts, "> 9. a\n> 1. b\n>    ```\n> one\n>      two\n>    ```",
+                                    "> 9. a\n> 10. b\n>     one\n>       two\n") ||
                 check_line_boundary(&opts, "> 9. a\n> 1. b\n>    ```\n>    code\n>      indent\n>    ```\n>    after",
                                     "> 9. a\n> 10. b\n>     code\n>       indent\n\n>     after\n") ||
                 check_line_boundary(&opts, "> 1. a\n> 100. b\n>      ```\n>       code\n>      ```\n>      after",
@@ -1736,6 +1748,12 @@ static int test_line_boundaries(void)
                         "+------+-------+\n| expr | value |\n+------+-------+\n| >> 2 | right |\n| << 2 | left  |\n+------+-------+\n") ||
                     check_line_boundary(&opts, "> | x | y |\n> |---|---|\n> >> 2 | r\n> > 5 | l",
                         "> +------+---+\n> | x    | y |\n> +------+---+\n> | >> 2 | r |\n> | > 5  | l |\n> +------+---+\n") ||
+                    check_line_boundary(&opts, "| a |\n|---|\n| b |\n>     | *hi* |\n> | more |",
+                        "+---+\n| a |\n+---+\n| b |\n+---+\n> | *hi* |\n\n> | more |\n") ||
+                    check_line_boundary(&opts, "| a |\n|---|\n| b |\n> \t| *hi* |\n> | more |",
+                        "+---+\n| a |\n+---+\n| b |\n+---+\n> | *hi* |\n\n> | more |\n") ||
+                    check_line_boundary(&opts, "> | a |\n> |---|\n> | b |\n> >     | *hi* |\n> > | more |",
+                        "> +---+\n> | a |\n> +---+\n> | b |\n> +---+\n> > | *hi* |\n\n> > | more |\n") ||
                     check_line_boundary(&opts, "| a |\n|---|\n| b |\n>> | c |\n>> |---|\n>> | d |",
                         "+---+\n| a |\n+---+\n| b |\n+---+\n> > +---+\n> > | c |\n> > +---+\n> > | d |\n> > +---+\n") ||
                     check_line_boundary(&opts, "| x | y |\n|---|---|\n>>= | r\n<<= | l",
@@ -12011,6 +12029,14 @@ static int test_inline_layout_decisions(void)
           "\033[3m\033[34mghi\342\200\203https://a.com\033[0m", "\n"}, 0, 6, 7},
         {"abcdefghi\302\240*https://a.com*", " ", "", 8, 2, 0, 1,
          {"  ", "abcdef", "\n", "  ", "ghi\302\240\033[3m\033[34mhttps://a.com", "\033[0m", "\n"}, 0, 5, 7},
+        {"`code`", " ", "next", 16, 0, 0, 0,
+         {"code", " ", "next", "\n"}, 0, 1, 4},
+        {"`code`", "\t", "next", 16, 0, 0, 0,
+         {"code", "\tnext", "\n"}, 0, 1, 3},
+        {"`code`", "\n", "next", 16, 0, 0, 0,
+         {"code", " ", "next", "\n"}, 0, 1, 4},
+        {"`code`", ".", " next", 16, 0, 0, 0,
+         {"code", ".", " ", "next", "\n"}, 0, 2, 5},
         {"**See (**``[a](link)`", "`", "**) now** end", 80, 0, 0, 1,
          {"\033[1m\033[1;37mSee", " ", "(", "\033[0m\033[35m[a](link)",
           "\033[0m\033[1m\033[1;37m)", " ", "now", "\033[0m ", "end", "\n"}, 3, 4, 10},

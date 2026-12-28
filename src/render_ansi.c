@@ -4321,8 +4321,9 @@ int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
 
     if (ansi_resolve_trailing_escape(impl, sink) != 0) return -1;
     if (ansi_resolve_inline_boundary(impl, sink) != 0) return -1;
-    /* A real space rules out punctuation attached to the closing angle. */
-    if (ansi_placement_is(impl, ANSI_LINK_FALLBACK) || ansi_placement_is(impl, ANSI_LINK_AUTOLINK))
+    /* A separator rules out attached punctuation for every placement,
+     * including code. Only the separator itself is still undecided. */
+    if (impl->ansi_pending_emit_valid && impl->placement.kind)
         return ansi_flush_pending_emit(impl, sink) == 0 ? 1 : -1;
     /* The parser owns the separator, but a space already rules out ://. */
     if (ansi_scheme_pending(impl)) return ansi_flush_word(impl, sink) == 0 ? 1 : -1;

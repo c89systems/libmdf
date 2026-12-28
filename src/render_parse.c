@@ -441,7 +441,7 @@ typedef struct table_prefix {
     size_t level;
     size_t indent;
     int depth;
-    int extra_quotes;
+    size_t cell_start;
 } table_prefix;
 
 typedef struct table_filter {
@@ -3710,7 +3710,9 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
             st = emit_fence_text(impl, renderer, sink, "> ", 2);
             if (st != MDF_OK) return st;
         }
-        if (start && impl->in_code_block && list->padding &&
+        /* The opener owns the padding even on a line with no source indent. */
+        if (impl->in_code_block && list->quote_depth == ps->fence_quotes &&
+            ps->prefix_len && list->padding &&
             quote_padding(renderer, ps->fence_quotes,
                           padding + list_container(impl, 0, SIZE_MAX)->padding + list->padding)) {
             st = emit_fence_run(impl, renderer, sink, ' ', list->padding);
@@ -3740,9 +3742,9 @@ static int fence_prefix(const parse_state *ps, size_t start)
     return len < 3 ? -1 : 1;
 }
 
-/* The table owns exactly its opening quote depth. Beyond that, keep
- * start on the first possible operator until a pipe confirms a deeper
- * table. An operand after whitespace (>> 2) is still first-cell text. */
+/* Scan all quote depths with the same indentation rules. An extra
+ * quote can also be the start of a first-cell operator (>> 2 | right).
+ * Save its offset until a pipe confirms the deeper container. */
 static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
 {
     table_prefix *p;
@@ -3760,26 +3762,19 @@ static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
      * while more indentation is possible at this quote depth. */
     if (p->columns >= 4u + (list->quote_depth == p->depth ? list->content : 0u) &&
         (ch != ' ' && ch != '\t' && ch != '\r')) return -1;
-    if (tf->state && p->depth == tf->quote_prefix && (p->extra_quotes || ch == '>')) {
-        if (ch == '>') p->extra_quotes++;
-        else if (ch == '|') {
-            p->depth += p->extra_quotes;
-            p->start = tf->line_len;
-            p->columns = 0;
-            return 1;
-        } else if (ch != ' ' && ch != '\t') return 1;
-        return 0;
+    if (tf->state && p->depth > tf->quote_prefix && ch != '>' && ch != ' ' && ch != '\t' && ch != '|') {
+        p->depth = tf->quote_prefix;
+        p->start = p->cell_start;
+        return 1;
     }
     if (ch == '>' && p->start == tf->line_len) return 0;
     if (p->start < tf->line_len) {
         if (ch != '>' && ch != ' ' && ch != '\t' && ch != '|') return 1;
+        if (p->depth == tf->quote_prefix) p->cell_start = p->start;
         p->depth++;
         p->start = tf->line_len;
         p->columns = 0;
-        if (ch == '>') {
-            if (tf->state && p->depth == tf->quote_prefix) p->extra_quotes++;
-            return 0;
-        }
+        if (ch == '>') return 0;
     } else if (ch == ' ') p->columns++;
     if (ch == '\t') p->columns += 4 - p->columns % 4;
     if (ch != ' ' && ch != '\t' && ch != '\r') return 1;
@@ -3952,8 +3947,8 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
         prefix = 1;
         if (tf->line_start && ch != '\n' && !impl->in_code_block && !impl->in_chart_block) {
             prefix = table_scan_prefix(tf, impl, ch);
-            if (tf->state && (prefix < 0 || tf->prefix.depth > tf->quote_prefix ||
-                (prefix && (tf->prefix.depth != tf->quote_prefix || tf->prefix.level != tf->list_depth)))) {
+            if (tf->state && prefix && (prefix < 0 || tf->prefix.depth != tf->quote_prefix ||
+                                        tf->prefix.level != tf->list_depth)) {
                 st = table_filter_end(tf, ps, impl, renderer, sink, 1);
                 if (st != MDF_OK) return st;
             }
@@ -4433,13 +4428,17 @@ static mdf_status emit_chart_block(parse_state *ps, mdf_parser_impl *impl, mdf_r
 
 /* A separator settles the previous word before the block parser
  * knows whether the separator itself will be visible. */
-static mdf_status settle_ansi_word(mdf_renderer *renderer, mdf_sink *sink)
+static mdf_status settle_ansi_word(mdf_renderer *renderer, mdf_sink *sink, char boundary)
 {
     mdf_impl *render;
 
     if (!mdf_renderer_is_builtin(renderer)) return MDF_OK;
     render = (mdf_impl *)renderer->impl;
-    if (render->format == MDF_FORMAT_ANSI && ansi_emit_space_boundary_word(render, sink) < 0)
+    if (render->format != MDF_FORMAT_ANSI) return MDF_OK;
+    /* A tab belongs to an ordinary layout word, but it rules out
+     * punctuation attached to a closed code span or link. */
+    if (boundary == '\t' && !render->placement.kind) return MDF_OK;
+    if (ansi_emit_space_boundary_word(render, sink) < 0)
         return mdf_renderer_fail_from_impl(renderer, render, "sink write failed");
     return MDF_OK;
 }
@@ -4635,7 +4634,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         if (st != MDF_OK) return st;
         if (newline && !ps->hard_break && !impl->in_code_block && !ps->quote_depth &&
             (ps->mode == 0 || ps->mode == 4)) {
-            st = settle_ansi_word(renderer, sink);
+            st = settle_ansi_word(renderer, sink, '\n');
             if (st != MDF_OK) return st;
         }
         if (ps->mode == 6) {
@@ -4684,9 +4683,10 @@ reset_line:
 static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, char c);
 
 /* A dedent exposes the parent's numbering and visual indent together. */
-static mdf_list_level *list_level(mdf_parser_impl *impl, size_t indent, int quote_depth)
+static mdf_list_level *list_level(mdf_parser_impl *impl, size_t indent, int quote_depth, int ordered)
 {
     mdf_list_level *level;
+    mdf_list_level *parent;
 
     trim_quote_lists(impl, quote_depth);
     level = current_list(impl);
@@ -4697,12 +4697,20 @@ static mdf_list_level *list_level(mdf_parser_impl *impl, size_t indent, int quot
     if (impl->list_stack_len && level->quote_depth == quote_depth && level->source == indent)
         return level;
     if (impl->list_stack_len + 1 == sizeof(impl->list_stack) / sizeof(*level)) return NULL;
+    parent = level;
     impl->list_stack_len++;
     level++;
     level->quote_depth = quote_depth;
     level->source = (unsigned char)indent;
     level->visual = indent ? 2 : 0;
-    if (level[-1].quote_depth == quote_depth) level->visual += level[-1].visual;
+    if (parent->quote_depth == quote_depth) {
+        level->visual += parent->visual;
+        /* Numbered sublists use a compact step unless renumbering
+         * widened the parent marker. Its padding survives quote breaks. */
+        if (indent >= parent->content && level->visual < parent->padding &&
+            (!ordered || parent->padding - parent->visual > parent->content - parent->source))
+            level->visual = parent->padding;
+    }
     level->next = 0;
     return level;
 }
@@ -4721,7 +4729,7 @@ static mdf_status start_list_item(parse_state *ps, mdf_parser_impl *impl, mdf_re
 
     ordered = separator > indent + 1;
     parent = current_list(impl);
-    level = list_level(impl, indent, ps->quote_depth);
+    level = list_level(impl, indent, ps->quote_depth, ordered);
     if (!level) {
         ps->decided = 1;
         return flush_prefix(ps, renderer, sink);
@@ -4740,7 +4748,6 @@ static mdf_status start_list_item(parse_state *ps, mdf_parser_impl *impl, mdf_re
         level->next = number + 1;
     } else {
         level->next = 0;
-        if (child && level->visual < parent->padding) level->visual = parent->padding;
         marker[0] = '-';
         length = 1;
     }
@@ -5166,8 +5173,8 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
         ps->pending_task_space = 0;
     }
     if (c == ' ' || c == '\t') {
-        if (c == ' ' && !ps->immediate_spaces_len) {
-            st = settle_ansi_word(renderer, sink);
+        if (!ps->immediate_spaces_len) {
+            st = settle_ansi_word(renderer, sink, c);
             if (st != MDF_OK) return st;
         }
         if (c == '\t') ps->trailing_spaces = 0;

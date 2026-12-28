@@ -143,7 +143,10 @@ For a child indented three source spaces,
 remove those three and use four output spaces.
 For five source spaces, the remaining two are content.
 For a narrower printed ordinal the mapping reverses.
-The visual alignment is always relative to the parent.
+An ordered sublist normally takes a compact two-column step.
+When renumbering widens its parent marker,
+use the full parent padding for that child as well.
+Ending a line or an intervening quote leaves this alignment intact.
 
 An indentation tab advances to the next four-column stop.
 Return the number of source bytes consumed separately
