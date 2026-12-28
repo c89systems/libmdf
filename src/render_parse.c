@@ -4505,7 +4505,9 @@ static int list_marker_prefix(const parse_state *ps, size_t i)
 
     j = i;
     while (j < ps->prefix_len && ps->prefix[j] >= '0' && ps->prefix[j] <= '9') j++;
-    if (j + 1 >= sizeof(ps->list_marker)) return 0;
+    /* Source indentation selects the level. Only start_list_item knows
+     * the printed indentation and the length of a renumbered marker. */
+    if (j - i + 1 >= sizeof(ps->list_marker)) return 0;
     if (j == ps->prefix_len) return -1;
     if (j == i ? (ps->prefix[j] != '-' && ps->prefix[j] != '*' && ps->prefix[j] != '+') :
                  (ps->prefix[j] != '.' && ps->prefix[j] != ')')) return 0;
@@ -4773,7 +4775,7 @@ static mdf_status start_list_item(parse_state *ps, mdf_parser_impl *impl, mdf_re
         marker[0] = '-';
         length = 1;
     }
-    if (length <= 0 || level->visual + (size_t)length >= sizeof(ps->list_marker)) {
+    if (length <= 0 || level->visual + (size_t)length > sizeof(ps->list_marker)) {
         ps->decided = 1;
         return flush_prefix(ps, renderer, sink);
     }
@@ -4975,19 +4977,20 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         impl->prev_quote_line_text = 0;
     }
     if (quote) {
-        if (ps->pending_soft_space) {
-            st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
+        int changed_owner;
+
+        changed_owner = list_container(impl, depth, SIZE_MAX) != list;
+        if (ps->pending_soft_space || changed_owner) {
+            st = finish_block_paragraph(ps, impl, renderer, sink);
             if (st != MDF_OK) return st;
-            ps->pending_soft_space = 0;
         }
         /* Quote ownership comes from the source indent. Ending a line
          * can clear both the renderer's padding and the pending item. */
         if (list->content) ps->quote_parent = (size_t)(list - impl->list_stack);
-        if (list_container(impl, depth, SIZE_MAX) != list) {
+        if (changed_owner) {
             st = end_block_lists(impl, ps, renderer, sink);
             if (st != MDF_OK) return st;
             impl->prev_quote_depth = 0;
-            impl->prev_quote_line_text = 0;
         }
         if (!depth) {
             mdf_impl *render;

@@ -1466,6 +1466,33 @@ static int test_line_boundaries(void)
         opts.width = widths[w];
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            if (check_line_boundary(&opts, "- one\n  > two\n> - fresh\n> - second",
+                                    "- one\n  > two\n>\n> - fresh\n> - second\n") ||
+                check_line_boundary(&opts, "1. one\n   > two\n> 1. fresh\n> 1. second",
+                                    "1. one\n   > two\n>\n> 1. fresh\n> 2. second\n") ||
+                check_line_boundary(&opts, "- one\n  > **two\n> - fresh\n> - second",
+                                    "- one\n  > two\n>\n> - fresh\n> - second\n") ||
+                check_line_boundary(&opts, "- one\n  > two\n> fresh\n> second", "- one\n  > two\n\n> fresh second\n") ||
+                check_line_boundary(&opts, "- one\n  > two\n  > three", "- one\n  > two three\n")) return 1;
+            if (opts.width >= 40) {
+                /* Four source columns per level become two printed columns.
+                 * The final ordered marker fills its 32-byte buffer exactly. */
+                char deep[640];
+                char visible[384];
+                int level;
+
+                for (i = 0; i < 2; i++) {
+                    const char *marker;
+
+                    marker = i ? "1." : "-";
+                    deep[0] = visible[0] = '\0';
+                    for (level = 0; level < 16; level++) {
+                        sprintf(deep + strlen(deep), "%*s%s x\n", 4 * level, "", marker);
+                        sprintf(visible + strlen(visible), "%*s%s x\n", 2 * level, "", marker);
+                    }
+                    if (check_line_boundary(&opts, deep, visible)) return 1;
+                }
+            }
             if (check_line_boundary(&opts, "42  \nunits", "42\nunits\n") ||
                 check_line_boundary(&opts, "> 42  \n> units", "> 42\n> units\n") ||
                 check_line_boundary(&opts, "- total:  \n  42  \n  units", "- total:\n  42\n  units\n") ||
@@ -11794,6 +11821,11 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     fails = 0;
     mdf_options_init(&opts);
     opts.ansi_mode = MDF_ANSI_ON;
+    st = render_capture(MDF_FORMAT_HTML, &opts, "- one\n  > two\n> - fresh\n> - second", 1, &cap);
+    fails += expect(st == MDF_OK && cap.out && count_text(cap.out, "class=\"mdf-content\"") == 4 &&
+                    strstr(cap.out, ">two</span>") && strstr(cap.out, ">fresh</span>"),
+                    "dedenting the quote starts a new HTML list line");
+    capture_free(&cap);
     st = render_capture(MDF_FORMAT_HTML, &opts, "> *foo\n- *first*\n- second\n", 1, &cap);
     fails += expect(st == MDF_OK && !cap.failed, "HTML list interrupts a quote");
     fails += expect_contains(cap.out, "font-style:italic;\">first</span>", "list starts its own italic span");
