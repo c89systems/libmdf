@@ -4531,11 +4531,12 @@ static mdf_status flush_prefix(parse_state *ps, mdf_renderer *renderer, mdf_sink
     return st;
 }
 
-/* Only the item's source offset is structural after a hard break.
- * A printed ordinal can grow or shrink without changing the excess. */
+/* Hard breaks and explicit quote lines preserve literal indentation
+ * beyond the item. Ordinary paragraph starts normalize leading spaces. */
 static size_t continuation_indent(const mdf_parser_impl *impl, const mdf_list_level *list, size_t indent)
 {
-    if (impl->list_boundary == LIST_HARD_BREAK && list->content && indent > list->content)
+    if ((impl->list_boundary == LIST_HARD_BREAK || (list->quote_depth && impl->list_boundary == LIST_BLOCK_BREAK)) &&
+        list->content && indent > list->content)
         return list->content;
     return indent;
 }
@@ -4550,12 +4551,12 @@ static mdf_status flush_quoted_item_text(parse_state *ps, mdf_parser_impl *impl,
     mdf_status st;
 
     i = indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL);
-    i = continuation_indent(impl, list_container(impl, ps->pending_quote_depth, SIZE_MAX), i);
     /* A nested quote repeats its prefix on a fresh line. Restore all
      * its markers before applying the item's continuation indent. */
     if ((ps->pending_quote_depth > 1 || impl->prev_quote_depth > ps->pending_quote_depth) &&
         current_list(impl)->quote_depth == ps->pending_quote_depth)
         impl->list_boundary = LIST_BLOCK_BREAK;
+    i = continuation_indent(impl, list_container(impl, ps->pending_quote_depth, SIZE_MAX), i);
     st = flush_pending_quote_prefix(ps, impl, renderer, sink);
     if (st != MDF_OK) return st;
     if (impl->list_boundary == LIST_BLOCK_BREAK && mdf_renderer_is_builtin(renderer)) {

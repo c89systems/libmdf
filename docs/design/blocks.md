@@ -143,7 +143,10 @@ Its printed ordinal is ten.
 
 For a child indented three source spaces,
 remove those three and use four output spaces.
-For five source spaces, the remaining two are content.
+For five source spaces, the remaining two are content
+on a quoted continuation or after a hard break.
+An ordinary unquoted paragraph starts at the item's printed
+offset and normalizes leading whitespace.
 For a narrower printed ordinal the mapping reverses.
 An ordered sublist normally takes a compact two-column step.
 When renumbering widens its parent marker,

@@ -5139,21 +5139,16 @@ static int ansi_emit_code_prefix(mdf_impl *impl, mdf_sink *sink, const char *pre
 
 static int ansi_code_effective_segment_limit(mdf_impl *impl, int limit)
 {
-    int effective_limit;
+    int used;
 
-    if (impl->in_pre && limit > 0) return ansi_pre_code_content_limit(impl);
-    effective_limit = limit;
-    if (limit > 0 && (impl->opts.margin_left > 0 || impl->opts.margin_right > 0)) {
-        if (impl->ansi_col > 0 && impl->ansi_col < effective_limit) {
-            effective_limit -= impl->ansi_col;
-        } else if (impl->ansi_col == 0 && impl->opts.margin_left > 0) {
-            effective_limit -= impl->opts.margin_left;
-        }
-        if (effective_limit < 1) {
-            effective_limit = 1;
-        }
-    }
-    return effective_limit;
+    if (limit <= 0) return limit;
+    if (impl->in_pre) return ansi_pre_code_content_limit(impl);
+    /* A mandatory quote prefix can fill the row. Allow a single
+     * display unit for progress, never a second full row of code. */
+    used = impl->ansi_col + ansi_left_margin_due(impl);
+    if (used >= limit) return 1;
+    /* With no margins an intact segment can use terminal autowrap. */
+    return impl->opts.margin_left || impl->opts.margin_right ? limit - used : limit;
 }
 
 static int ansi_write_inline_code_segment_with_prefix(mdf_impl *impl, mdf_sink *sink, const char *prefix, const char *segment, size_t len, int limit)

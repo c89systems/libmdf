@@ -1489,6 +1489,19 @@ static int test_line_boundaries(void)
         }
         opts.width = 8;
         if (check_line_boundary(&opts, "> 9. a\n> 1. b  \n>      c", "> 9. a\n> 10. b\n>   c\n")) return 1;
+        if (check_line_boundary(&opts, "> 9. a\n> 1. b\n>\n>      c", "> 9. a\n> 10. b\n>\n>   c\n")) return 1;
+        for (pad = 0; pad <= 1; pad++) {
+            opts.margin_left = pad;
+            for (opts.margin_right = 0; opts.margin_right <= 1; opts.margin_right++) {
+                opts.width = 4 + pad + opts.margin_right;
+                if (check_line_boundary(&opts, "> > *x `abcde` y*",
+                                        pad ? " > >\n > > x\n > > …\n > > y\n" : "> >\n> > x\n> > …\n> > y\n") ||
+                    check_line_boundary(&opts, "> > `界界`", pad ? " > >\n > > …\n" : "> >\n> > …\n")) return 1;
+            }
+        }
+        opts.margin_left = 0;
+        opts.margin_right = 1;
+        opts.width = 8;
         opts.width = 7;
         if (check_line_boundary(&opts, "- [x] a  \n  b", "- [x]\na\nb\n") ||
             check_line_boundary(&opts, "- [x] a  \n      b", "- [x]\na\nb\n") ||
@@ -1560,6 +1573,15 @@ static int test_line_boundaries(void)
                 check_line_boundary(&opts, "**Use [word](url)_** tail", "Use word (url)_ tail\n") ||
                 check_line_boundary(&opts, "**Use `code`_yes_** tail", "Use codeyes tail\n") ||
                 check_line_boundary(&opts, "**Use word_yes_** tail", "Use word_yes_ tail\n")) return 1;
+            if (check_line_boundary(&opts, "> 9. a\n> 1. b\n>\n>      more\n> 1. c",
+                                    "> 9. a\n> 10. b\n>\n>       more\n> 11. c\n") ||
+                check_line_boundary(&opts, "> 1. a\n> 100. b\n>\n>        more\n> 1. c",
+                                    "> 1. a\n> 2. b\n>\n>      more\n> 3. c\n") ||
+                check_line_boundary(&opts, "> - a\n>\n>     more\n> - b", "> - a\n>\n>     more\n> - b\n") ||
+                check_line_boundary(&opts, "> 9. a\n> 1. b\n>    > x\n>      more\n> 1. c",
+                                    "> 9. a\n> 10. b\n>     > x\n>       more\n> 11. c\n") ||
+                check_line_boundary(&opts, "9. a\n1. b\n\n     more\n1. c", "9. a\n10. b\n\n    more\n11. c\n") ||
+                check_line_boundary(&opts, "> 9. a\n> 1. b\n>      more\n> 1. c", "> 9. a\n> 10. b more\n> 11. c\n")) return 1;
             if (check_line_boundary(&opts, "> 1. a\n>    > b\n>    c\n> 1. d", "> 1. a\n>    > b\n>    c\n> 2. d\n") ||
                 check_line_boundary(&opts, "> - a\n>   > b\n>   c\n> - d", "> - a\n>   > b\n>   c\n> - d\n") ||
                 check_line_boundary(&opts, "> 1. a\n>    > b\n>    > > x\n>    c\n>    cont\n> 1. d",
