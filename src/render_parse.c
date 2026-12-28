@@ -5080,7 +5080,20 @@ static mdf_status emit_chart_block(parse_state *ps, mdf_parser_impl *impl, mdf_r
     return close_fence_quotes(ps, impl, renderer, sink);
 }
 
-static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
+/* A separator settles the previous word before the block parser
+ * knows whether the separator itself will be visible. */
+static mdf_status settle_ansi_word(mdf_renderer *renderer, mdf_sink *sink)
+{
+    mdf_impl *render;
+
+    if (!mdf_renderer_is_builtin(renderer)) return MDF_OK;
+    render = (mdf_impl *)renderer->impl;
+    if (render->format == MDF_FORMAT_ANSI && ansi_emit_space_boundary_word(render, sink) < 0)
+        return mdf_renderer_fail_from_impl(renderer, render, "sink write failed");
+    return MDF_OK;
+}
+
+static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int newline)
 {
     int had_pending_list_item_end;
     mdf_status st;
@@ -5238,6 +5251,11 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         }
         st = flush_prefix(ps, renderer, sink);
         if (st != MDF_OK) return st;
+        if (newline && !ps->hard_break && !impl->in_code_block && !ps->quote_depth &&
+            (ps->mode == 0 || ps->mode == 4)) {
+            st = settle_ansi_word(renderer, sink);
+            if (st != MDF_OK) return st;
+        }
         if (ps->mode == 6) {
             st = MDF_OK;
         } else if (impl->in_code_block || ps->mode == 3) {
@@ -5401,7 +5419,7 @@ static mdf_status start_indented_code(parse_state *ps, mdf_parser_impl *impl,
     if (st != MDF_OK) return st;
     impl->ordered_active = 0;
     if (!impl->in_indent_code) {
-        st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
+        st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, ps->quote_depth);
         if (st != MDF_OK) {
             return st;
         }
@@ -5443,7 +5461,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
             ps->task_len = 0;
             ps->list_task_probe = 0;
         }
-        return end_line(ps, impl, renderer, sink);
+        return end_line(ps, impl, renderer, sink, 1);
     }
     if (ps->fence_close_ticks > 0) {
         if (!ps->fence_close_padding && c == '`') {
@@ -5530,6 +5548,15 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
                 return st;
             }
         }
+    }
+    /* Decide indentation inside a continued quote before emitting its
+     * marker. The first > alone cannot end the preceding code line. */
+    if (impl->in_indent_code && i < 4 &&
+        !(impl->prev_quote_depth && ps->prefix[i] == '>' &&
+          (i + 1 == ps->prefix_len || ps->prefix[i + 1] == ' '))) {
+        st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
+        if (st != MDF_OK) return st;
+        impl->in_indent_code = 0;
     }
     /* Four spaces inside a quote start indented code, even when
      * the first literal character could itself be another marker. */
@@ -5696,13 +5723,6 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         if (st != MDF_OK) {
             return st;
         }
-    }
-    if (impl->in_indent_code && i < 4) {
-        st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        impl->in_indent_code = 0;
     }
     /* A quote prefix is consumed before we can see a fence behind it. */
     if (ps->prefix[i] == '>' && impl->list_continuation_indent > 0 &&
@@ -6161,7 +6181,7 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
         } else if (ps->list_task_probe) {
             ps->list_task_probe = 0;
         }
-        return end_line(ps, impl, renderer, sink);
+        return end_line(ps, impl, renderer, sink, 1);
     }
     if (ps->mode == 6) {
         return MDF_OK;
@@ -6223,21 +6243,9 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
             } else {
                 ps->trailing_spaces = 0;
             }
-            /* A real space proves the preceding ANSI word is decidable, but
-             * the space itself remains parser-owned until the next token or
-             * line boundary decides whether it is visible, trailing, or a
-             * hard-break marker. */
-            if (c == ' ' && ps->immediate_spaces_len == 0 && renderer->impl != NULL) {
-                mdf_impl *render_impl;
-                int decision;
-
-                render_impl = (mdf_impl *)renderer->impl;
-                if (render_impl->format == MDF_FORMAT_ANSI) {
-                    decision = ansi_emit_space_boundary_word(render_impl, sink);
-                    if (decision < 0) {
-                        return mdf_renderer_fail_from_impl(renderer, render_impl, "sink write failed");
-                    }
-                }
+            if (c == ' ' && !ps->immediate_spaces_len) {
+                st = settle_ansi_word(renderer, sink);
+                if (st != MDF_OK) return st;
             }
             if (ps->immediate_spaces_len < sizeof(ps->immediate_spaces)) {
                 ps->immediate_spaces[ps->immediate_spaces_len++] = c;
@@ -6517,7 +6525,7 @@ mdf_status mdf_parser_finish_document(mdf_parser *self, mdf_renderer *renderer, 
         return st;
     }
     if (state->parse.prefix_len > 0 || state->parse.decided) {
-        st = end_line(&state->parse, impl, renderer, sink);
+        st = end_line(&state->parse, impl, renderer, sink, 0);
         if (st != MDF_OK) {
             if (st == MDF_ERROR_NOMEM &&
                 (impl->retention_limit_exceeded || state->tables.retention_limit_exceeded)) {

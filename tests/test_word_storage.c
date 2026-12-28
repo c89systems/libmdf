@@ -759,7 +759,7 @@ static int renderer_source_failure(int emphasis)
     return fails;
 }
 
-static int incremental_parser_failure(int emphasis)
+static int incremental_parser_failure(int emphasis, int pending_label)
 {
     render_capture *c;
     mdf *r;
@@ -783,7 +783,13 @@ static int incremental_parser_failure(int emphasis)
     length = emphasis ? 5002 : 5000;
     memset(input, 'x', length);
     if (emphasis) memcpy(input, "**", 2);
-    input[length++] = '\n';
+    if (pending_label) {
+        /* A bracket after an address can still belong to a multiline
+         * link label, so both word stores have a real pending decision. */
+        memcpy(input + (emphasis ? 2 : 0), "https://a.com/", 14);
+        memcpy(input + length, "[notes", 6);
+        length += 6;
+    }
     st = r->feed(r, input, length);
     file = emphasis ? impl->emph_word.file : impl->word.file;
     fails += check(st == MDF_OK && file != NULL && c->xs == 0,
@@ -793,6 +799,19 @@ static int incremental_parser_failure(int emphasis)
     fails += check(r->feed(r, NULL, 0) == MDF_ERROR_INVALID && fd >= 0 &&
                    fcntl(fd, F_GETFD) >= 0 && c->writes == writes,
                    "a recoverable invalid feed leaves undecided storage and output intact");
+    st = r->feed(r, "\n", 1);
+    fails += check(st == MDF_OK && !c->bad && c->writes == c->traces,
+                   "soft break preserves sink and trace identity");
+    if (pending_label) {
+        fails += check(c->writes == writes && c->xs == 0 && fd >= 0 && fcntl(fd, F_GETFD) >= 0,
+                       "a pending link label retains its undecided word across a soft break");
+    } else {
+        errno = 0;
+        fails += check(c->xs == 5000 && c->writes > writes && fd >= 0 &&
+                       fcntl(fd, F_GETFD) == -1 && errno == EBADF,
+                       "a soft break immediately emits and releases the complete spooled word");
+        writes = c->writes;
+    }
     length = 70000;
     memset(input, 'h', length);
     input[0] = '|';
@@ -804,7 +823,7 @@ static int incremental_parser_failure(int emphasis)
     fails += check(fd >= 0 && fcntl(fd, F_GETFD) == -1 && errno == EBADF &&
                    impl->word.file == NULL && impl->emph_word.file == NULL,
                    "terminal incremental parse failure closes pending spools before returning");
-    fails += check(c->writes == writes && c->xs == 0 && !c->bad && c->writes == c->traces,
+    fails += check(c->writes == writes && c->xs == (pending_label ? 0u : 5000u) && !c->bad && c->writes == c->traces,
                    "parser failure emits no undecided word and preserves sink/trace identity");
     fails += check(r->feed(r, "retry", 5) == MDF_ERROR_INVALID &&
                    r->flush(r) == MDF_ERROR_INVALID && r->finish_document(r) == MDF_ERROR_INVALID &&
@@ -1232,8 +1251,10 @@ static void *worker(void *unused)
     fails += renderer_file_failure();
     fails += renderer_source_failure(0);
     fails += renderer_source_failure(1);
-    fails += incremental_parser_failure(0);
-    fails += incremental_parser_failure(1);
+    fails += incremental_parser_failure(0, 0);
+    fails += incremental_parser_failure(1, 0);
+    fails += incremental_parser_failure(0, 1);
+    fails += incremental_parser_failure(1, 1);
     for (i = 0; i < 4; i++) fails += renderer_bounds(0, (int)i);
     fails += renderer_bounds(1, 0);
     fails += renderer_bounds(0, 4);

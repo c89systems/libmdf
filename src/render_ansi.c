@@ -4436,10 +4436,20 @@ static int ansi_empty_attached_emphasis(const mdf_impl *impl)
            impl->ansi_pending_final_emph_suffix != ANSI_EMPH_ESCAPED_MARKER_SUFFIX;
 }
 
+/* Whitespace and block boundaries cannot be escaped. Commit the
+ * backslash to its word before deciding whether that word can emit. */
+static int ansi_resolve_trailing_escape(mdf_impl *impl, mdf_sink *sink)
+{
+    if (!impl->ansi_escape_pending) return 0;
+    impl->ansi_escape_pending = 0;
+    return ansi_process_escaped_char(impl, sink, '\\');
+}
+
 int ansi_emit_space_boundary_word(mdf_impl *impl, mdf_sink *sink)
 {
     int consumed;
 
+    if (ansi_resolve_trailing_escape(impl, sink) != 0) return -1;
     if (ansi_resolve_inline_boundary(impl, sink) != 0) return -1;
     /* A real space rules out punctuation attached to the closing angle. */
     if (impl->ansi_pending_emit_valid && impl->ansi_pending_link_kind)
@@ -4889,6 +4899,7 @@ static void ansi_pre_code_reset_line_state(mdf_impl *impl)
 {
     impl->pre_code_prefix_state = 0;
     impl->pre_code_quote_emitted = 0;
+    impl->pre_code_quote_remaining = 0;
     impl->pre_code_scanned = 0;
     impl->pre_code_columns = 0;
     impl->pre_code_overlong = 0;
@@ -4960,6 +4971,18 @@ static void ansi_pre_code_note_segment(mdf_impl *impl, const char *segment, size
 {
     size_t i;
 
+    /* The outer quote is repeated by the wrap planner. Only markers
+     * within the code can add a hanging indent or a wrap opportunity. */
+    if (impl->pre_code_quote_remaining) {
+        size_t skip;
+
+        skip = (size_t)impl->pre_code_quote_remaining;
+        if (skip > len) skip = len;
+        impl->pre_code_quote_remaining -= (int)skip;
+        if (skip == len) return;
+        segment += skip;
+        len -= skip;
+    }
     impl->pre_code_can_wrap = 1;
     for (i = 0; i < len; i++) {
         char c;
@@ -4994,7 +5017,7 @@ static int ansi_pre_code_prepare_segment(mdf_impl *impl, mdf_sink *sink, const c
     (void)sink;
     *prefix = NULL;
     if (len > 0 && segment[0] == ' ' &&
-        (ansi_pre_code_space_starts_wrap_prefix(impl) ||
+        (impl->pre_code_quote_remaining || ansi_pre_code_space_starts_wrap_prefix(impl) ||
          impl->ansi_prev_char == '-' ||
          impl->ansi_prev_char == '#')) {
         if (impl->code_style_open && MDF_ANSI_STYLED(impl)) {
@@ -5575,6 +5598,26 @@ int ansi_flush_pre_code_buffer(mdf_impl *impl, mdf_sink *sink)
     return ansi_emit_pre_code_prefix(impl, sink, impl->pre_code_len);
 }
 
+/* When the quote leaves no room for code, its markers occupy their
+ * own row just as they do on the opening line. Never move a separator
+ * to the next row or elide code to keep it beside the last marker. */
+static int ansi_pre_code_quote_line(mdf_impl *impl, mdf_sink *sink, const char *text, int len)
+{
+    int i;
+
+    for (i = 0; i < len; i++) {
+        if (text[i] != '>') continue;
+        if (impl->ansi_col > 0) {
+            if (impl->ansi_col >= impl->opts.width - 1) {
+                if (ansi_write_newline(impl, sink) != 0) return -1;
+            } else if (ansi_write_spaces(impl, sink, 1) != 0) return -1;
+        }
+        if (ansi_emit_quote_marker(impl, sink, 0) != 0) return -1;
+        impl->ansi_col++;
+    }
+    return ansi_write_newline(impl, sink);
+}
+
 /* A fitting code line is one emission. Once it overflows, each delimiter
  * decides a segment. A segment wider than the line already has a final
  * ellipsis, so consume its hidden tail without retaining it. */
@@ -5752,10 +5795,7 @@ static int ansi_recover_inline_literal(mdf_impl *impl, mdf_sink *sink)
     /* At a block boundary even an unclosed label belongs to the URL.
      * Return its undecided bytes (including a trailing escape) first.
      * They can end in an entity, punctuation or a closing style run. */
-    if (impl->ansi_escape_pending) {
-        impl->ansi_escape_pending = 0;
-        if (ansi_process_escaped_char(impl, sink, '\\') != 0) return -1;
-    }
+    if (ansi_resolve_trailing_escape(impl, sink) != 0) return -1;
     if (impl->inline_url_bracket && ansi_restore_url_bracket(impl, sink) != 0) return -1;
     if (ansi_resolve_inline_boundary(impl, sink) != 0) return -1;
     if (ansi_flush_link_tail(impl, sink) != 0) return -1;
@@ -11061,11 +11101,10 @@ int ansi_finish_heading_end(mdf_impl *impl, mdf_sink *sink)
 
 int ansi_resolve_emphasis_line_end(mdf_impl *impl, mdf_sink *sink)
 {
-    /* A trailing backslash cannot escape a byte on the next line. */
-    if (impl->ansi_escape_pending) {
-        impl->ansi_escape_pending = 0;
-        if (ansi_process_escaped_char(impl, sink, '\\') != 0) return -1;
-    }
+    /* The next source line cannot be adjacent to a completed link or
+     * code span, even if a quote synthesizes its own separator. */
+    if (impl->inline_emph_streaming == ANSI_EMPH_AFTER_ITEM) impl->inline_emph_streaming = 2;
+    if (ansi_resolve_trailing_escape(impl, sink) != 0) return -1;
     return ansi_inline_flush_streamed_emphasis_closers(impl, sink);
 }
 
@@ -12451,12 +12490,19 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         if (token->type == MDF_TOKEN_CODE_TEXT) {
             mdf_token content;
 
-            if (impl->pre_code_quote_emitted && token->level > 0 && (size_t)token->level <= token->len) {
-                content = *token;
-                content.text += token->level;
-                content.len -= (size_t)token->level;
-                if (!content.len) return 0;
-                token = &content;
+            if (impl->in_pre && token->level > 0 && (size_t)token->level <= token->len) {
+                if (!impl->pre_code_quote_emitted && impl->opts.width > 0 &&
+                    token->level >= ansi_pre_code_content_limit(impl)) {
+                    if (ansi_pre_code_quote_line(impl, sink, token->text, token->level) != 0) return -1;
+                    impl->pre_code_quote_emitted = 1;
+                }
+                if (impl->pre_code_quote_emitted) {
+                    content = *token;
+                    content.text += token->level;
+                    content.len -= (size_t)token->level;
+                    if (!content.len) return 0;
+                    token = &content;
+                } else impl->pre_code_quote_remaining = token->level;
             }
             if (impl->in_pre && impl->opts.width > 0) {
                 return ansi_feed_pre_code(impl, sink, token->text, token->len);
@@ -12571,6 +12617,8 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         if (ansi_flush_word(impl, sink) != 0) return -1;
         if (ansi_flush_pending_breaks(impl, sink) != 0) return -1;
         ansi_pre_code_reset_line_state(impl);
+        /* Indented code has already consumed its structural markers. */
+        if (token->level > 0 && ansi_start_quoted_block(impl, sink) != 0) return -1;
         /* A fresh quote has already emitted the marker on this line.
          * A continued paragraph still needs a newline and the full raw
          * code prefix. Remember the distinction even on narrow screens. */

@@ -210,6 +210,7 @@ typedef struct mdf_impl {
     size_t pre_code_cap;
     int pre_code_prefix_state;
     int pre_code_quote_emitted;
+    int pre_code_quote_remaining;
     size_t pre_code_scanned;
     size_t pre_code_columns;
     int pre_code_overlong;

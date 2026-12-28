@@ -1333,11 +1333,13 @@ static int test_mixed_markdown_stream_decisions(void)
         {"[docs](https://x)", {"\033[0m"}},
         /* Look past the link for punctuation attached to the final label word. */
         {" n", {" ", "\033]8;;https://x\033\\", "\033[4m\033[1;34mdocs\033]8;;\033\\\033[0m"}},
-        {"ow.\n2. ", {" ", "now.", "\n"}},
+        {"ow.\n", {" ", "now."}},
+        {"2. ", {"\n"}},
         {"K", {"\033[36m2.", "\033[0m"}},
         {"eep ", {" ", "Keep"}},
         {"words ", {" ", "words"}},
-        {"flowing\n\nP", {" ", "flowing", "\n", "\n"}},
+        {"flowing\n", {" ", "flowing"}},
+        {"\nP", {"\n", "\n"}},
         {"lain ", {"Plain"}},
         {"text ", {" ", "text"}},
         {"follows", {NULL}},
@@ -1449,6 +1451,8 @@ static int test_list_stream_decisions(void)
         fails += expect_write_sequence(&cap, writes, 5,
                                         "two decided words reach the sink before the item newline");
         fails += feed_bytewise(inst, &sink, &cap, "Tail\n");
+        fails += expect_write_sequence(&cap, writes, 7, "newline commits the final list word before the next item");
+        fails += expect_trace_matches_writes(&cap, "last word on the list line matches its trace");
         fails += feed_bytewise(inst, &sink, &cap, markers[i][1]);
         fails += feed_bytewise(inst, &sink, &cap, " D Echo ");
         fails += expect_write_sequence(&cap, writes, 13,
@@ -1595,7 +1599,7 @@ static int test_long_mixed_stream(void)
      * Each subsequent heading also resolves two pending line breaks. */
     static const size_t decisions[][2] = {
         {1, 3}, {6, 4}, {10, 8}, {14, 11}, {17, 13}, {26, 15}, {33, 17}, {50, 18},
-        {52, 21}, {58, 24}, {59, 26}, {61, 28}, {69, 32}, {74, 33}, {79, 35}, {86, 37}
+        {52, 21}, {56, 23}, {58, 24}, {59, 26}, {61, 28}, {67, 30}, {69, 32}, {74, 33}, {79, 35}, {85, 37}
     };
     static const char block[] = "# Plan now\n\n- Try **bold** *soft* [docs](https://x) here\n- Go again\n\nPlain text ends.\n\n";
     mdf_options opts;
@@ -5761,6 +5765,7 @@ static int test_quoted_fence_prefixes(void)
         {"> intro\n> > ```\n> > hello\n> > world\n> > ```\n", "> intro\n> > hello\n> > world\n", 5},
         {"> ```\n>   > hello\n> world\n> ```\n", ">   > hello\n> world\n", 3},
         {"> ```\n> > hello\n> > world\n> ```\n", "> > hello\n> > world\n", 4},
+        {"> a\n>     alpha\n>     beta\n", "> a\n> alpha\n> beta\n", 3},
         {">     > hello\n", "> > hello\n", 2}
     };
     static const int widths[] = {12, 20, 80};
@@ -5798,8 +5803,58 @@ static int test_quoted_fence_prefixes(void)
             }
             fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, cases[i].markdown, 1, &fed) == MDF_OK &&
                             !fed.failed && count_text(fed.out, "&gt;") == cases[i].markers &&
-                            strstr(fed.out, "hello"), cases[i].markdown);
+                            strstr(fed.out, strstr(cases[i].markdown, "alpha") ? "alpha" : "hello"), cases[i].markdown);
             capture_free(&fed);
+        }
+    }
+    return fails;
+}
+
+static int test_repeated_quoted_code(void)
+{
+    static const char *const quotes[] = {"> ", "> > "};
+    static const char *const lines[] = {"one.two.three.four", "foo", "aaaaaaaaaaaaaa",
+                                       "     abc/def", "a.界界/xyz", "> one.two.three.four"};
+    mdf_options opts;
+    capture fed;
+    capture whole;
+    char input[160];
+    size_t i;
+    size_t j;
+    int margin;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    for (i = 0; i < sizeof(quotes) / sizeof(quotes[0]); i++) {
+        const char *q;
+
+        q = quotes[i];
+        for (j = 0; j < sizeof(lines) / sizeof(lines[0]); j++) {
+            sprintf(input, "%s```\n%s%s\n%s%s\n%s```\n", q, q, lines[j], q, lines[j], q);
+            for (margin = 0; margin < 2; margin++) {
+                opts.margin_left = 2 * margin;
+                opts.margin_right = margin;
+                for (opts.width = 6; opts.width <= 22; opts.width++) {
+                    size_t half;
+
+                    fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, input, 4096, &whole) == MDF_OK, input);
+                    fails += expect(incremental_capture(&opts, input, 1, &fed) == MDF_OK, input);
+                    half = whole.out_len / 2;
+                    fails += expect(half && 2 * half == whole.out_len &&
+                                    !memcmp(whole.out, whole.out + half, half), input);
+                    if (opts.width == 10 && !margin && !i && !j)
+                        fails += expect_output_equals(&whole, "> one.two.\n> three.\n> four\n"
+                                                     "> one.two.\n> three.\n> four\n", input);
+                    fails += expect_capture_writes_equal(&fed, &whole, input);
+                    fails += expect_trace_matches_writes(&whole, input);
+                    fails += expect_trace_matches_writes(&fed, input);
+                    capture_free(&whole);
+                    capture_free(&fed);
+                    if (fails) return fails;
+                }
+            }
         }
     }
     return fails;
@@ -13646,6 +13701,7 @@ int main(int argc, char **argv)
     fails += test_fenced_diagrams();
     fails += test_table_utf8_boundaries();
     fails += test_quoted_fence_prefixes();
+    fails += test_repeated_quoted_code();
     fails += test_table_filter_after_fence();
     fails += test_long_fence_close();
     fails += test_fence_padding_retention_limit();
