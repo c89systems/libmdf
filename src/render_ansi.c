@@ -4273,7 +4273,11 @@ static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, unsigned long
         else if (next != '[' && mdf_unicode_is_opening_punctuation(next)) boundary = 0;
         return ansi_resolve_empty_nested_run(impl, sink, boundary);
     }
-    if (run >= impl->inline_emph_nested_count) return 0;
+    /* A complete nested underscore is still literal before an identifier
+     * character. Classify its neighbour only once the code point is whole. */
+    if (run == impl->inline_emph_nested_count)
+        return boundary ? ansi_close_nested_emphasis(impl, sink, 0) : ansi_flush_nested_markers(impl, sink);
+    if (run > impl->inline_emph_nested_count) return 0;
     if (impl->inline_emph_nested_delim != impl->inline_emph_delim || impl->inline_emph_parent_count ||
         impl->inline_emph_nested_count != impl->inline_emph_count + run) {
         /* Pathological delimiter combinations are unsupported. Leave
@@ -4320,11 +4324,6 @@ static int ansi_resolve_inline_boundary(mdf_impl *impl, mdf_sink *sink)
     if (impl->inline_mode == ANSI_INLINE_URL_ENTITY && ansi_restore_url_entity(impl, sink) != 0) return -1;
     if (ansi_url_bracket_pending(impl) && ansi_restore_url_bracket(impl, sink) != 0) return -1;
     if (ansi_resolve_url_delimiter(impl, sink, ANSI_URL_END) != 0) return -1;
-    /* A separator rules out an intraword underscore immediately, even
-     * while the block parser still owns the separator itself. */
-    if (impl->inline_mode == 5 && impl->inline_emph_nested_count > 0 &&
-        impl->inline_emph_nested_close_count == impl->inline_emph_nested_count &&
-        ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
     return impl->inline_emph_close_count > 0 ? ansi_resolve_triple_run(impl, sink, ' ') : 0;
 }
 
@@ -10500,7 +10499,7 @@ reprocess_inline_char:
                 break;
             }
             if (impl->inline_emph_nested_close_count > 0 &&
-                ((impl->inline_emph_nested_close_count < impl->inline_emph_nested_count &&
+                ((impl->inline_emph_nested_close_count <= impl->inline_emph_nested_count &&
                   c != impl->inline_emph_nested_delim) ||
                  (!impl->inline_emph_nested_count && impl->inline_emph_streaming == 2 &&
                   impl->inline_emph_close_count > 0))) {
@@ -10733,9 +10732,8 @@ ansi_case5_content:
                     impl->ansi_emph_marker_pending = c;
                     break;
                 } else if (impl->inline_emph_nested_close_count == impl->inline_emph_nested_count &&
-                    !isalnum((unsigned char)c) &&
-                    (c != impl->inline_emph_nested_delim ||
-                     c == (impl->inline_emph_parent_count ? impl->inline_emph_parent_delim : impl->inline_emph_delim))) {
+                    c == impl->inline_emph_nested_delim &&
+                    c == (impl->inline_emph_parent_count ? impl->inline_emph_parent_delim : impl->inline_emph_delim)) {
                     /* A pending underscore can be followed directly by
                      * its parent's closer. Let the parent consume it. */
                     if (ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;

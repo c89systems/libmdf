@@ -1595,6 +1595,10 @@ static int test_line_boundaries(void)
                                     "1. before\n   > 1. inside\n\n   > - fresh\n\n2. after\n")) return 1;
             if (check_line_boundary(&opts, "> - first\n>   # Heading\n> - next\n",
                                     "> - first\n> # Heading\n> - next\n") ||
+                check_line_boundary(&opts, "- build\n  > ```make\n  > \t@make all\n  > \t@make test\n  > ```\n- last",
+                                    "- build\n  > \t@make all\n  > \t@make test\n\n- last\n") ||
+                check_line_boundary(&opts, "1. item\n   > ```\n   > \tfoo\n   > ```", "1. item\n   > \tfoo\n") ||
+                check_line_boundary(&opts, "> 1. item\n>    ```\n> \tfoo\n>    ```", "> 1. item\n>     foo\n") ||
                 check_line_boundary(&opts, "> > 8. first\n> >    continued once again\n> > 1. last",
                                     "> > 8. first\n> >    continued once again\n> > 9. last\n") ||
                 check_line_boundary(&opts, "> > > - a\n> > >   b c\n> > > - d",
@@ -1630,6 +1634,12 @@ static int test_line_boundaries(void)
             opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
             for (n = 0; n < sizeof(modes) / sizeof(modes[0]); n++) {
                 opts.table_buffer_mode = modes[n];
+                if (check_line_boundary(&opts,
+                        "1. outer\n   5. sub\n      > 8. inner\n   >    | h |\n   >    |---|\n   >    | r |\n   1. next\n1. end",
+                        "1. outer\n  5. sub\n     > 8. inner\n   >    +---+\n   >    | h |\n   >    +---+\n   >    | r |\n   >    +---+\n  1. next\n2. end\n") ||
+                    check_line_boundary(&opts,
+                        "1. outer\n   5. sub\n      > 8. inner\n      >    | h |\n      >    |---|\n      >    | r |\n   1. next\n1. end",
+                        "1. outer\n  5. sub\n     > 8. inner\n     >    +---+\n     >    | h |\n     >    +---+\n     >    | r |\n     >    +---+\n  6. next\n2. end\n")) return 1;
                 if (check_line_boundary(&opts, "1. *.md files\n   | H |\n   |---|\n   | b |\n1. next",
                         "1. .md files\n   +---+\n   | H |\n   +---+\n   | b |\n   +---+\n2. next\n") ||
                     check_line_boundary(&opts, "> 1. *.md files\n>    | H |\n>    |---|\n>    | b |\n> 1. next",
@@ -13703,6 +13713,12 @@ static int test_inline_token_splits(void)
         {"*a ``b* AT&T`", "a ``b AT&T`\n"},
         {"*a ``b* a\\`*bold*", "a ``b a`bold\n"},
         {"*a ```b* a\\``", "a ```b a``\n"},
+        {"*one __two _café_π_ now__ then*", "one two café_π now then\n"},
+        {"*one __two _café_x_ now__ then* done", "one two café_x now then done\n"},
+        {"*one __two _café_名_ now__ then* done", "one two café_名 now then done\n"},
+        {"*one __two _café_🎉 now__ then* done", "one two café🎉 now then done\n"},
+        {"*one __two _café_” now__ then* done", "one two café” now then done\n"},
+        {"**two _café_π_ now** then", "two café_π now then\n"},
         {"_Price (_$10_) today_ end", "Price ($10) today end\n"},
         {"_Price （_€10_） today_ end", "Price （€10） today end\n"},
         {"_Price “_£10_” today_ end", "Price “£10” today end\n"},

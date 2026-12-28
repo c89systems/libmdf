@@ -4216,26 +4216,33 @@ static int fence_prefix(const parse_state *ps, size_t start)
     return len < 3 ? -1 : 1;
 }
 
-/* Only a pipe after the structural prefix can start a table. Measure
- * indentation in columns, and use byte offsets only to access the line. */
-static int table_prefix_state(mdf_parser_impl *impl, const char *line, size_t len)
+/* Walk the header's containers from outside in. After a dedent the
+ * skipped item and every quote nested inside it are out of scope.
+ * Save the candidate owner without changing the stack until confirmed. */
+static int table_prefix_state(table_filter *tf, mdf_parser_impl *impl)
 {
     size_t cols;
     size_t start;
+    size_t level;
     int depth;
 
-    start = 0;
-    depth = 0;
-    while (start < len) {
-        start += indent_bytes(line + start, len - start, SIZE_MAX, &cols);
-        if (cols >= 4u + list_container(impl, depth, start == len ? SIZE_MAX : cols)->content) return 0;
-        if (start == len || line[start] != '>') break;
-        depth++;
+    start = level = 0;
+    for (depth = 0; start < tf->line_len; depth++) {
+        const mdf_list_level *list;
+
+        start += indent_bytes(tf->line + start, tf->line_len - start, SIZE_MAX, &cols);
+        while (level < impl->list_stack_len && impl->list_stack[level + 1].quote_depth == depth &&
+               (start == tf->line_len || cols >= impl->list_stack[level + 1].content)) level++;
+        list = &impl->list_stack[level];
+        if (cols >= 4u + (list->quote_depth == depth ? list->content : 0u)) return 0;
+        if (!depth) tf->indent_prefix = list->padding;
+        if (start == tf->line_len || tf->line[start] != '>') break;
         start++;
-        if (start < len && line[start] == ' ') start++;
+        if (start < tf->line_len && tf->line[start] == ' ') start++;
     }
-    if (start == len) return TABLE_FILTER_STATE_PREFIX_PRELUDE;
-    return line[start] == '|';
+    if (start == tf->line_len) return TABLE_FILTER_STATE_PREFIX_PRELUDE;
+    tf->list_depth = level;
+    return tf->line[start] == '|';
 }
 
 static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int newline)
@@ -4249,23 +4256,11 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
     render_impl = (mdf_impl *)renderer->impl;
 
     if (tf->state == 1) {
-        mdf_list_level *list;
-
         content = tf->line;
         content_len = tf->line_len;
-        indent_bytes(content, content_len, SIZE_MAX, &cols);
-        list = list_container(impl, 0, cols);
-        tf->indent_prefix = list->padding;
         tf->quote_content_indent = 0;
         tf->quote_prefix = table_quote_content(tf->line, tf->line_len, &content, &content_len);
-        if (tf->quote_prefix) {
-            mdf_list_level *inner;
-
-            indent_bytes(content, content_len, SIZE_MAX, &tf->quote_content_indent);
-            inner = list_container(impl, 1, tf->quote_content_indent);
-            if (inner->content) list = inner;
-        }
-        tf->list_depth = (size_t)(list - impl->list_stack);
+        if (tf->quote_prefix) indent_bytes(content, content_len, SIZE_MAX, &tf->quote_content_indent);
         tf->cols = table_count_cells(content, content_len);
         if (!tf->cols) {
             st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, newline);
@@ -4424,7 +4419,7 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
         if (tf->line_start && !impl->in_code_block && !impl->in_chart_block) {
             if (ch != '\n') {
                 if (table_filter_append_line(tf, &ch, 1) != 0) return MDF_ERROR_NOMEM;
-                tf->state = table_prefix_state(impl, tf->line, tf->line_len);
+                tf->state = table_prefix_state(tf, impl);
                 if (tf->state) continue;
             }
             if (tf->line_len) {
@@ -5311,7 +5306,8 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
      * measures or removes it. A tab crossing the margin leaves spaces
      * in the payload. Tabs within literal code remain source bytes. */
     if (c == '\t' && impl->list_stack_len && !impl->in_chart_block &&
-        ps->prefix_len < current_list(impl)->content + (impl->in_code_block ? 0u : 4u) &&
+        ps->prefix_len < (impl->in_code_block ? list_container(impl, ps->fence_quotes, SIZE_MAX)->content :
+                          current_list(impl)->content + 4u) &&
         prefix_all_blank(ps)) {
         do ps->prefix[ps->prefix_len++] = ' '; while (ps->prefix_len % 4);
     } else {
