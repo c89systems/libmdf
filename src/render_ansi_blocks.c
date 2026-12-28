@@ -410,11 +410,12 @@ int ansi_prepare_for_token(mdf_impl *impl, mdf_sink *sink, const mdf_token *toke
 {
     if (!ansi_token_starts_inline_text(token->type)) {
         if (ansi_resolve_before_block(impl, sink) != 0) return -1;
-        /* A heading can interrupt a paragraph without a paragraph-end
-         * token. It settles any open span even in a lazy quote. Quote
-         * handling owns the line break, never the preceding inline text. */
-        if (token->type == MDF_TOKEN_HEADING_START) {
+        /* A heading or list can interrupt a lazy quote without a
+         * paragraph end. Finish its inline content before the new marker. */
+        if (token->type == MDF_TOKEN_HEADING_START || token->type == MDF_TOKEN_LIST_ITEM_START) {
             if (ansi_inline_flush_literal(impl, sink) != 0 || ansi_flush_word(impl, sink) != 0) return -1;
+        }
+        if (token->type == MDF_TOKEN_HEADING_START) {
             if (impl->in_paragraph && !impl->quote_open && !impl->pending_quote_end) {
                 impl->in_paragraph = 0;
                 if (impl->ansi_col > 0) ansi_raise_pending_breaks(impl, 1);

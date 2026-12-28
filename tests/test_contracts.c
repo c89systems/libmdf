@@ -5807,6 +5807,8 @@ static int test_quoted_fence_prefixes(void)
         const char *visible;
         size_t markers;
     } cases[] = {
+        {"> *hello\n- *first*\n- second\n", "> hello\n- first\n- second\n", 1},
+        {"> _hello\n1. first\n2. _second_\n", "> hello\n1. first\n2. second\n", 1},
         {"- before\n\n> hello\n- first\n- second", "- before\n\n> hello\n- first\n- second\n", 1},
         {"> hello\n2. first\n3. second", "> hello\n2. first\n3. second\n", 1},
         {"> hello\n2024", "> hello 2024\n", 1},
@@ -11028,6 +11030,11 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     fails = 0;
     mdf_options_init(&opts);
     opts.ansi_mode = MDF_ANSI_ON;
+    st = render_capture(MDF_FORMAT_HTML, &opts, "> *foo\n- *first*\n- second\n", 1, &cap);
+    fails += expect(st == MDF_OK && !cap.failed, "HTML list interrupts a quote");
+    fails += expect_contains(cap.out, "font-style:italic;\">first</span>", "list starts its own italic span");
+    fails += expect_contains(cap.out, "color:rgb(220,220,220);\">second</span>", "next item uses plain style");
+    capture_free(&cap);
     st = render_capture(MDF_FORMAT_HTML, &opts, markdown, 3, &cap);
     fails += expect(st == MDF_OK && cap.failed == 0, "html quoted nested emphasis render succeeds");
     fails += expect_contains(cap.out, "class=\"mdf-content\"", "html quoted line has content wrapper");
