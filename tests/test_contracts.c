@@ -1440,6 +1440,7 @@ static int test_line_boundaries(void)
         {"é", "é"}, {"<https://x>", "https://x"}
     };
     static const char *const blocks[] = {"", "- next\n", "# next\n", "\nnext\n"};
+    static const mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
     static const int widths[] = {32, 40, 80};
     mdf_options opts;
     char input[96];
@@ -1469,6 +1470,12 @@ static int test_line_boundaries(void)
                                      "1. A\n  1. C\n    1. D\n\n     after\n\n  2. D\n2. B\n") ||
                 check_line_boundary(&opts, "1. A\n   - [x] foo\n\n   after\n\n1. B",
                                      "1. A\n\n   - [x] foo\n\n   after\n\n2. B\n") ||
+                check_line_boundary(&opts, "- outer\n  > - inner\n\n> outside",
+                                     "- outer\n  > - inner\n\n> outside\n") ||
+                check_line_boundary(&opts, "- outer\n  > - inner\n\n > outside",
+                                     "- outer\n  > - inner\n\n> outside\n") ||
+                check_line_boundary(&opts, "- outer\n  > 1. inner\n\n> # outside\n> test",
+                                     "- outer\n  > 1. inner\n\n> # outside\n> test\n") ||
                 check_line_boundary(&opts, "10. first\n    > - item\n    > - next\n1. second\n",
                                      "10. first\n    > - item\n    > - next\n11. second\n") ||
                 check_line_boundary(&opts, "10. first\n    > - [x] item\n    > 1. next\n1. second\n",
@@ -1477,6 +1484,17 @@ static int test_line_boundaries(void)
                 check_line_boundary(&opts, "1. A\n   1. C\n\noutside\n\n1. B",
                                      "1. A\n  1. C\n\noutside\n\n1. B\n") ||
                 check_line_boundary(&opts, "> 1. p\n1. n", "> 1. p\n1. n\n")) return 1;
+            opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
+            for (n = 0; n < sizeof(modes) / sizeof(modes[0]); n++) {
+                opts.table_buffer_mode = modes[n];
+                if (check_line_boundary(&opts,
+                        "1. start\n   - item\n\n| x | y |\n|---|---|\n| a | b |\n\n1. again",
+                        "1. start\n\n   - item\n\n+---+---+\n| x | y |\n+---+---+\n| a | b |\n+---+---+\n\n1. again\n") ||
+                    check_line_boundary(&opts,
+                        "1. start\n   1. item\n\n   | x | y |\n   |---|---|\n   | a | b |\n\n1. again",
+                        "1. start\n  1. item\n\n   +---+---+\n   | x | y |\n   +---+---+\n   | a | b |\n   +---+---+\n\n2. again\n"))
+                    return 1;
+            }
             for (q = 0; q < sizeof(quotes) / sizeof(quotes[0]); q++) {
                 for (i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
                     pad = (int)strlen(items[i]);
