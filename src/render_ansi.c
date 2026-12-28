@@ -2243,7 +2243,9 @@ static int ansi_plan_wrap_prefix(const mdf_impl *impl, ansi_wrap_prefix *prefix)
     prefix->gaps = prefix->quote_depth > 1 ? mdf_quote_gap_columns(impl) : 0;
     width += prefix->gaps;
     prefix->list_indent = impl->ansi_wrap_indent;
-    if ((impl->quote_wrap_active && (!impl->ansi_quoted_list || mdf_quote_gap(impl, impl->wrap_list_depth))) ||
+    /* A list between quote markers is a gap even when that gap was
+     * omitted. It must not reappear after the last quote marker. */
+    if ((impl->quote_wrap_active && (!impl->ansi_quoted_list || mdf_quote_gap_width(impl, impl->wrap_list_depth))) ||
         (impl->opts.width > 0 && width + prefix->list_indent >= available)) prefix->list_indent = 0;
     width += prefix->list_indent;
     prefix->heading_indent = impl->heading_open && !impl->quote_wrap_active ? impl->heading_level + 1 : 0;
@@ -10581,7 +10583,7 @@ int ansi_flush_pending_list_marker(mdf_impl *impl, mdf_sink *sink)
     impl->wrap_list_depth = impl->quote_depth;
     impl->ansi_quoted_list = impl->quote_open ? ANSI_QUOTED_MARKER : ANSI_NO_QUOTED_LIST;
     if (MDF_ANSI_STYLED(impl) && impl->pending_list_marker_quote_context &&
-        (impl->opts.width <= 0 || impl->ansi_col < impl->opts.width)) {
+        (impl->opts.width <= 0 || impl->ansi_col < impl->opts.width - 1)) {
         if (mdf_emit_cstr(impl, sink, ordered_marker ? "\033[0m " : "\033[0m") != 0) return -1;
         if (!ordered_marker && mdf_emit_cstr(impl, sink, " ") != 0) return -1;
         impl->ansi_col++;

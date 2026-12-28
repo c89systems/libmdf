@@ -1462,6 +1462,25 @@ static int test_line_boundaries(void)
         if (check_line_boundary(&opts, "- [x] a  \n  b", "- [x]\na\nb\n") ||
             check_line_boundary(&opts, "- [x] a  \n      b", "- [x]\na\nb\n") ||
             check_line_boundary(&opts, "- [x] a\n\n      b", "- [x]\na\n\nb\n")) return 1;
+        /* Six columns leave no content after a two-space indent and
+         * two quote prefixes. Seven columns fit both and one character. */
+        for (opts.width = 7; opts.width <= 8; opts.width++) {
+            const char *quoted;
+
+            quoted = opts.width == 7 ? "- x\n> > a\n> > b\n" : "- x\n  > > a\n  > > b\n";
+            if (check_line_boundary(&opts, "- x\n  > > a\n  > > b", quoted) ||
+                check_line_boundary(&opts, "- x\n  >   > a\n  >    > b", quoted) ||
+                check_line_boundary(&opts, "- x\n  > >     a\n  > >     b", quoted) ||
+                check_line_boundary(&opts, "- x\n  > > ```\n  > > a\n  > > b\n  > > ```", quoted) ||
+                check_line_boundary(&opts, "- [x] a\n\n          a\n          b",
+                                    opts.width == 7 ? "- [x]\na\n\na\nb\n" : "- [x] a\n\n      a\n      b\n")) return 1;
+        }
+        opts.width = 8;
+        opts.margin_left = 1;
+        if (check_line_boundary(&opts, "- x\n  > - y\n  >   > z", " - x\n   > -\n   > y\n > > z\n") ||
+            check_line_boundary(&opts, "- a\n  > - x\n  >\n  >       a\n  >       b",
+                                " - a\n   > -\n   > x\n   >\n   > a\n   > b\n")) return 1;
+        opts.margin_left = 0;
         opts.width = 9;
         if (check_line_boundary(&opts, "1. ab(`a + b`)", "1.\n   ab(\n   a + b\n   )\n")) return 1;
         if (styled) {
@@ -1503,19 +1522,25 @@ static int test_line_boundaries(void)
                 check_line_boundary(&opts, "- one\n  > two\n  > three", "- one\n  > two three\n")) return 1;
             if (opts.width >= 40) {
                 /* Four source columns per level become two printed columns.
-                 * The final ordered marker fills its 32-byte buffer exactly. */
-                char deep[640];
-                char visible[384];
+                 * Numbering can still widen at the deepest level. */
+                char deep[768];
+                char visible[512];
                 int level;
 
-                for (i = 0; i < 2; i++) {
+                for (i = 0; i < 3; i++) {
                     const char *marker;
 
                     marker = i ? "1." : "-";
                     deep[0] = visible[0] = '\0';
-                    for (level = 0; level < 16; level++) {
+                    for (level = 0; level < (i == 2 ? 15 : 16); level++) {
                         sprintf(deep + strlen(deep), "%*s%s x\n", 4 * level, "", marker);
                         sprintf(visible + strlen(visible), "%*s%s x\n", 2 * level, "", marker);
+                    }
+                    if (i == 2) {
+                        for (level = 9; level <= 11; level++) {
+                            sprintf(deep + strlen(deep), "%60s%d. x\n", "", level == 9 ? 9 : 1);
+                            sprintf(visible + strlen(visible), "%30s%d. x\n", "", level);
+                        }
                     }
                     if (check_line_boundary(&opts, deep, visible)) return 1;
                 }

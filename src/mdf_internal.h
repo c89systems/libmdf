@@ -103,6 +103,7 @@ mdf_status mdf_plain_filter_feed(mdf_plain_filter *state, const char *data, size
 mdf_status mdf_plain_filter_finish(mdf_plain_filter *state, mdf_plain_consumer consume, void *userdata);
 
 #define MDF_MAX_LIST_DEPTH 16
+#define MDF_LIST_MARKER_CAPACITY 64
 
 typedef enum mdf_inline_mode {
     ANSI_TEXT,
@@ -190,7 +191,7 @@ typedef struct mdf_impl {
     int suppress_list_marker_padding;
     int pending_list_marker;
     int pending_list_marker_quote_context;
-    char pending_list_marker_text[64];
+    char pending_list_marker_text[MDF_LIST_MARKER_CAPACITY];
     size_t pending_list_marker_len;
     int heading_open;
     int heading_level;

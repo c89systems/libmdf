@@ -250,15 +250,19 @@ int mdf_quote_gap_columns(const mdf_impl *impl)
     return impl->quote_gap_cols;
 }
 
-int mdf_quote_gap(const mdf_impl *impl, int depth)
+int mdf_quote_gap_width(const mdf_impl *impl, int depth)
 {
     int i;
 
-    if (!mdf_quote_gap_columns(impl)) return 0;
     for (i = 0; i < impl->quote_gaps; i++) {
         if (impl->quote_gap_depth[i] == depth) return impl->quote_gap_width[i];
     }
     return 0;
+}
+
+int mdf_quote_gap(const mdf_impl *impl, int depth)
+{
+    return mdf_quote_gap_columns(impl) ? mdf_quote_gap_width(impl, depth) : 0;
 }
 
 int ansi_begin_blockquote(mdf_impl *impl, mdf_sink *sink, int prior_quote_prefix_indent, int was_quote_open)
