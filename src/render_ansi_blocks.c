@@ -303,13 +303,7 @@ int ansi_end_blockquote(mdf_impl *impl, mdf_sink *sink)
     int visible_col;
 
     if (ansi_flush_pre_code_if_active(impl, sink) != 0) return -1;
-    /* Quote ends are also issued at soft line breaks. The word is
-     * decided here, even if its emphasis continues on the next line. */
-    if (impl->inline_mode == ANSI_EMPHASIS && (impl->inline_emph_streaming || impl->inline_emph_after_word)) {
-        if (ansi_resolve_emphasis_line_end(impl, sink) != 0) return -1;
-        if (impl->inline_emph_streaming && ansi_emit_space_boundary_word(impl, sink) < 0) return -1;
-    } else if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
-    if (ansi_flush_word(impl, sink) != 0) return -1;
+    if (ansi_finish_quote_line(impl, sink) != 0) return -1;
     if (impl->quote_depth > 0) {
         impl->quote_depth--;
     }

@@ -7864,7 +7864,8 @@ static size_t ansi_first_code_columns(const char *code, size_t len)
 
 /* A separator is decided against the same visible prefix on the
  * initial layout and on a resize while code is still pending. */
-static int ansi_prepare_code_space(mdf_impl *impl, mdf_sink *sink, const char *code, size_t len, int *leading)
+static int ansi_prepare_code_space(mdf_impl *impl, mdf_sink *sink, const char *code, size_t len,
+                                   size_t cols, int *leading)
 {
     size_t paren;
 
@@ -7875,9 +7876,6 @@ static int ansi_prepare_code_space(mdf_impl *impl, mdf_sink *sink, const char *c
         (impl->ansi_active_inline_style == NULL || ansi_active_inline_style_is_code(impl) ||
          ansi_code_in_emphasis(impl)) &&
         !ansi_word_contains_byte(code, len, ' ')) {
-        size_t cols;
-
-        cols = visible_cols(code, len);
         if (cols >= 8 && ansi_word_fits_here(impl, paren + cols, 1) &&
             (!ansi_code_in_emphasis(impl) ||
              (MDF_ANSI_STYLED(impl) && !ansi_word_fits_here(impl, paren + cols + 1, 1) &&
@@ -7889,7 +7887,7 @@ static int ansi_prepare_code_space(mdf_impl *impl, mdf_sink *sink, const char *c
             return 0;
         }
     }
-    return ansi_flush_pending_space_for(impl, sink, paren ? 1 + ansi_first_code_columns(code, len) : len);
+    return ansi_flush_pending_space_for(impl, sink, paren ? 1 + ansi_first_code_columns(code, len) : cols);
 }
 
 static int ansi_capture_inline_code_wrapped(mdf_impl *impl,
@@ -8057,6 +8055,7 @@ static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
     const char *prefix;
     const char *code;
     size_t code_len;
+    size_t code_cols;
     mdf_text_view merged;
     int use_wrapped_code;
     int capture_leading_space;
@@ -8064,6 +8063,7 @@ static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
 
     code = ansi_code_payload(impl, &code_len);
     use_wrapped_code = impl->opts.width > 0;
+    code_cols = use_wrapped_code ? visible_cols(code, code_len) : 0;
     capture_leading_space = 0;
     if (impl->format == MDF_FORMAT_HTML && impl->inline_outer_paren_pending) {
         if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;
@@ -8075,14 +8075,14 @@ static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
         (!use_wrapped_code ||
          (impl->opts.width > 0 &&
           ansi_word_contains_byte(code, code_len, ' ') &&
-          1 + (int)visible_cols(code, code_len) > impl->opts.width - ansi_current_prefix_width(impl)))) {
+          1 + (int)code_cols > impl->opts.width - ansi_current_prefix_width(impl)))) {
         if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;
         impl->inline_outer_paren_pending = 0;
     }
     if (impl->word.len > 0 &&
         ansi_source_ends_with_open_bracket(impl, mdf_text_word(&impl->word)) &&
         ansi_word_contains_byte(code, code_len, ' ') &&
-        ansi_word_needs_split(impl, ansi_pending_word_columns(impl) + visible_cols(code, code_len))) {
+        ansi_word_needs_split(impl, ansi_pending_word_columns(impl) + code_cols)) {
         if (mdf_text_join(&merged, mdf_text_word(&impl->word), mdf_text_memory(code, code_len)) != 0) return -1;
         if (impl->ansi_pending_space &&
             ansi_flush_pending_space_only_for(impl, sink, ansi_source_columns(impl, merged)) != 0) return -1;
@@ -8092,11 +8092,11 @@ static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
     }
     had_word = impl->word.len > 0;
     if (had_word) {
-        if (ansi_flush_word_reserved(impl, sink, code_len) != 0) return -1;
+        if (ansi_flush_word_reserved(impl, sink, code_cols) != 0) return -1;
     }
     if (!had_word && use_wrapped_code) {
-        if (ansi_prepare_code_space(impl, sink, code, code_len, &capture_leading_space) != 0) return -1;
-    } else if (!had_word && ansi_flush_pending_space_for(impl, sink, code_len) != 0) {
+        if (ansi_prepare_code_space(impl, sink, code, code_len, code_cols, &capture_leading_space) != 0) return -1;
+    } else if (!had_word && ansi_flush_pending_space_for(impl, sink, code_cols) != 0) {
         return -1;
     }
     if (use_wrapped_code) {
@@ -10762,7 +10762,7 @@ int ansi_finish_heading_end(mdf_impl *impl, mdf_sink *sink)
     return ansi_write_newline(impl, sink);
 }
 
-int ansi_resolve_emphasis_line_end(mdf_impl *impl, mdf_sink *sink)
+static int ansi_resolve_emphasis_line_end(mdf_impl *impl, mdf_sink *sink)
 {
     /* A synthetic separator breaks adjacency just like a literal space.
      * Surplus closer suppression only applies within the same run. */
@@ -10770,6 +10770,21 @@ int ansi_resolve_emphasis_line_end(mdf_impl *impl, mdf_sink *sink)
     if (impl->inline_emph_streaming == ANSI_EMPH_AFTER_ITEM) impl->inline_emph_streaming = 2;
     if (ansi_resolve_trailing_escape(impl, sink) != 0) return -1;
     return ansi_inline_flush_streamed_emphasis_closers(impl, sink);
+}
+
+/* A quote line can end an inline candidate without ending its
+ * enclosing span. Recover the candidate before deciding which word
+ * the newline settles. A block interruption closes the span later. */
+int ansi_finish_quote_line(mdf_impl *impl, mdf_sink *sink)
+{
+    if (impl->inline_mode != ANSI_EMPHASIS || (!impl->inline_emph_streaming && !impl->inline_emph_after_word)) {
+        if (ansi_recover_inline_literal(impl, sink) != 0) return -1;
+    }
+    if (impl->inline_mode == ANSI_EMPHASIS) {
+        if (ansi_resolve_emphasis_line_end(impl, sink) != 0) return -1;
+        if (impl->inline_emph_streaming && ansi_emit_space_boundary_word(impl, sink) < 0) return -1;
+    }
+    return ansi_flush_word(impl, sink);
 }
 
 static int ansi_handle_token_newline(mdf_impl *impl, mdf_sink *sink)

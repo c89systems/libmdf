@@ -130,7 +130,7 @@ int ansi_write_standalone_visible_char(mdf_impl *impl, mdf_sink *sink, char c);
 int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int closing);
 void ansi_inline_clear_emphasis_state(mdf_impl *impl);
 int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char c);
-int ansi_resolve_emphasis_line_end(mdf_impl *impl, mdf_sink *sink);
+int ansi_finish_quote_line(mdf_impl *impl, mdf_sink *sink);
 int ansi_emit_quote_prefix(mdf_impl *impl, mdf_sink *sink, size_t prefix_spaces, size_t extra_spaces);
 int ansi_emit_quote_prefix_split(mdf_impl *impl, mdf_sink *sink, size_t prefix_spaces, size_t extra_spaces);
 int ansi_emit_quote_marker(mdf_impl *impl, mdf_sink *sink, int trailing_space);

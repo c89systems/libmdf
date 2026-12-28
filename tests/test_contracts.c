@@ -1485,6 +1485,17 @@ static int test_line_boundaries(void)
                 check_line_boundary(&opts, "- fill in\n  __\n  then continue", "- fill in __ then continue\n") ||
                 check_line_boundary(&opts, "fill in _ and __ here", "fill in _ and __ here\n") ||
                 check_line_boundary(&opts, "two * three ** four", "two * three ** four\n")) return 1;
+            if (check_line_boundary(&opts, "> **one [ref]\n> three** end", "> one [ref] three end\n") ||
+                check_line_boundary(&opts, "> **one [ref] \n> three** end", "> one [ref] three end\n") ||
+                check_line_boundary(&opts, "> **[ref]\n> three** end", "> [ref] three end\n") ||
+                check_line_boundary(&opts, "> *one [ref\n> three* end", "> one [ref three end\n") ||
+                check_line_boundary(&opts, "> **one [ref](x\n> three** end", "> one [ref](x three end\n") ||
+                check_line_boundary(&opts, "> **one [ref]\nthree** end", "> one [ref] three end\n") ||
+                check_line_boundary(&opts, "> **one [ref]  \n> three** end", "> one [ref]\n> three end\n") ||
+                check_line_boundary(&opts, "> *one <ref\n> three* end", "> one <ref three end\n") ||
+                check_line_boundary(&opts, "> **one [ref](x)\n> three** end", "> one ref (x) three end\n") ||
+                check_line_boundary(&opts, "> **one [ref]\n# Three", "> one [ref]\n# Three\n") ||
+                check_line_boundary(&opts, "> **one [ref]\n\nthree** end", "> one [ref]\n\nthree** end\n")) return 1;
             if (check_line_boundary(&opts, "> hi  \n\n> I\n> am here", "> hi\n\n> I am here\n") ||
                 check_line_boundary(&opts, "> hi\n\n> I\n> am here", "> hi\n\n> I am here\n") ||
                 check_line_boundary(&opts, "> hi\n\n> I\nam here", "> hi\n\n> I am here\n") ||
@@ -12067,6 +12078,10 @@ static int test_inline_layout_decisions(void)
           "\033[3m\033[34mghi\342\200\203https://a.com\033[0m", "\n"}, 0, 6, 7},
         {"abcdefghi\302\240*https://a.com*", " ", "", 8, 2, 0, 1,
          {"  ", "abcdef", "\n", "  ", "ghi\302\240\033[3m\033[34mhttps://a.com", "\033[0m", "\n"}, 0, 5, 7},
+        {"*AA `界界`", "*", "", 8, 0, 1, 0, {"AA", " ", "界界", "\n"}, 1, 3, 4},
+        {"*AA `abcd`", "*", "", 8, 0, 1, 0, {"AA", " ", "abcd", "\n"}, 1, 3, 4},
+        {"*AA `界界`", "*", "", 7, 0, 1, 0, {"AA", "\n", "界界", "\n"}, 1, 3, 4},
+        {"AA `éabc`", " ", "ok", 9, 1, 1, 0, {" ", "AA", " ", "éabc", "\n", " ", "ok", "\n"}, 2, 4, 8},
         {"`code`", " ", "next", 16, 0, 0, 0,
          {"code", " ", "next", "\n"}, 0, 1, 4},
         {"`code`", "\t", "next", 16, 0, 0, 0,
@@ -13714,6 +13729,12 @@ static int test_inline_code_ellipsis_width(void)
     opts.margin_right = 1;
     for (styled = 0; styled <= 1; styled++) {
         opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        /* All three code spans occupy exactly four columns. */
+        for (opts.width = 8; opts.width <= 10; opts.width++) {
+            if (check_line_boundary(&opts, "*AA `界界`*", opts.width < 9 ? " AA\n 界界\n" : " AA 界界\n") ||
+                check_line_boundary(&opts, "*AA `abcd`*", opts.width < 9 ? " AA\n abcd\n" : " AA abcd\n") ||
+                check_line_boundary(&opts, "*AA `éabc`*", opts.width < 9 ? " AA\n éabc\n" : " AA éabc\n")) return 1;
+        }
         for (opts.width = 6; opts.width <= 10; opts.width++) {
             capture whole;
             capture fed;
