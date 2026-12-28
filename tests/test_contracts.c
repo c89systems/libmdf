@@ -5268,6 +5268,14 @@ static int test_table_filter_after_fence(void)
          "**literal**\n"},
         {"> 100. item\n>      ```text\n>      | Code |\n>      ```\n\n" TABLE_AFTER_FENCE,
          "| Code |\n"},
+        {"- [x] item\n    > ```\n    > hello\n    > ```\n\n**end**\n\n" TABLE_AFTER_FENCE,
+         "> ```\n> hello\n> ```\n"},
+        {"- [x] item\n\n     > ```\n     > hello\n     > ```\n\n**end**\n\n" TABLE_AFTER_FENCE,
+         " > ```\n > hello\n > ```\n"},
+        {"- [x] item\n      > ```\n      > **literal**\n      > ```\n\n**end**\n\n" TABLE_AFTER_FENCE,
+         "      > **literal**\n"},
+        {"100. item\n     > ```\n     > hello\n     > world\n     > ```\n\n**end**\n\n" TABLE_AFTER_FENCE,
+         "     > hello\n     > world\n"},
         {"> 100. item\n>      ```text\n>          ```\n>      **literal**\n>         ```\n\n" TABLE_AFTER_FENCE,
          "**literal**\n"},
         {"100. item\n     ```text\n     | Code |\n     ```\n" TABLE_AFTER_FENCE,
@@ -5801,6 +5809,10 @@ static int test_quoted_fence_prefixes(void)
     } cases[] = {
         {"- item\n\n> ```text\n> hello\n> world\n> ```\n", "- item\n\n> hello\n> world\n", 2},
         {"- item\n\n  > ```text\n  > hello\n  > world\n  > ```\n", "- item\n\n  > hello\n  > world\n", 2},
+        {"- item\n  > ```text\n  > hello\n  > world\n  > ```\n", "- item\n  > hello\n  > world\n", 2},
+        {"- item\n  > > ```\n  > > hello\n  > > world\n  > > ```\n", "- item\n  > > hello\n  > > world\n", 4},
+        {"> - hello\n>   `", "> - hello `\n", 1},
+        {"> - hello\n>   ``\n", "> - hello ``\n", 1},
         {"- item\n\n  > > ```\n  > > hello\n  > > world\n  > > ```\n", "- item\n\n  > > hello\n  > > world\n", 4},
         {"> 1. item\n>    ```\n>    hello\n>      world\n>    ```\n", "> 1. item\n>    hello\n>      world\n", 3},
         {"> 100. item\n>      ```\n>      hello\n>      world\n>      ```\n", "> 100. item\n>      hello\n>      world\n", 3},
@@ -11961,7 +11973,11 @@ static int test_runtime_geometry_quoted_list_contract(void)
     static const char rest[] = "beta gamma delta epsilon zeta eta theta iota\n";
     static const int old_margins[] = {0, 4};
     static const int new_margins[] = {4, 0};
-    static const char *const expected_prefixes[] = {"\n          > ", "\n      > "};
+    static const char *const committed[] = {"- item\n  > alpha", "    - item\n      > alpha"};
+    static const char *const remaining[] = {
+        " beta gamma delta\n      > epsilon zeta eta theta\n      > iota\n",
+        " beta gamma delta\n  > epsilon zeta eta theta\n  > iota\n"
+    };
     size_t i;
     int fails;
 
@@ -11991,6 +12007,8 @@ static int test_runtime_geometry_quoted_list_contract(void)
         if (st == MDF_OK) st = inst->feed(inst, first, strlen(first));
         committed_len = cap.out_len;
         committed_writes = cap.write_count;
+        fails += expect(st == MDF_OK && cap.out && !strcmp(cap.out, committed[i]),
+                        "quote starts beneath the item at the original left margin");
         if (st == MDF_OK) st = inst->set_geometry(inst, 30, new_margins[i], 0);
         fails += expect(st == MDF_OK && cap.out_len == committed_len &&
                         cap.write_count == committed_writes,
@@ -11998,7 +12016,7 @@ static int test_runtime_geometry_quoted_list_contract(void)
         if (st == MDF_OK) st = inst->feed(inst, rest, strlen(rest));
         if (st == MDF_OK) st = inst->finish_document(inst);
         fails += expect(st == MDF_OK && cap.out != NULL &&
-                        strstr(cap.out + committed_len, expected_prefixes[i]) != NULL,
+                        !strcmp(cap.out + committed_len, remaining[i]),
                         "quoted-list continuation uses the new left margin");
         fails += expect_trace_matches_writes(&cap,
                                              "quoted-list geometry sink writes match traces");

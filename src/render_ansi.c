@@ -8973,10 +8973,12 @@ static unsigned long ansi_emphasis_previous_codepoint(mdf_impl *impl)
     const mdf_word_storage *word;
     unsigned char prev;
 
+    word = ansi_emphasis_payload(impl);
+    if (!word->len && !word->truncated && word->emitted && word->discarded_tail[3])
+        return inline_emphasis_previous_codepoint((const char *)word->discarded_tail, sizeof(word->discarded_tail));
     prev = (unsigned char)ansi_inline_previous(impl);
     if (!prev) return ' ';
     if (prev < 0x80) return prev;
-    word = ansi_emphasis_payload(impl);
     return inline_emphasis_previous_codepoint((const char *)ansi_word_lexical_tail(word), sizeof(word->tail));
 }
 
@@ -9018,11 +9020,18 @@ static int ansi_resume_outer_style(mdf_impl *impl, const char *closed_style)
  * Rejected labels and autolinks recover into the same charged word. */
 static int ansi_emit_emphasis_segment(mdf_impl *impl, mdf_sink *sink)
 {
+    const mdf_word_storage *word;
+    unsigned char tail[sizeof(impl->word.discarded_tail)];
     size_t charged;
 
+    /* A style transition settles layout but not the next delimiter's
+     * left neighbour. Keep one lexical character with the byte charge. */
+    word = ansi_emphasis_payload(impl);
+    memcpy(tail, word->len && !word->truncated ? word->tail : word->discarded_tail, sizeof(tail));
     charged = ansi_word_charge(impl);
     if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
     ansi_carry_word_charge(impl, charged);
+    if (impl->word.emitted) memcpy(impl->word.discarded_tail, tail, sizeof(tail));
     return 0;
 }
 
