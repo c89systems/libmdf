@@ -353,7 +353,7 @@ typedef struct mdf_parser_impl {
         LIST_SOFT_BREAK,
         LIST_HARD_BREAK,
         LIST_BLANK_PENDING,
-        LIST_AFTER_BLANK
+        LIST_BLOCK_BREAK
     } list_boundary;
     int pending_quoted_list_blank_depth;
     int pending_bare_quote_blank_depth;

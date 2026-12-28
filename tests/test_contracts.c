@@ -1470,6 +1470,12 @@ static int test_line_boundaries(void)
                                      "1. A\n  1. C\n    1. D\n\n     after\n\n  2. D\n2. B\n") ||
                 check_line_boundary(&opts, "1. A\n   - [x] foo\n\n   after\n\n1. B",
                                      "1. A\n\n   - [x] foo\n\n   after\n\n2. B\n") ||
+                check_line_boundary(&opts, "10. A\n\t```\n\tcode\n\t```\n1. B",
+                                     "10. A\n    code\n\n11. B\n") ||
+                check_line_boundary(&opts, "10. A\n    1. B\n    > ```\n    > hi\n    > ```\n1. C\n\n**after**",
+                                     "10. A\n  1. B\n    > hi\n\n11. C\n\nafter\n") ||
+                check_line_boundary(&opts, "1. foo\n   ```\n   code\n   ```\n   inside paragraph\n\n1. start",
+                                     "1. foo\n   code\n\n   inside paragraph\n\n2. start\n") ||
                 check_line_boundary(&opts, "- outer\n  > - inner\n\n> outside",
                                      "- outer\n  > - inner\n\n> outside\n") ||
                 check_line_boundary(&opts, "- outer\n  > - inner\n\n > outside",
@@ -5968,6 +5974,8 @@ static int test_quoted_fence_prefixes(void)
         const char *visible;
         size_t markers;
     } cases[] = {
+        {"\t```\n\thello\n\t```\n\n**after**", "```\nhello\n```\n\nafter\n", 0},
+        {"> \t```\n> \thello\n> \t```\n\n**after**", "> ```\n> hello\n> ```\n\nafter\n", 3},
         {"> *hello\n- *first*\n- second\n", "> hello\n- first\n- second\n", 1},
         {"> _hello\n1. first\n2. _second_\n", "> hello\n1. first\n2. second\n", 1},
         {"> hello\n> 2024\n", "> hello 2024\n", 1},

@@ -11012,7 +11012,6 @@ int ansi_flush_pending_breaks(mdf_impl *impl, mdf_sink *sink)
 int ansi_flush_pending_list_marker(mdf_impl *impl, mdf_sink *sink)
 {
     size_t marker_start;
-    int marker_indent;
     int ordered_marker;
 
     if (!impl->pending_list_marker) {
@@ -11039,10 +11038,7 @@ int ansi_flush_pending_list_marker(mdf_impl *impl, mdf_sink *sink)
             impl->pending_list_marker_len - marker_start) != 0) return -1;
     ordered_marker = ansi_is_ordered_list_marker(impl->pending_list_marker_text + marker_start,
                                                  impl->pending_list_marker_len - marker_start);
-    marker_indent = ordered_marker ?
-                        ((int)(impl->pending_list_marker_len - marker_start) < 3 ? 3 : (int)(impl->pending_list_marker_len - marker_start)) :
-                        (int)(impl->pending_list_marker_len - marker_start + 1);
-    impl->ansi_wrap_indent = (int)marker_start + marker_indent;
+    impl->ansi_wrap_indent = (int)impl->pending_list_marker_len + 1;
     impl->ansi_quoted_list = impl->quote_open ? ANSI_QUOTED_MARKER : ANSI_NO_QUOTED_LIST;
     if (MDF_ANSI_STYLED(impl) && ordered_marker && impl->pending_list_marker_quote_context) {
         if (mdf_emit_cstr(impl, sink, "\033[0m ") != 0) return -1;
