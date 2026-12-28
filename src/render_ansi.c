@@ -9131,6 +9131,10 @@ static int ansi_nested_opener_context(mdf_impl *impl)
         return impl->ansi_pending_space && !impl->word.emitted ? ANSI_EMPH_LEFT_SPACE : ANSI_EMPH_LEFT_TEXT;
     prev = ansi_emphasis_previous_codepoint(impl);
     if (mdf_unicode_is_whitespace(prev)) return ANSI_EMPH_LEFT_SPACE;
+    /* A straight quote can face either way. Only a leading quote
+     * introduces a new span, even if the payload was truncated. */
+    if (prev < 128 && ansi_is_quote_char((char)prev) && ansi_emphasis_payload(impl)->head_len == 1)
+        return ANSI_EMPH_LEFT_PUNCT;
     return mdf_unicode_is_opening_punctuation(prev) ? ANSI_EMPH_LEFT_PUNCT : ANSI_EMPH_LEFT_TEXT;
 }
 

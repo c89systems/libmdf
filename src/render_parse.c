@@ -4118,9 +4118,9 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
 
     ps->mode = impl->in_chart_block ? 8 : 3;
     start = impl->in_chart_block ? chart_skip_container_prefixes(ps->prefix, ps->prefix_len) : 0;
-    /* The renderer supplies the list's visual indent. Strip only the
-     * container spaces at the opening depth, keeping literal code indent. */
-    if (impl->in_code_block && ps->fence_quotes == impl->fence_list_depth) {
+    /* Only the indent before a quote is supplied by the renderer.
+     * List spaces inside the quote belong after its last marker. */
+    if (impl->in_code_block && !ps->fence_quotes && !impl->fence_list_depth) {
         while (start < impl->fence_list_indent && start < ps->prefix_len && ps->prefix[start] == ' ')
             start++;
     }
@@ -5582,6 +5582,15 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         return start_indented_code(ps, impl, renderer, sink);
     }
     if (ps->pending_quote_depth > 0 && ps->prefix[i] != '>') {
+        /* A fence starts a block even when the previous quoted item
+         * could otherwise continue as text. */
+        if (impl->pending_list_item_end && ps->prefix[i] == '`') {
+            if (chart_fence_start_is_partial(ps)) return MDF_OK;
+            if (chart_fence_start_matches(impl, ps)) {
+                st = flush_pending_list_item_end(impl, renderer, sink);
+                if (st != MDF_OK) return st;
+            }
+        }
         if (impl->pending_list_item_end) {
             if (ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') {
                 if (i + 1 == ps->prefix_len) {

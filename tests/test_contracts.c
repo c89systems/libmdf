@@ -5802,6 +5802,10 @@ static int test_quoted_fence_prefixes(void)
         {"- item\n\n> ```text\n> hello\n> world\n> ```\n", "- item\n\n> hello\n> world\n", 2},
         {"- item\n\n  > ```text\n  > hello\n  > world\n  > ```\n", "- item\n\n  > hello\n  > world\n", 2},
         {"- item\n\n  > > ```\n  > > hello\n  > > world\n  > > ```\n", "- item\n\n  > > hello\n  > > world\n", 4},
+        {"> 1. item\n>    ```\n>    hello\n>      world\n>    ```\n", "> 1. item\n>    hello\n>      world\n", 3},
+        {"> 100. item\n>      ```\n>      hello\n>      world\n>      ```\n", "> 100. item\n>      hello\n>      world\n", 3},
+        {"> - item\n>   ```\n>   hello\n>   world\n>   ```\n", "> - item\n>   hello\n>   world\n", 3},
+        {"> - x\n>   `hello`\n", "> - x hello\n", 1},
         {"> outer\n> > hello\n> back\n", "> outer\n> > hello\n> back\n", 4},
         {"> a\n> > hello\n> b\n", "> a\n> > hello\n> b\n", 4},
         {"> > > hello\n> > back\n> done\n", "> > > hello\n> > back\n> done\n", 6},
@@ -10812,6 +10816,7 @@ static int test_html_prefixed_line_endings(void)
 static int test_html_inline_boundaries(void)
 {
     static const char recovery[] = "__See *foo_β* now__ end\n\n"
+                                 "*Note—**use \"*this*\" option**. End*\n\n"
                                  "**Use *open(* to start** here\n\n"
                                  "> _one **two _x_ y**\n> **three** four_ done\n\n"
                                  "**`abc` and `def`** plain\n\n"
@@ -10903,6 +10908,11 @@ static int test_html_inline_boundaries(void)
 
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, recovery, fragments[i], &cap) == MDF_OK,
                         "HTML delimiter recovery renders");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">use &#34;</span>"
+                                 "<span style=\"color:rgb(229,229,229);font-weight:700;\">this</span>"
+                                 "<span style=\"color:rgb(205,0,205);font-weight:700;font-style:italic;\">&#34; option</span>"
+                                 "<span style=\"color:rgb(59,156,255);font-style:italic;\">. End</span>",
+                                 "straight quotes surround a nested span and both enclosing styles resume");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\"> y three</span>",
                                  "nested strong emphasis restarts after a quoted line break");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">open(</span>"
@@ -13114,6 +13124,10 @@ static int test_inline_token_splits(void)
         {"*a ``b* a\\`*bold*", "a ``b a`bold\n"},
         {"*a ```b* a\\``", "a ```b a``\n"},
         {"_2*3_*ok* end", "2*3ok end\n"},
+        {"*Note—**use \"*this*\" option**. End*", "Note—use \"this\" option. End\n"},
+        {"*Note—**use '*this*' option**. End*", "Note—use 'this' option. End\n"},
+        {"*Note—**use “*this*” option**. End*", "Note—use “this” option. End\n"},
+        {"*foo **\"quoted\"**, here* end", "foo \"quoted\", here end\n"},
         {"_2*3_**ok** end", "2*3ok end\n"},
         {"_2*3_*界* end", "2*3界 end\n"},
         {"_foo *bar_* baz_ end", "foo bar_ baz end\n"},
