@@ -1688,6 +1688,11 @@ static int test_line_boundaries(void)
                     check_line_boundary(&opts,
                         "1. a\n   > | h |\n   > |---|\n   > | b |",
                         "1. a\n   > +---+\n   > | h |\n   > +---+\n   > | b |\n   > +---+\n") ||
+                    check_line_boundary(&opts,
+                        "1. item\n\t> > | h |\n\t> > |---|\n\t> > | b |\n1. next",
+                        "1. item\n   > > +---+\n   > > | h |\n   > > +---+\n   > > | b |\n   > > +---+\n2. next\n") ||
+                    check_line_boundary(&opts, ">>> | a |\n> > > | b |",
+                        "> > > +---+\n> > > | a |\n> > > | b |\n> > > +---+\n") ||
                     check_line_boundary(&opts, "> | h |\nnext", "> | h | next\n") ||
                     check_line_boundary(&opts, "> | h |\n", "> | h |\n") ||
                     check_line_boundary(&opts, "| a |\n| b |", "+---+\n| a |\n| b |\n+---+\n") ||
@@ -2756,6 +2761,8 @@ static int test_wrap_progress(void)
         {"***例：**「はい」** 次*** end", "例：「はい」次end"},
         {"***Use:**（yes）** now*** end", "Use:（yes）nowend"},
         {"***Use:**(yes)** now*** end", "Use:(yes)nowend"},
+        {"***Price:**€10** today*** end", "Price:€10todayend"},
+        {"***価格：**￥500** です*** end", "価格：￥500ですend"},
         {"***see (**$10**) last*** end", "see($10)lastend"},
         {"***see (*$10*) last*** end", "see($10)lastend"},
         {"***see （**$10**） last*** end", "see（$10）lastend"},
@@ -11311,6 +11318,13 @@ static int test_html_table_links(void)
                             strstr(cap.out, ">   </span><span") && strstr(cap.out, ">b</td>"),
                             "quoted table keeps the outer hanging indent and the final row at EOF");
             capture_free(&cap);
+            fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                                "1. item\n\t> > | h |\n\t> > |---|\n\t> > | b |", 1, &cap) == MDF_OK &&
+                            !cap.failed && count_text(cap.out, "&gt;") == 2 &&
+                            count_text(cap.out, "</th>") == 1 && count_text(cap.out, "</td>") == 1 &&
+                            strstr(cap.out, ">b</td>"),
+                            "nested quote markers stay outside the table cells");
+            capture_free(&cap);
         }
     }
     return fails;
@@ -13958,6 +13972,9 @@ static int test_inline_token_splits(void)
         {"***abc**{def}* rest", "abc{def} rest\n"},
         {"***abc**[def]* rest", "abc[def] rest\n"},
         {"***Use:**(yes)** now*** end", "Use:(yes) now end\n"},
+        {"***Use:**$10** now*** end", "Use:$10 now end\n"},
+        {"***Price:*€10* today*** end", "Price:€10 today end\n"},
+        {"***Path:**/tmp** today*** end", "Path:/tmp today end\n"},
         {"***Use:**\"yes\"** now*** end", "Use:\"yes\" now end\n"},
         {"***Use:**'yes'** now*** end", "Use:'yes' now end\n"},
         {"***see (**$10**) last*** end", "see ($10) last end\n"},

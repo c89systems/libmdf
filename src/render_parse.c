@@ -1082,25 +1082,6 @@ static size_t table_count_cells(const char *line, size_t len)
     return count;
 }
 
-static int table_quote_content(const char *line, size_t len, const char **out, size_t *out_len)
-{
-    size_t s;
-    size_t e;
-
-    s = table_trim_left(line, 0, len);
-    e = table_trim_right(line, s, len);
-    if (s >= e || line[s] != '>') {
-        return 0;
-    }
-    s++;
-    if (s < e && line[s] == ' ') {
-        s++;
-    }
-    *out = line + s;
-    *out_len = e - s;
-    return 1;
-}
-
 static void table_cell_bounds_clamped(const char *line, size_t len, size_t cell, int clamp_tail, size_t *out_start, size_t *out_end)
 {
     size_t start;
@@ -2897,13 +2878,12 @@ static int table_render_prefix(mdf_impl *impl, mdf_sink *sink, size_t indent_pre
             return -1;
         }
     }
-    if (!quote_prefix) {
-        return 0;
+    while (quote_prefix-- > 0) {
+        if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, mdf_theme_quote(impl)) != 0) return -1;
+        if (mdf_emit_cstr(impl, sink, ">") != 0) return -1;
+        if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
+        if (mdf_emit_cstr(impl, sink, " ") != 0) return -1;
     }
-    if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, mdf_theme_quote(impl)) != 0) return -1;
-    if (mdf_emit_cstr(impl, sink, ">") != 0) return -1;
-    if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
-    if (mdf_emit_cstr(impl, sink, " ") != 0) return -1;
     if (quote_content_indent > 0) {
         if (table_write_repeat(impl, sink, " ", quote_content_indent) != 0) {
             return -1;
@@ -3352,7 +3332,7 @@ static int table_available_width(mdf_impl *impl, table_filter *tf)
         return impl->opts.width;
     }
     prefix_width = impl->opts.margin_left + (int)tf->indent_prefix;
-    if (tf->quote_prefix) prefix_width += 2 + (int)tf->quote_content_indent;
+    prefix_width += 2 * tf->quote_prefix + (int)tf->quote_content_indent;
     if (prefix_width >= impl->opts.width) {
         return 1;
     }
@@ -3586,8 +3566,10 @@ static int table_render_html_spaces(table_filter *tf, mdf_impl *impl, mdf_sink *
 
 static int table_render_html_prefix(table_filter *tf, mdf_impl *impl, mdf_sink *sink)
 {
+    int depth;
+
     if (tf->indent_prefix && table_render_html_spaces(tf, impl, sink, tf->indent_prefix) != 0) return -1;
-    if (tf->quote_prefix) {
+    for (depth = 0; depth < tf->quote_prefix; depth++) {
         if (impl->opts.boring) {
             if (mdf_write_cstr(sink, "<span style=\"color:rgb(0,0,0);\">&gt;</span>") != 0) return -1;
             if (mdf_write_cstr(sink, "<span style=\"color:rgb(0,0,0);\"> </span>") != 0) return -1;
@@ -3601,8 +3583,8 @@ static int table_render_html_prefix(table_filter *tf, mdf_impl *impl, mdf_sink *
                 mdf_write_cstr(sink, ");\">&gt;</span>") != 0) return -1;
             if (mdf_write_cstr(sink, "<span style=\"color:rgb(220,220,220);\"> </span>") != 0) return -1;
         }
-        if (table_render_html_spaces(tf, impl, sink, tf->quote_content_indent) != 0) return -1;
     }
+    if (tf->quote_content_indent && table_render_html_spaces(tf, impl, sink, tf->quote_content_indent) != 0) return -1;
     if (mdf_write_cstr(sink, "</span>") != 0) return -1;
     return 0;
 }
@@ -3923,27 +3905,13 @@ static void table_filter_reset_candidate(table_filter *tf)
     table_filter_reset_line(tf);
 }
 
-static size_t table_skip_quote_prefixes(const char *line, size_t len)
+static size_t skip_container_prefixes(const char *line, size_t len, size_t depth)
 {
     size_t i;
 
-    i = 0;
-    for (;;) {
-        while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
-        if (i >= len || line[i] != '>') {
-            break;
-        }
-        i++;
-        if (i < len && line[i] == ' ') {
-            i++;
-        }
-    }
+    i = table_trim_left(line, 0, len);
+    while (i < len && line[i] == '>' && depth-- > 0) i = table_trim_left(line, i + 1, len);
     return i;
-}
-
-static size_t chart_skip_container_prefixes(const char *line, size_t len)
-{
-    return table_skip_quote_prefixes(line, len);
 }
 
 /* Use the same tab stops to recognize both delimiters and to strip
@@ -4139,7 +4107,7 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
     list = current_list(impl);
     padding = ps->fence_quotes ? inner_quote_padding(impl, renderer, ps->fence_quotes) : 0;
     ps->mode = impl->in_chart_block ? 8 : 3;
-    start = impl->in_chart_block ? chart_skip_container_prefixes(ps->prefix, ps->prefix_len) : 0;
+    start = impl->in_chart_block ? skip_container_prefixes(ps->prefix, ps->prefix_len, SIZE_MAX) : 0;
     /* At depth zero the renderer supplies the list indent. Inside a
      * quote, omit only the structural spaces that no longer fit. */
     if (impl->in_code_block && ps->fence_quotes == list->quote_depth &&
@@ -4213,6 +4181,8 @@ static int table_prefix_state(table_filter *tf, mdf_parser_impl *impl)
     }
     if (start == tf->line_len) return TABLE_FILTER_STATE_PREFIX_PRELUDE;
     tf->list_depth = level;
+    tf->quote_prefix = depth;
+    tf->quote_content_indent = depth ? cols : 0;
     return tf->line[start] == '|';
 }
 
@@ -4221,17 +4191,15 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
     mdf_status st;
     mdf_impl *render_impl;
     size_t cols;
+    size_t start;
     const char *content;
     size_t content_len;
 
     render_impl = (mdf_impl *)renderer->impl;
-
+    start = tf->quote_prefix ? skip_container_prefixes(tf->line, tf->line_len, tf->quote_prefix) : 0;
+    content = start ? tf->line + start : tf->line;
+    content_len = tf->line_len - start;
     if (tf->state == 1) {
-        content = tf->line;
-        content_len = tf->line_len;
-        tf->quote_content_indent = 0;
-        tf->quote_prefix = table_quote_content(tf->line, tf->line_len, &content, &content_len);
-        if (tf->quote_prefix) indent_bytes(content, content_len, SIZE_MAX, &tf->quote_content_indent);
         tf->cols = table_count_cells(content, content_len);
         if (!tf->cols) {
             st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, newline);
@@ -4249,14 +4217,8 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
         tf->state = 2;
         return MDF_OK;
     }
-    content = tf->line;
-    content_len = tf->line_len;
-    if (tf->quote_prefix) table_quote_content(tf->line, tf->line_len, &content, &content_len);
     cols = table_count_cells(content, content_len);
     if (tf->state == 2) {
-        const char *header;
-        size_t header_len;
-
         if (cols != tf->cols) {
             st = table_filter_replay_line(ps, impl, renderer, sink, tf->header, tf->header_len, 1);
             if (st == MDF_OK) st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, newline);
@@ -4266,21 +4228,19 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
         }
         st = table_filter_begin(tf, ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
-        header = tf->header;
-        header_len = tf->header_len;
-        if (tf->quote_prefix) table_quote_content(header, header_len, &header, &header_len);
+        if (tf->quote_prefix) {
+            start = skip_container_prefixes(tf->header, tf->header_len, tf->quote_prefix);
+            tf->header_len -= start;
+            tf->retained_bytes -= start;
+            memmove(tf->header, tf->header + start, tf->header_len + 1);
+        }
         tf->state = 3;
         tf->has_header = table_parse_delimiter(tf, content, content_len, cols);
-        if (tf->has_header && tf->quote_prefix) {
-            memmove(tf->header, header, header_len);
-            tf->header[header_len] = '\0';
-            tf->retained_bytes -= tf->header_len - header_len;
-            tf->header_len = header_len;
-        } else if (!tf->has_header) {
+        if (!tf->has_header) {
             tf->cols = cols > TABLE_MAX_COLUMNS ? TABLE_MAX_COLUMNS : cols;
             tf->truncated_columns = cols > TABLE_MAX_COLUMNS;
             memset(tf->align, 0, tf->cols * sizeof(tf->align[0]));
-            if (table_filter_add_row(tf, header, header_len, &tf->header_len) != 0) return MDF_ERROR_NOMEM;
+            if (table_filter_add_row(tf, tf->header, tf->header_len, &tf->header_len) != 0) return MDF_ERROR_NOMEM;
             table_filter_clear_header(tf);
             if (table_filter_add_row(tf, content, content_len, &tf->line_len) != 0) return MDF_ERROR_NOMEM;
             if (render_impl->opts.table_buffer_mode == MDF_TABLE_BUFFER_ROW) {

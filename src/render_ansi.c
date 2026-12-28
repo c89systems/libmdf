@@ -8995,13 +8995,12 @@ static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink, unsigned long
         return 0;
     }
     if (impl->inline_emph_close_count >= 3) return 0;
-    /* With punctuation on both sides, an opening bracket or quote on
-     * either side favours nesting, as in ***see (**$10**) last***.
-     * Whitespace cannot start the payload. After ordinary text the
-     * same run still closes one style, as in ***abc**(def)*. */
-    if (inline_emphasis_punctuation(previous) &&
-        (mdf_unicode_is_opening_punctuation(next) || (next < 128 && ansi_is_quote_char((char)next)) ||
-         (ansi_emphasis_opening_punctuation(impl, previous) && !mdf_unicode_is_whitespace(next))))
+    /* A colon or opening bracket can introduce a symbol-led word,
+     * as in ***Price:**€10** today***. A closing quote after sentence
+     * punctuation still ends a layer, as in ***Wait!**” he said*. */
+    if (inline_emphasis_punctuation(previous) && !mdf_unicode_is_whitespace(next) &&
+        (previous == ':' || previous == 0xff1a || ansi_emphasis_opening_punctuation(impl, previous) ||
+         mdf_unicode_is_opening_punctuation(next) || (next < 128 && ansi_is_quote_char((char)next))))
         return ansi_start_nested_run(impl, sink);
     return ansi_close_triple_part(impl, sink, impl->inline_emph_close_count);
 }
