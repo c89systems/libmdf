@@ -1469,7 +1469,7 @@ static int require_overwrite_frame(const capture *out, const char *body)
     return 0;
 }
 
-static int check_text_margin_rows(int capped)
+static int check_text_rows(int capped, int spaces)
 {
     static const char data[] = "界\314\201A\001\302\200B\n";
     static const char narrow[] = "\033[H        界\314\201\033[0m\r\n         A\033[0m\r\n"
@@ -1478,6 +1478,9 @@ static int check_text_margin_rows(int capped)
                                 "        ^A\033[0m\033[K\r\n      M-^@\033[0m\033[K\r\n         B\033[0m\033[K\r\n";
     static const char wide[] = "\033[H         界\314\201A\033[0m\033[K\r\n         ^A\033[0m\033[K\r\n"
                                "         M-^@\033[0m\r\n         B\033[0m\033[K\r\n";
+    static const char consecutive[] = "12345  abcd\n12345   xyz\n";
+    static const char split[] = "\033[H12345\033[0m\r\n abcd\033[0m\r\n12345\033[0m\r\n  xyz\033[0m\r\n";
+    static const char joined[] = "\033[H12345  abcd\033[0m\033[K\r\n12345   xyz\033[0m\033[K\r\n";
     struct winsize size;
     capture out;
     pid_t pid;
@@ -1486,7 +1489,7 @@ static int check_text_margin_rows(int capped)
 
     memset(&out, 0, sizeof(out));
     memset(&size, 0, sizeof(size));
-    size.ws_col = capped ? 16 : 10;
+    size.ws_col = spaces ? 5 : (capped ? 16 : 10);
     size.ws_row = 7;
     result = -1;
     pid = forkpty(&master, NULL, NULL, &size);
@@ -1497,14 +1500,14 @@ static int check_text_margin_rows(int capped)
         mdf_options opts;
 
         memset(&input, 0, sizeof(input));
-        input.data = data;
-        input.len = sizeof(data) - 1;
-        input.chunk = 1;
+        input.data = spaces ? consecutive : data;
+        input.len = strlen(input.data);
+        input.chunk = spaces > 1 ? 1024 : 1;
         source.userdata = &input;
         source.read = pager_source_read;
         source.seek = pager_source_seek;
         mdf_options_init(&opts);
-        opts.margin_left = 9;
+        opts.margin_left = spaces ? 0 : 9;
         if (capped) {
             opts.width = 12;
             opts.margin_right = 2;
@@ -1512,12 +1515,25 @@ static int check_text_margin_rows(int capped)
         _exit(mdf_pager_seekable_source("margin.txt", &source, &opts, MDF_PAGER_FORMAT_AUTO,
                                          NULL, NULL) == MDF_OK ? 0 : 1);
     }
-    if (wait_for_redraw(master, &out, "M-^@") != 0 ||
-        require_overwrite_frame(&out, capped ? inset : narrow) != 0) goto done;
+    if (wait_for_redraw(master, &out, spaces ? "xyz" : "M-^@") != 0 ||
+        require_overwrite_frame(&out, spaces ? split : (capped ? inset : narrow)) != 0) goto done;
     clear_capture(&out);
     size.ws_col = 13;
-    if (ioctl(master, TIOCSWINSZ, &size) != 0 || wait_for_redraw(master, &out, "M-^@") != 0 ||
-        require_overwrite_frame(&out, capped ? inset : wide) != 0 || write_all(master, "q", 1) != 0) goto done;
+    if (ioctl(master, TIOCSWINSZ, &size) != 0 || wait_for_redraw(master, &out, spaces ? "xyz" : "M-^@") != 0 ||
+        require_overwrite_frame(&out, spaces ? joined : (capped ? inset : wide)) != 0) goto done;
+    if (spaces) {
+        clear_capture(&out);
+        if (write_all(master, "/5  abcd\r", 9) != 0 ||
+            wait_for_redraw(master, &out, "1/1") != 0 ||
+            require_contains(&out, "\033[7m5  abcd\033[27m") != 0) goto done;
+        clear_capture(&out);
+        size.ws_col = 5;
+        if (ioctl(master, TIOCSWINSZ, &size) != 0 ||
+            wait_for_redraw(master, &out, "\033[7m abcd\033[27m") != 0 ||
+            require_contains(&out, "\033[7m5\033[27m") != 0 ||
+            write_all(master, "q", 1) != 0) goto done;
+    }
+    if (write_all(master, "q", 1) != 0) goto done;
     result = wait_for_exit(pid);
     pid = -1;
     if (!terminal_is_cooked(master)) result = -1;
@@ -5100,7 +5116,9 @@ int main(int argc, char **argv)
         (fd = mkstemp(missing_path)) < 0 || close(fd) != 0 || unlink(missing_path) != 0) goto done;
 
     stage = "narrow text margins preserve wide and control glyph rows";
-    if (check_text_margin_rows(0) != 0 || check_text_margin_rows(1) != 0) goto done;
+    if (check_text_rows(0, 0) != 0 || check_text_rows(1, 0) != 0) goto done;
+    stage = "consecutive spaces at the right edge preserve rows and search";
+    if (check_text_rows(0, 1) != 0 || check_text_rows(0, 2) != 0) goto done;
     stage = "overwrite redraw protocol";
     if (check_overwrite_redraws(argv[1]) != 0) goto done;
     stage = "literal word wrapping, raw screen wrapping and Markdown overrides";

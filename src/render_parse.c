@@ -12,7 +12,8 @@ struct parse_state {
     size_t fence_tail_records;
     char fence_tail_byte;
     int fence_close_padding;
-    int fence_quote_len;
+    int fence_quotes;
+    int fence_quote_space;
     int at_line_start;
     int decided;
     int mode;
@@ -3987,7 +3988,7 @@ static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *o
     int quotes;
 
     i = 0;
-    quotes = 0;
+    quotes = ps->fence_quotes;
     for (;;) {
         spaces = 0;
         while (i < ps->prefix_len && ps->prefix[i] == ' ') {
@@ -4012,7 +4013,6 @@ static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *o
             if (i < ps->prefix_len && ps->prefix[i] == ' ') {
                 i++;
             }
-            ps->fence_quote_len = (int)i;
             continue;
         }
         break;
@@ -4118,26 +4118,17 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
 
     ps->mode = impl->in_chart_block ? 8 : 3;
     start = impl->in_chart_block ? chart_skip_container_prefixes(ps->prefix, ps->prefix_len) : 0;
-    /* Only the parser knows which bytes belong to the container.
-     * Keep indentation after its last marker as literal code. */
-    if (impl->in_code_block && ps->fence_quote_len && mdf_renderer_is_builtin(renderer)) {
+    /* The structural markers are counted separately from literal code.
+     * Only a rejected closing fence needs them rendered. */
+    if (ps->fence_quotes) {
         mdf_impl *render;
+        int n;
 
-        render = (mdf_impl *)renderer->impl;
-        start = (size_t)ps->fence_quote_len;
-        if (!render->pre_code_quote_emitted) {
-            char markers[2 * sizeof(ps->prefix)];
-            size_t i;
-            size_t len;
-
-            len = 0;
-            for (i = 0; i < start; i++) {
-                if (ps->prefix[i] != '>') continue;
-                markers[len++] = '>';
-                markers[len++] = ' ';
-            }
-            if (render->in_pre && render->opts.width > 0) render->pre_code_quote_remaining = (int)len;
-            st = emit_fence_text(impl, renderer, sink, markers, len);
+        render = mdf_renderer_is_builtin(renderer) ? (mdf_impl *)renderer->impl : NULL;
+        if (render && !render->pre_code_quote_emitted && render->in_pre && render->opts.width > 0)
+            render->pre_code_quote_remaining = (size_t)ps->fence_quotes * 2;
+        for (n = 0; n < ps->fence_quotes && !(render && render->pre_code_quote_emitted); n++) {
+            st = emit_fence_text(impl, renderer, sink, "> ", 2);
             if (st != MDF_OK) return st;
         }
     }
@@ -5155,7 +5146,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         st = MDF_OK;
         goto reset_line;
     }
-    if (impl->in_code_block && !ps->decided && ps->prefix_len > 0) {
+    if (impl->in_code_block && !ps->decided && (ps->prefix_len || ps->fence_quotes)) {
         if (ps->fence_close_ticks >= impl->fence_ticks) {
             impl->in_code_block = 0;
             ps->mode = 6;
@@ -5481,6 +5472,10 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         }
         return end_line(ps, impl, renderer, sink, 1);
     }
+    if (ps->fence_quote_space) {
+        ps->fence_quote_space = 0;
+        if (c == ' ') return MDF_OK;
+    }
     if (ps->fence_close_ticks > 0) {
         if (!ps->fence_close_padding && c == '`') {
             ps->fence_close_ticks++;
@@ -5511,7 +5506,16 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         int content;
 
         content = fence_content_start(impl, ps, &content_start);
-        if (content == 0) return MDF_OK;
+        if (content == 0) {
+            /* Consume each confirmed marker and its optional separator
+             * as on the opener. Only the next indentation remains pending. */
+            if (impl->in_code_block && c == '>') {
+                ps->fence_quotes++;
+                ps->fence_quote_space = 1;
+                ps->prefix_len = 0;
+            }
+            return MDF_OK;
+        }
         if (content > 0 && ps->prefix[content_start] == '`') {
             ps->fence_close_ticks = 1;
             return MDF_OK;
@@ -6542,7 +6546,7 @@ mdf_status mdf_parser_finish_document(mdf_parser *self, mdf_renderer *renderer, 
         }
         return st;
     }
-    if (state->parse.prefix_len > 0 || state->parse.decided) {
+    if (state->parse.prefix_len || state->parse.fence_quotes || state->parse.decided) {
         st = end_line(&state->parse, impl, renderer, sink, 0);
         if (st != MDF_OK) {
             if (st == MDF_ERROR_NOMEM &&

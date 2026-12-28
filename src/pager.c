@@ -2607,6 +2607,13 @@ static int mdf_pager_wrap_text(mdf_pager_document *doc, const char *src, size_t 
             continue;
         }
         if (src[i] == ' ' && flow->col > 0) {
+            /* No word can fit after a full row. This space is the
+             * searchable break and any following spaces are literal. */
+            if (flow->col >= flow->width) {
+                if (mdf_pager_reflow_chunk(flow, "\n", 1) != 0) return -1;
+                i++;
+                continue;
+            }
             if (mdf_pager_buffer_append_byte(word, ' ') != 0) return -1;
             doc->word_cols = 1;
             doc->word_text_len = 1;

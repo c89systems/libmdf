@@ -5331,6 +5331,44 @@ static int test_table_filter_after_fence(void)
     return fails;
 }
 
+static int test_deep_quoted_fence(void)
+{
+    static const int depths[] = {1, 126, 127, 128, 129, 257};
+    char quote[2 * 257 + 1];
+    char markdown[4 * sizeof(quote) + 60];
+    char expected[2 * sizeof(quote) + 48];
+    mdf_options opts;
+    capture whole;
+    capture fed;
+    int fails;
+    size_t i;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.width = 1200;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    for (i = 0; i < sizeof(depths) / sizeof(depths[0]); i++) {
+        int n;
+
+        for (n = 0; n < depths[i]; n++) memcpy(quote + 2 * n, "> ", 2);
+        quote[2 * n] = '\0';
+        sprintf(markdown, "%s```text\n%s**literal**\n%s``` extra\n%s```\n\n**end**\n",
+                quote, quote, quote, quote);
+        sprintf(expected, "%s**literal**\n%s``` extra\n\nend\n", quote, quote);
+        fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, markdown, 4096, &whole) == MDF_OK &&
+                        !whole.failed, "deep quoted code renders");
+        fails += expect(incremental_capture(&opts, markdown, 1, &fed) == MDF_OK && !fed.failed,
+                        "deep quoted code renders bytewise");
+        fails += expect(whole.out && !strcmp(whole.out, expected), "only a complete quoted fence closes code");
+        fails += expect_capture_writes_equal(&fed, &whole, "fragmentation preserves deep quote decisions");
+        fails += expect_trace_matches_writes(&whole, "deep quote trace");
+        fails += expect_trace_matches_writes(&fed, "deep quote bytewise trace");
+        capture_free(&whole);
+        capture_free(&fed);
+    }
+    return fails;
+}
+
 static int test_long_fence_close(void)
 {
     enum { literal_padding = 330, closing_padding = 66000 };
@@ -12990,6 +13028,11 @@ static int test_inline_token_splits(void)
         {"*a ``b* AT&T`", "a ``b AT&T`\n"},
         {"*a ``b* a\\`*bold*", "a ``b a`bold\n"},
         {"*a ```b* a\\``", "a ```b a``\n"},
+        {"_2*3_*ok* end", "2*3ok end\n"},
+        {"_2*3_**ok** end", "2*3ok end\n"},
+        {"_2*3_*界* end", "2*3界 end\n"},
+        {"_foo *bar_* baz_ end", "foo bar_ baz end\n"},
+        {"__See *foo_* now__ end", "See foo_ now end\n"},
         {"_foo__bar end_ x", "foo__bar end x\n"},
         {"_foo__β end_ x", "foo__β end x\n"},
         {"_foo__β_ end", "foo__β end\n"},
@@ -13750,6 +13793,7 @@ int main(int argc, char **argv)
     fails += test_fenced_diagrams();
     fails += test_table_utf8_boundaries();
     fails += test_quoted_fence_prefixes();
+    fails += test_deep_quoted_fence();
     fails += test_literal_code_token_levels();
     fails += test_repeated_quoted_code();
     fails += test_table_filter_after_fence();

@@ -4976,9 +4976,9 @@ static void ansi_pre_code_note_segment(mdf_impl *impl, const char *segment, size
     if (impl->pre_code_quote_remaining) {
         size_t skip;
 
-        skip = (size_t)impl->pre_code_quote_remaining;
+        skip = impl->pre_code_quote_remaining;
         if (skip > len) skip = len;
-        impl->pre_code_quote_remaining -= (int)skip;
+        impl->pre_code_quote_remaining -= skip;
         if (skip == len) return;
         segment += skip;
         len -= skip;
@@ -5601,12 +5601,14 @@ int ansi_flush_pre_code_buffer(mdf_impl *impl, mdf_sink *sink)
 /* When the quote leaves no room for code, its markers occupy their
  * own row just as they do on the opening line. Never move a separator
  * to the next row or elide code to keep it beside the last marker. */
-static int ansi_pre_code_quote_line(mdf_impl *impl, mdf_sink *sink, const char *text, int len)
+static int ansi_pre_code_quote_line(mdf_impl *impl, mdf_sink *sink)
 {
-    int i;
+    size_t depth;
 
-    for (i = 0; i < len; i++) {
-        if (text[i] != '>') continue;
+    depth = impl->pre_code_quote_remaining / 2;
+    impl->pre_code_quote_remaining = 0;
+    impl->pre_code_quote_emitted = 1;
+    while (depth--) {
         if (impl->ansi_col > 0) {
             if (impl->ansi_col >= impl->opts.width - 1) {
                 if (ansi_write_newline(impl, sink) != 0) return -1;
@@ -9205,6 +9207,28 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
     int left;
 
     marker = impl->ansi_emph_marker_pending;
+    if (impl->ansi_emph_following_stars) {
+        size_t stars;
+        int closes;
+
+        /* After punctuation a star followed by a letter can only open.
+         * In _2*3_*ok* the first star is literal. In _a *b_* c_ the
+         * second star closes the inner span and the underscore is text. */
+        stars = impl->ansi_emph_following_stars;
+        impl->ansi_emph_following_stars = 0;
+        closes = stars >= (size_t)impl->inline_emph_nested_count && inline_emphasis_boundary(next);
+        if (closes) {
+            if (ansi_resolve_matching_marker(impl, sink, '*') != 0) return -1;
+        } else {
+            impl->ansi_emph_marker_pending = 0;
+            impl->inline_emph_close_count = 0;
+            if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0 ||
+                ansi_resume_outer_style(impl, NULL) != 0 ||
+                ansi_emit_emphasis_segment(impl, sink) != 0 ||
+                ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
+        }
+        return ansi_process_text(impl, sink, "***", stars, 0);
+    }
     /* An attached strong span can also be the middle of an identifier.
      * Only its uncommitted first word can still include the two pairs.
      * A separator confirms the inner style in _word__界__ hi_. */
@@ -10443,7 +10467,14 @@ reprocess_inline_char:
                 /* In __See *foo__bar* now__ the right neighbour of the
                  * whole run decides. Keep only a possible closer (at most
                  * three markers including the pending one). */
-                if (c == '_' && impl->ansi_emph_marker_pending == '_' && ansi_nested_identifier_candidate(impl)) {
+                if (c == '*' && impl->ansi_emph_marker_pending == '_' && ansi_nested_identifier_candidate(impl) &&
+                    !impl->inline_emph_parent_count && impl->inline_emph_close_count + 1 == impl->inline_emph_count &&
+                    impl->ansi_emph_following_stars < 3) {
+                    impl->ansi_emph_following_stars++;
+                    break;
+                }
+                if (c == '_' && !impl->ansi_emph_following_stars &&
+                    impl->ansi_emph_marker_pending == '_' && ansi_nested_identifier_candidate(impl)) {
                     if (impl->inline_emph_close_count < 2) impl->inline_emph_close_count++;
                     else if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
                     break;
@@ -12466,10 +12497,8 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
                 /* A structural prefix arrives separately from the code.
                  * Manual CODE_TEXT is literal regardless of token level. */
                 if (impl->pre_code_quote_remaining && !impl->pre_code_len &&
-                    impl->pre_code_quote_remaining >= ansi_pre_code_content_limit(impl)) {
-                    impl->pre_code_quote_remaining = 0;
-                    return ansi_pre_code_quote_line(impl, sink, token->text, (int)token->len);
-                }
+                    impl->pre_code_quote_remaining >= (size_t)ansi_pre_code_content_limit(impl))
+                    return ansi_pre_code_quote_line(impl, sink);
                 return ansi_feed_pre_code(impl, sink, token->text, token->len);
             }
             if (ansi_inline_flush_literal(impl, sink) != 0) return -1;

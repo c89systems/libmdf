@@ -199,6 +199,7 @@ typedef struct mdf_impl {
     int ansi_escape_pending;
     int ansi_construct_overflow;
     char ansi_emph_marker_pending;
+    unsigned char ansi_emph_following_stars;
     unsigned char ansi_emph_left;
     unsigned char ansi_emph_utf8_len;
     char ansi_emph_utf8[4];
@@ -210,7 +211,7 @@ typedef struct mdf_impl {
     size_t pre_code_cap;
     int pre_code_prefix_state;
     int pre_code_quote_emitted;
-    int pre_code_quote_remaining;
+    size_t pre_code_quote_remaining;
     size_t pre_code_scanned;
     size_t pre_code_columns;
     int pre_code_overlong;
