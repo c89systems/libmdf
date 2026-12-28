@@ -118,6 +118,7 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
 static int ansi_resolve_empty_nested_run(mdf_impl *impl, mdf_sink *sink, int boundary);
 static int inline_emphasis_punctuation(unsigned long cp);
 static int inline_emphasis_boundary(unsigned long cp);
+static char ansi_inline_previous(mdf_impl *impl);
 static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink);
 static int ansi_finish_inline_code(mdf_impl *impl, mdf_sink *sink, char next);
 static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim);
@@ -4213,10 +4214,18 @@ static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, unsigned long
         else if (next != '[' && mdf_unicode_is_opening_punctuation(next)) boundary = 0;
         return ansi_resolve_empty_nested_run(impl, sink, boundary);
     }
-    /* A complete nested underscore is still literal before an identifier
-     * character. Classify its neighbour only once the code point is whole. */
-    if (run == impl->inline_emph_nested_count)
+    /* A complete nested underscore can be identifier text. A single
+     * star can still be an operator or wildcard in 2*3 or a file glob. */
+    if (run == impl->inline_emph_nested_count) {
+        if (impl->inline_emph_nested_delim == '*') {
+            char prev;
+
+            prev = ansi_inline_previous(impl);
+            boundary = !((prev == '/' && next == '.') ||
+                         (ascii_is_digit_char(prev) && next >= '0' && next <= '9'));
+        }
         return boundary ? ansi_close_nested_emphasis(impl, sink, 0) : ansi_flush_nested_markers(impl, sink);
+    }
     if (run > impl->inline_emph_nested_count) return 0;
     if (impl->inline_emph_nested_delim != impl->inline_emph_delim || impl->inline_emph_parent_count ||
         impl->inline_emph_nested_count != impl->inline_emph_count + run) {
@@ -8899,9 +8908,12 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
         return ansi_restore_identifier_pair(impl, sink);
     }
     if (marker == '_' && impl->inline_emph_nested_delim == '_' &&
-        impl->inline_emph_nested_count == 1 && impl->inline_emph_nested_close_count == 1) {
-        /* Both underscores are identifier bytes, or the first closes
-         * italics and the parent gets the second (e.g. _world___). */
+        impl->inline_emph_nested_count == 1 && impl->inline_emph_nested_close_count > 0) {
+        int remaining;
+
+        /* One pending marker plus the counted run. Only the right
+         * neighbour separates foo___bar from _world___. */
+        remaining = impl->inline_emph_nested_close_count;
         impl->ansi_emph_marker_pending = 0;
         if (inline_identifier_char(next))
             return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
@@ -8910,9 +8922,8 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
         if ((impl->inline_emph_parent_count ? impl->inline_emph_parent_delim : impl->inline_emph_delim) != marker)
             return ansi_close_nested_emphasis(impl, sink, 1);
         if (ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
-        if (impl->inline_emph_nested_delim == marker)
-            return ansi_inline_emit_streamed_emphasis_char(impl, sink, marker);
-        return ansi_inline_handle_streamed_emphasis_delim(impl, sink, 0);
+        /* Return only possible closers to the enclosing layers. */
+        return ansi_process_text(impl, sink, "______", remaining > 6 ? 6 : (size_t)remaining, 0);
     }
     left = ansi_nested_opener_context(impl);
     if (left != ANSI_EMPH_LEFT_TEXT) {
@@ -9111,15 +9122,12 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
             }
             return 0;
         }
-        if (c == '_' &&
-            c == impl->inline_emph_nested_delim &&
-            impl->inline_emph_nested_close_count == 0 &&
-            (impl->word.len > 0 || impl->ansi_prev_char != 0)) {
-            impl->inline_emph_nested_close_count++;
-            return 0;
-        }
         if (c == impl->inline_emph_nested_delim) {
             impl->inline_emph_nested_close_count++;
+            if (impl->inline_emph_nested_close_count == 1 &&
+                ((c == '_' && (impl->word.len || impl->ansi_prev_char)) ||
+                 (c == '*' && impl->inline_emph_nested_count == 1 &&
+                  (ansi_inline_previous(impl) == '/' || ascii_is_digit_char(ansi_inline_previous(impl)))))) return 0;
             if (impl->inline_emph_nested_close_count >= impl->inline_emph_nested_count)
                 return ansi_close_nested_emphasis(impl, sink, 1);
             return 0;
@@ -10061,6 +10069,12 @@ reprocess_inline_char:
             if (impl->ansi_emph_marker_pending) {
                 int left;
 
+                if (c == '_' && impl->ansi_emph_marker_pending == '_' && impl->inline_emph_nested_delim == '_' &&
+                    impl->inline_emph_nested_count == 1 && impl->inline_emph_nested_close_count > 0) {
+                    if (impl->inline_emph_nested_close_count < (int)MDF_WORD_FILE_MAX)
+                        impl->inline_emph_nested_close_count++;
+                    break;
+                }
                 left = ansi_nested_opener_context(impl);
                 if (left == ANSI_EMPH_LEFT_PUNCT && c == impl->ansi_emph_marker_pending &&
                     c == impl->inline_emph_nested_delim &&

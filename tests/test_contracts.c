@@ -3015,6 +3015,9 @@ static int test_wrap_progress(void)
         {"*hello*", "hello"}, {"**a界́b**", "a界́b"}, {"one!two", "one!two"},
         {"abc", "abc"}, {"[abc](x)", "abc"}, {"a界c", "a界c"},
         {"**_foo__bar__baz_** next", "foo__bar__baznext"},
+        {"**_foo___bar_** next", "foo___barnext"},
+        {"__see _foo____β___ next", "seefoo____βnext"},
+        {"__*src/*.c*__ next", "src/*.cnext"}, {"__*2*3=6*__ next", "2*3=6next"},
         {"**see _foo__bar__baz_ more** next", "seefoo__bar__bazmorenext"},
         {"*see _foo__bar__baz_ more* next", "seefoo__bar__bazmorenext"},
         {"__see _foo__bar__baz___ next", "seefoo__bar__baznext"},
@@ -4998,6 +5001,10 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "**a**é*x*", "aéx");
     fails += test_styled_word_limits(opts, "_foo__β__baz_", "foo__β__baz");
     fails += test_styled_word_limits(opts, "**_foo__bar__baz_**", "foo__bar__baz");
+    fails += test_styled_word_limits(opts, "**_foo___bar_**", "foo___bar");
+    fails += test_styled_word_limits(opts, "**_foo________bar_**", "foo________bar");
+    fails += test_styled_word_limits(opts, "__*src/*.c*__", "src/*.c");
+    fails += test_styled_word_limits(opts, "__*2*3=6*__", "2*3=6");
     fails += test_styled_word_limits(opts, "___abc_123_def___", "abc_123_def");
     fails += test_styled_word_limits(opts, "**Note:***important*", "Note:important");
     fails += test_styled_word_limits(opts, "**Note:****bold**", "Note:bold");
@@ -11874,6 +11881,16 @@ static int test_html_inline_boundaries(void)
         fails += expect(count_text(cap.out, "&gt;") == 3 && count_text(cap.out, "class=\"mdf-prefix\"") == 3 &&
                         strstr(cap.out, ">code</span>") && strstr(cap.out, ">more</span>"),
                         "each quoted code line has one structural marker");
+        capture_free(&cap);
+        fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                        "**_foo___bar_** next\n\n__*2*3=6*__ next\n\n__*src/*.c*__ next\n\n",
+                        fragments[i], &cap) == MDF_OK, "nested literal markers render");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">foo___bar</span>",
+                                 "identifier remains in both styles across a long underscore run");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">2*3=6</span>",
+                                 "operator remains in both styles");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">src/*.c</span>",
+                                 "file glob remains in both styles");
         capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, input, fragments[i], &cap) == MDF_OK,
                         "HTML quote and inline transitions render");
