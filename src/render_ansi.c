@@ -10712,15 +10712,12 @@ ansi_case5_reprocess:
                 goto ansi_case5_reprocess;
             }
 ansi_case5_content:
-            /* In __snake_case__ a single underscore is too short to
-             * close the span and cannot open one between identifier
-             * characters. After identifier text inside strong emphasis,
-             * no UTF-8 neighbour can extend the run or make it an opener.
-             * In __hello _world___ it follows a space.
-             * A complete closer (_c_suffix) keeps its suffix rule. */
+            /* After identifier text a lone underscore cannot open
+             * emphasis. Only a second underscore can close strong.
+             * Triple emphasis also permits a partial closer. */
             if (impl->inline_emph_close_count == 1 && impl->inline_emph_count > 1 &&
                 impl->inline_emph_delim == '_' && !impl->inline_emph_nested_delim &&
-                (ascii_is_alnum_char(c) || (impl->inline_emph_count == 2 && (unsigned char)c >= 0x80)) &&
+                (impl->inline_emph_count == 2 ? c != '_' : ascii_is_alnum_char(c)) &&
                 ansi_emphasis_has_content(impl) &&
                 inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
                 impl->inline_emph_close_count = 0;

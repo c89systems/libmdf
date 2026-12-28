@@ -1440,6 +1440,7 @@ static int test_line_boundaries(void)
         {"é", "é"}, {"<https://x>", "https://x"}
     };
     static const char *const blocks[] = {"", "- next\n", "# next\n", "\nnext\n"};
+    static const char *const rules[] = {"---", "----", "***", "****", "___", "____"};
     static const mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
     static const int widths[] = {32, 40, 80};
     mdf_options opts;
@@ -1458,7 +1459,13 @@ static int test_line_boundaries(void)
         opts.width = widths[w];
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
-            if (check_line_boundary(&opts, "1. p\n   1. c\n   1. d\n1. n\n   1. e",
+            if (check_line_boundary(&opts, "plain\n---\nworld", "plain\n\nworld\n") ||
+                check_line_boundary(&opts, "> - item\n  ---\nworld", "> - item\nworld\n") ||
+                check_line_boundary(&opts, "> - item\n> ---\n> next", "> - item --- next\n") ||
+                check_line_boundary(&opts, "> - item\n--\nworld", "> - item -- world\n") ||
+                check_line_boundary(&opts, "> - item\n---word\nworld", "> - item ---word world\n") ||
+                check_line_boundary(&opts, "> - item\n**bold**\nworld", "> - item bold world\n") ||
+                check_line_boundary(&opts, "1. p\n   1. c\n   1. d\n1. n\n   1. e",
                                            "1. p\n  1. c\n  2. d\n2. n\n  1. e\n") ||
                 check_line_boundary(&opts, "7) a\n   2) b\n      3) c\n   2) d\n7) e\n",
                                            "7) a\n  2) b\n    3) c\n  3) d\n8) e\n") ||
@@ -1559,6 +1566,11 @@ static int test_line_boundaries(void)
                         if (check_line_boundary(&opts, input, expected)) return 1;
                     }
                     if (!pad) continue;
+                    sprintf(expected, "%s%sitem\nworld\n", quotes[q], items[i]);
+                    for (n = 0; n < sizeof(rules) / sizeof(rules[0]); n++) {
+                        sprintf(input, "%s%sitem\n%s\nworld\n", quotes[q], items[i], rules[n]);
+                        if (check_line_boundary(&opts, input, expected)) return 1;
+                    }
                     for (n = 0; n < sizeof(blocks) / sizeof(blocks[0]); n++) {
                         sprintf(input, "%s%sabc  \n%s", quotes[q], items[i], blocks[n]);
                         sprintf(expected, "%s%sabc\n%s", quotes[q], items[i], blocks[n]);
@@ -4481,6 +4493,8 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "**a*b*c**defg", "abcdefg");
     fails += test_styled_word_limits(opts, "**a*b*c**!", "abc!");
     fails += test_styled_word_limits(opts, "__snake_case__", "snake_case");
+    fails += test_styled_word_limits(opts, "__foo_.txt__", "foo_.txt");
+    fails += test_styled_word_limits(opts, "__β_.txt__", "β_.txt");
     fails += test_styled_word_limits(opts, "_c_suffix", "csuffix");
     fails += test_styled_word_limits(opts, "**a**é界x", "aé界x");
     fails += test_styled_word_limits(opts, "a**😀**xyz", "a😀xyz");
@@ -13511,6 +13525,12 @@ static int test_inline_token_splits(void)
         {"__foo_β__ now", "foo_β now\n"},
         {"__中_β__ now", "中_β now\n"},
         {"__foo_。__ now", "foo_。 now\n"},
+        {"__foo_.txt__ end", "foo_.txt end\n"},
+        {"__β_。txt__ end", "β_。txt end\n"},
+        {"__β_.txt__ end", "β_.txt end\n"},
+        {"__file foo_/bar__ end", "file foo_/bar end\n"},
+        {"__file foo_!__ end", "file foo_! end\n"},
+        {"__foo_`ab`__ end", "foo_ab end\n"},
         {"__foo_\302\240bar__ now", "foo_\302\240bar now\n"},
         {"__See _“hi”___ end", "See “hi” end\n"},
         {"**f**(_ name: Int) after", "f(_ name: Int) after\n"},

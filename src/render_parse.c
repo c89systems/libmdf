@@ -18,9 +18,7 @@ struct parse_state {
     int decided;
     int mode;
     int heading_level;
-    int thematic_possible;
-    char thematic_char;
-    int thematic_count;
+    size_t thematic_count;
     int list_task_probe;
     int list_item_start_pending;
     int pending_task_space;
@@ -94,7 +92,6 @@ static void parse_reset_line(parse_state *ps, mdf_parser_impl *impl)
     memset(ps, 0, sizeof(*ps));
     ps->pending_soft_space = pending_soft_space;
     ps->at_line_start = 1;
-    ps->thematic_possible = 1;
 }
 
 static int ascii_lower_char(int c)
@@ -5018,12 +5015,12 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         ps->prefix_len = 0;
         impl->pending_bare_quote_blank_depth = 1;
         st = MDF_OK;
-    } else if (!ps->decided && ps->thematic_possible && ps->thematic_count >= 3) {
+    } else if (!ps->decided && ps->thematic_count >= 3) {
         ps->immediate_spaces_len = 0;
         st = end_block_lists(impl, ps, renderer, sink);
         if (st != MDF_OK) return st;
-        ps->pending_soft_space = 0;
-        ps->prefix_len = 0;
+        st = finish_block_paragraph(ps, impl, renderer, sink);
+        if (st != MDF_OK) return st;
         st = render_emit(renderer, sink, MDF_TOKEN_THEMATIC_BREAK, NULL, 0, 0);
         impl->prev_quote_depth = 0;
     } else if (!ps->decided && prefix_all_blank(ps)) {
@@ -5440,6 +5437,15 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         st = flush_pending_quote_prefix(ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
     }
+    /* An explicit quote or a list continuation owns its literal
+     * markers. Only a block-level rule can interrupt a lazy quote.
+     * Count the whole retained run, including a possible first bullet. */
+    if (!final && !ps->quote_depth && marker_visual_indent < 4 &&
+        (c == '-' || c == '*' || c == '_') && c == ps->prefix[i] &&
+        !list_container(impl, 0, marker_visual_indent)->content) {
+        ps->thematic_count = ps->prefix_len - i;
+        return MDF_OK;
+    }
     /* Only plain text inherits a lazy quote. A fence needs the previous
      * depth until finish_block_paragraph closes that block. */
     if (impl->prev_quote_depth && !ps->quote_depth && (!i || i < list->content)) {
@@ -5542,22 +5548,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         return render_emit(renderer, sink, MDF_TOKEN_HEADING_START, NULL, 0, hashes);
     }
     if (marker > 0) return start_list_item(ps, impl, renderer, sink, i, (size_t)marker);
-    if (marker < 0 && ps->prefix[i] != '-' && ps->prefix[i] != '*') return MDF_OK;
-    if (!final && ps->thematic_possible) {
-        if (ps->thematic_char == 0 && (c == '-' || c == '*' || c == '_')) {
-            ps->thematic_char = c;
-            ps->thematic_count = 1;
-            return MDF_OK;
-        }
-        if (ps->thematic_char != 0 && c == ps->thematic_char) {
-            ps->thematic_count++;
-            return MDF_OK;
-        }
-        if (ps->thematic_char == 0 && (c == ' ' || c == '\t')) {
-            return MDF_OK;
-        }
-        ps->thematic_possible = 0;
-    }
+    if (marker < 0) return MDF_OK;
     ps->decided = 1;
     if (impl->list_boundary == LIST_SOFT_BREAK) {
         ps->pending_soft_space = 1;
@@ -5781,7 +5772,6 @@ static parser_stream_state *parser_stream_state_get(mdf_parser *self, int create
     state->frontmatter.allocator = &impl->allocator;
     table_filter_init(&state->tables, &impl->allocator);
     state->parse.at_line_start = 1;
-    state->parse.thematic_possible = 1;
     impl->stream_state = state;
     return state;
 }
