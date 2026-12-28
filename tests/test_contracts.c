@@ -5766,6 +5766,8 @@ static int test_quoted_fence_prefixes(void)
         {"> ```\n>   > hello\n> world\n> ```\n", ">   > hello\n> world\n", 3},
         {"> ```\n> > hello\n> > world\n> ```\n", "> > hello\n> > world\n", 4},
         {"> a\n>     alpha\n>     beta\n", "> a\n> alpha\n> beta\n", 3},
+        {"  > ```\n  > hello\n   > hello\n  > ```\n", "> hello\n> hello\n", 2},
+        {"  > ```\n  >   hello\n >   hello\n  > ```\n", ">   hello\n>   hello\n", 2},
         {">     > hello\n", "> > hello\n", 2}
     };
     static const int widths[] = {12, 20, 80};
@@ -5810,9 +5812,56 @@ static int test_quoted_fence_prefixes(void)
     return fails;
 }
 
+static int test_literal_code_token_levels(void)
+{
+    static const char *const text[] = {"abcdef", "> code", "界xyz"};
+    static const int levels[] = {0, 1, 2, 6, 9};
+    mdf_options opts;
+    mdf_sink sink;
+    capture cap;
+    size_t i;
+    size_t j;
+    int fails;
+
+    fails = 0;
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.width = 6;
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    for (i = 0; i < sizeof(text) / sizeof(text[0]); i++) {
+        for (j = 0; j < sizeof(levels) / sizeof(levels[0]); j++) {
+            mdf *inst;
+            mdf_token code[] = {
+                {MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0},
+                {MDF_TOKEN_CODE_TEXT, NULL, 0, 0},
+                {MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0}
+            };
+            size_t k;
+
+            code[1].text = text[i];
+            code[1].len = strlen(text[i]);
+            code[1].level = levels[j];
+            memset(&cap, 0, sizeof(cap));
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return 1;
+            for (k = 0; k < sizeof(code) / sizeof(code[0]); k++)
+                fails += expect(mdf_write_token(inst, &code[k], &sink) == MDF_OK, text[i]);
+            fails += expect(mdf_finish(inst, &sink) == MDF_OK && cap.out_len == code[1].len + 1 &&
+                            !memcmp(cap.out, text[i], code[1].len) && cap.out[code[1].len] == '\n',
+                            "manual code token level cannot remove literal bytes");
+            fails += expect_trace_matches_writes(&cap, text[i]);
+            capture_free(&cap);
+            inst->destroy(inst);
+        }
+    }
+    return fails;
+}
+
 static int test_repeated_quoted_code(void)
 {
-    static const char *const quotes[] = {"> ", "> > "};
+    static const char *const quotes[] = {"> ", "> > ", "  > ", "  >   > "};
     static const char *const lines[] = {"one.two.three.four", "foo", "aaaaaaaaaaaaaa",
                                        "     abc/def", "a.界界/xyz", "> one.two.three.four"};
     mdf_options opts;
@@ -13701,6 +13750,7 @@ int main(int argc, char **argv)
     fails += test_fenced_diagrams();
     fails += test_table_utf8_boundaries();
     fails += test_quoted_fence_prefixes();
+    fails += test_literal_code_token_levels();
     fails += test_repeated_quoted_code();
     fails += test_table_filter_after_fence();
     fails += test_long_fence_close();

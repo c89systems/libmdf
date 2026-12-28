@@ -4118,13 +4118,31 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
 
     ps->mode = impl->in_chart_block ? 8 : 3;
     start = impl->in_chart_block ? chart_skip_container_prefixes(ps->prefix, ps->prefix_len) : 0;
-    /* Keep the raw code line intact. The built-in renderer may have
-     * already emitted the opening quote. Identify only its source bytes,
-     * excluding literal > characters and spaces in the code itself. */
-    if (impl->in_code_block && ps->fence_quote_len && mdf_renderer_is_builtin(renderer))
-        st = render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, ps->prefix, ps->prefix_len, ps->fence_quote_len);
-    else
-        st = emit_fence_text(impl, renderer, sink, ps->prefix + start, ps->prefix_len - start);
+    /* Only the parser knows which bytes belong to the container.
+     * Keep indentation after its last marker as literal code. */
+    if (impl->in_code_block && ps->fence_quote_len && mdf_renderer_is_builtin(renderer)) {
+        mdf_impl *render;
+
+        render = (mdf_impl *)renderer->impl;
+        start = (size_t)ps->fence_quote_len;
+        if (!render->pre_code_quote_emitted) {
+            char markers[2 * sizeof(ps->prefix)];
+            size_t i;
+            size_t len;
+
+            len = 0;
+            for (i = 0; i < start; i++) {
+                if (ps->prefix[i] != '>') continue;
+                markers[len++] = '>';
+                markers[len++] = ' ';
+            }
+            if (render->in_pre && render->opts.width > 0) render->pre_code_quote_remaining = (int)len;
+            st = emit_fence_text(impl, renderer, sink, markers, len);
+            if (st != MDF_OK) return st;
+        }
+    }
+    st = start < ps->prefix_len ? emit_fence_text(impl, renderer, sink, ps->prefix + start,
+                                                   ps->prefix_len - start) : MDF_OK;
     if (st == MDF_OK && ps->fence_tail_len > 0) {
         st = replay_fence_tail(ps, impl, renderer, sink);
     }

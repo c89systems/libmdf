@@ -7974,6 +7974,51 @@ static int ansi_store_pending_inline_code(mdf_impl *impl,
     return 0;
 }
 
+static size_t ansi_first_code_columns(const char *code, size_t len)
+{
+    size_t off;
+    size_t columns;
+
+    off = columns = 0;
+    while (off < len) {
+        unsigned long cp;
+        size_t adv;
+
+        adv = utf8_decode_codepoint(code + off, len - off, &cp);
+        if (!adv) break;
+        columns += utf8_display_width(cp);
+        off += adv;
+        if (ansi_inline_code_delim(cp)) break;
+    }
+    return columns;
+}
+
+/* A separator is decided against the same visible prefix on the
+ * initial layout and on a resize while code is still pending. */
+static int ansi_prepare_code_space(mdf_impl *impl, mdf_sink *sink, const char *code, size_t len, int *leading)
+{
+    size_t paren;
+
+    paren = impl->inline_outer_paren_pending ? 1 : 0;
+    if (ansi_line_has_only_list_prefix(impl))
+        return ansi_flush_pending_space_only_for(impl, sink, paren + ansi_first_code_columns(code, len));
+    if (impl->ansi_pending_space && impl->opts.width > 0 && impl->ansi_col > 0 &&
+        (impl->ansi_active_inline_style == NULL || ansi_active_inline_style_is_code(impl)) &&
+        !ansi_word_contains_byte(code, len, ' ')) {
+        size_t cols;
+
+        cols = visible_cols(code, len);
+        if (cols >= 8 && ansi_word_fits_here(impl, paren + cols, 1)) {
+            *leading = 1;
+            impl->ansi_pending_space = 0;
+            impl->ansi_pending_space_no_split = 0;
+            impl->ansi_pending_space_plain = 0;
+            return 0;
+        }
+    }
+    return ansi_flush_pending_space_for(impl, sink, paren ? 1 + ansi_first_code_columns(code, len) : len);
+}
+
 static int ansi_capture_inline_code_wrapped(mdf_impl *impl,
                                             const char *code,
                                             size_t code_len,
@@ -7998,47 +8043,7 @@ static int ansi_capture_inline_code_wrapped(mdf_impl *impl,
     impl->opts.write_trace.emit = NULL;
     if (recompute_placement && impl->ansi_pending_space) {
         leading_space = 0;
-        if (!ansi_line_has_only_list_prefix(impl) &&
-            (impl->ansi_active_inline_style == NULL || ansi_active_inline_style_is_code(impl)) &&
-            !ansi_word_contains_byte(code, code_len, ' ') &&
-            visible_cols(code, code_len) >= 8 &&
-            impl->opts.width > 0 &&
-            impl->ansi_col > 0 &&
-            impl->ansi_col + 1 + (int)visible_cols(code, code_len) <= impl->opts.width) {
-            leading_space = 1;
-            impl->ansi_pending_space = 0;
-            impl->ansi_pending_space_no_split = 0;
-            impl->ansi_pending_space_plain = 0;
-        } else if (ansi_line_has_only_list_prefix(impl)) {
-            size_t first_segment_len;
-
-            first_segment_len = 0;
-            while (first_segment_len < code_len) {
-                unsigned long cp;
-                size_t adv;
-
-                adv = utf8_decode_codepoint(code + first_segment_len,
-                                            code_len - first_segment_len,
-                                            &cp);
-                if (adv == 0) {
-                    break;
-                }
-                first_segment_len += adv;
-                if (ansi_inline_code_delim(cp)) {
-                    break;
-                }
-            }
-            if (ansi_flush_pending_space_only_for(impl,
-                                                  &capture_sink,
-                                                  visible_cols(code, first_segment_len)) != 0) {
-                impl->opts.write_trace = saved_trace;
-                if (pending.oom) {
-                    mdf_impl_mark_oom(impl);
-                }
-                ansi_pending_emit_clear(impl);
-                return -1;
-            }
-        } else if (ansi_flush_pending_space_for(impl, &capture_sink, code_len) != 0) {
+        if (ansi_prepare_code_space(impl, &capture_sink, code, code_len, &leading_space) != 0) {
             impl->opts.write_trace = saved_trace;
             if (pending.oom) {
                 mdf_impl_mark_oom(impl);
@@ -8058,15 +8063,20 @@ static int ansi_capture_inline_code_wrapped(mdf_impl *impl,
         ansi_update_visible_output_state(impl, " ", 1);
     }
     if (impl->inline_outer_paren_pending) {
-        if (ansi_pending_emit_append(impl, "(", 1) != 0) {
+        /* The opening parenthesis belongs with the first code segment.
+         * Use the same placement on a resize before the sink write. */
+        if ((impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
+             !ansi_word_fits_here(impl, 1 + ansi_first_code_columns(code, code_len), 0) &&
+             ansi_emit_newline(impl, &capture_sink) != 0) ||
+            ansi_ensure_left_margin(impl, &capture_sink) != 0 ||
+            ansi_pending_emit_append(impl, "(", 1) != 0) {
             impl->opts.write_trace = saved_trace;
             mdf_impl_mark_oom(impl);
             ansi_pending_emit_clear(impl);
             return -1;
         }
-        if (!leading_space) {
-            impl->ansi_pending_emit_offsets_len = 0;
-        }
+        /* Join only the parenthesis to the code, retaining any wrap. */
+        if (!leading_space) impl->ansi_pending_emit_offsets_len--;
         ansi_update_visible_output_state(impl, "(", 1);
         impl->inline_outer_paren_pending = 0;
     }
@@ -8272,44 +8282,7 @@ static int ansi_inline_emit_code(mdf_impl *impl, mdf_sink *sink)
         ansi_capture_pending_state(impl, &pending_code_state);
     }
     if (!had_word && use_wrapped_code) {
-        if (impl->ansi_pending_space &&
-            !ansi_line_has_only_list_prefix(impl) &&
-            (impl->ansi_active_inline_style == NULL || ansi_active_inline_style_is_code(impl)) &&
-            !ansi_word_contains_byte(code, code_len, ' ') &&
-            visible_cols(code, code_len) >= 8 &&
-            impl->opts.width > 0 &&
-            impl->ansi_col > 0 &&
-            impl->ansi_col + 1 + (int)visible_cols(code, code_len) <= impl->opts.width) {
-            capture_leading_space = 1;
-            impl->ansi_pending_space = 0;
-            impl->ansi_pending_space_no_split = 0;
-            impl->ansi_pending_space_plain = 0;
-        } else if (ansi_line_has_only_list_prefix(impl)) {
-            size_t first_segment_len;
-
-            first_segment_len = 0;
-            while (first_segment_len < code_len) {
-                unsigned long cp;
-                size_t adv;
-
-                adv = utf8_decode_codepoint(code + first_segment_len,
-                                            code_len - first_segment_len,
-                                            &cp);
-                if (adv == 0) {
-                    break;
-                }
-                first_segment_len += adv;
-                if (ansi_inline_code_delim(cp)) {
-                    break;
-                }
-            }
-            if (ansi_flush_pending_space_only_for(impl, sink,
-                                                  visible_cols(code, first_segment_len)) != 0) {
-                return -1;
-            }
-        } else if (ansi_flush_pending_space_for(impl, sink, code_len) != 0) {
-            return -1;
-        }
+        if (ansi_prepare_code_space(impl, sink, code, code_len, &capture_leading_space) != 0) return -1;
     } else if (!had_word && ansi_flush_pending_space_for(impl, sink, code_len) != 0) {
         return -1;
     }
@@ -10244,6 +10217,7 @@ reprocess_inline_char:
                     (c == '`' && !impl->inline_code_recovering))) {
                     if (ansi_emit_emphasis_before_suffix(impl, sink, '(') != 0 ||
                         ansi_resolve_pending_punctuation(impl, sink, '(', 0) < 0) return -1;
+                    if (c == '`' && ansi_emit_pending_style_reset(impl, sink) != 0) return -1;
                 }
                 if (c == '[' && !literal_brackets) {
                     impl->inline_outer_paren_candidate = 0;
@@ -12488,23 +12462,14 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
             impl->in_paragraph = 1;
         }
         if (token->type == MDF_TOKEN_CODE_TEXT) {
-            mdf_token content;
-
-            if (impl->in_pre && token->level > 0 && (size_t)token->level <= token->len) {
-                if (!impl->pre_code_quote_emitted && impl->opts.width > 0 &&
-                    token->level >= ansi_pre_code_content_limit(impl)) {
-                    if (ansi_pre_code_quote_line(impl, sink, token->text, token->level) != 0) return -1;
-                    impl->pre_code_quote_emitted = 1;
-                }
-                if (impl->pre_code_quote_emitted) {
-                    content = *token;
-                    content.text += token->level;
-                    content.len -= (size_t)token->level;
-                    if (!content.len) return 0;
-                    token = &content;
-                } else impl->pre_code_quote_remaining = token->level;
-            }
             if (impl->in_pre && impl->opts.width > 0) {
+                /* A structural prefix arrives separately from the code.
+                 * Manual CODE_TEXT is literal regardless of token level. */
+                if (impl->pre_code_quote_remaining && !impl->pre_code_len &&
+                    impl->pre_code_quote_remaining >= ansi_pre_code_content_limit(impl)) {
+                    impl->pre_code_quote_remaining = 0;
+                    return ansi_pre_code_quote_line(impl, sink, token->text, (int)token->len);
+                }
                 return ansi_feed_pre_code(impl, sink, token->text, token->len);
             }
             if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
