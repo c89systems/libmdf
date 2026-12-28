@@ -1418,122 +1418,6 @@ static int table_nbsp_entity_len(const char *s, size_t len)
     return 0;
 }
 
-static int table_cell_needs_autolink_close(const char *src, size_t len)
-{
-    size_t i;
-    size_t ticks;
-    int escape;
-    int in_code;
-    int link_text_depth;
-    int link_url_depth;
-    int link_url_quote;
-    int pending_link_close;
-    int in_autolink;
-
-    escape = 0;
-    in_code = 0;
-    link_text_depth = 0;
-    link_url_depth = 0;
-    link_url_quote = 0;
-    pending_link_close = 0;
-    in_autolink = 0;
-    i = 0;
-    while (i < len) {
-        if (escape) {
-            escape = 0;
-            i++;
-            continue;
-        }
-        if (src[i] == '\\') {
-            escape = 1;
-            i++;
-            continue;
-        }
-        if (in_code) {
-            if (src[i] == '`') {
-                ticks = table_count_backtick_run(src + i, len - i);
-                if (ticks == 1) {
-                    in_code = 0;
-                }
-                i += ticks;
-                continue;
-            }
-            i++;
-            continue;
-        }
-        if (src[i] == '`') {
-            ticks = table_count_backtick_run(src + i, len - i);
-            if (ticks == 1) {
-                in_code = 1;
-            }
-            i += ticks;
-            continue;
-        }
-        if (in_autolink) {
-            if (src[i] == '>') {
-                in_autolink = 0;
-            } else if (src[i] == ' ' || src[i] == '\t' || src[i] == '\n' || src[i] == '\r') {
-                in_autolink = 0;
-            }
-            i++;
-            continue;
-        }
-        if (link_url_depth > 0) {
-            if (link_url_quote != 0) {
-                if (src[i] == link_url_quote) {
-                    link_url_quote = 0;
-                }
-                i++;
-                continue;
-            }
-            if (src[i] == '"' || src[i] == '\'') {
-                link_url_quote = (unsigned char)src[i];
-                i++;
-                continue;
-            }
-            if (src[i] == '(') {
-                link_url_depth++;
-            } else if (src[i] == ')') {
-                link_url_depth--;
-            }
-            i++;
-            continue;
-        }
-        if (link_text_depth > 0) {
-            if (src[i] == '[') {
-                link_text_depth++;
-            } else if (src[i] == ']') {
-                link_text_depth--;
-                if (link_text_depth == 0) {
-                    pending_link_close = 1;
-                }
-            }
-            i++;
-            continue;
-        }
-        if (pending_link_close) {
-            pending_link_close = 0;
-            if (src[i] == '(') {
-                link_url_depth = 1;
-                i++;
-                continue;
-            }
-        }
-        if (src[i] == '[') {
-            link_text_depth = 1;
-            i++;
-            continue;
-        }
-        if (src[i] == '<') {
-            in_autolink = 1;
-            i++;
-            continue;
-        }
-        i++;
-    }
-    return in_autolink;
-}
-
 static int table_copy_cell_markdown(mdf_allocator *allocator, const char *src, size_t len, char **out, size_t *out_len)
 {
     char *buf;
@@ -1598,12 +1482,6 @@ static int table_copy_cell_markdown(mdf_allocator *allocator, const char *src, s
         }
         buf[0] = '\0';
         cap = 1;
-    }
-    if (table_cell_needs_autolink_close(buf, dst_len)) {
-        if (table_buf_append(allocator, &buf, &dst_len, &cap, ">", 1) != 0) {
-            mdf_free_mem(allocator, buf, cap);
-            return -1;
-        }
     }
     *out = buf;
     *out_len = dst_len;
@@ -3325,7 +3203,7 @@ static int table_available_width(mdf_impl *impl, table_filter *tf)
         return impl->opts.width;
     }
     prefix_width = impl->opts.margin_left + (int)tf->indent_prefix;
-    prefix_width += 2 * tf->quote_prefix + impl->quote_gap_cols + (int)tf->quote_content_indent;
+    prefix_width += 2 * tf->quote_prefix + mdf_quote_gap_columns(impl) + (int)tf->quote_content_indent;
     if (prefix_width >= impl->opts.width) {
         return 1;
     }
@@ -3825,12 +3703,10 @@ static size_t set_quote_gaps(mdf_parser_impl *impl, mdf_renderer *renderer, int 
             total += level->padding;
         }
     }
-    if (total && !quote_padding(renderer, depth, total + list_container(impl, 0, SIZE_MAX)->padding)) {
-        if (render) render->quote_gaps = 0;
-        total = 0;
-    }
-    if (render) render->quote_gap_cols = (int)total;
-    return total;
+    if (!render) return total;
+    render->quote_gap_cols = (int)total;
+    render->quote_gap_min_width = total ? 2 * depth + (int)total + list_container(impl, 0, SIZE_MAX)->padding + 1 : 0;
+    return mdf_quote_gap_columns(render);
 }
 
 /* The second matching row confirms a block, independently of when
@@ -3913,12 +3789,20 @@ static void table_filter_reset_candidate(table_filter *tf)
     tf->state = 0;
 }
 
+/* Compact nested markers and leading pipes are unambiguous in table
+ * prefixes. A comparison such as >=5 is cell text. */
+static int table_quote_follower(char c)
+{
+    return c == ' ' || c == '\t' || c == '>' || c == '|';
+}
+
 static size_t skip_container_prefixes(const char *line, size_t len)
 {
     size_t i;
 
     i = table_trim_left(line, 0, len);
-    while (i < len && line[i] == '>') i = table_trim_left(line, i + 1, len);
+    while (i + 1 < len && line[i] == '>' && table_quote_follower(line[i + 1]))
+        i = table_trim_left(line, i + 1, len);
     return i;
 }
 
@@ -4279,6 +4163,21 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
     return MDF_OK;
 }
 
+/* A comparison and a quote share their first byte. Only consume a
+ * marker after seeing its neighbour. A negative count means cell text. */
+static int table_row_changes_depth(table_filter *tf, char ch)
+{
+    if (tf->remaining_quotes < 0 || ch == '\n') return 0;
+    if (tf->line_len && tf->line[tf->line_len - 1] == '>' && table_quote_follower(ch)) {
+        if (!tf->remaining_quotes) return 1;
+        tf->remaining_quotes--;
+    }
+    if (ch == '>' || ch == ' ' || ch == '\t' || ch == '\r') return 0;
+    if (tf->remaining_quotes) return 1;
+    tf->remaining_quotes = -1;
+    return 0;
+}
+
 static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, const char *buf, size_t n)
 {
     size_t i;
@@ -4304,14 +4203,9 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
     }
     for (i = 0; i < n; i++) {
         ch = buf[i];
-        /* A missing or extra quote marker settles the previous table
-         * at this byte, before charging any of the new row's content. */
-        if ((tf->state == 2 || tf->state == 3) && tf->remaining_quotes >= 0 &&
-            ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
-            if ((ch == '>') != (tf->remaining_quotes > 0)) {
-                st = table_filter_end(tf, ps, impl, renderer, sink, 1);
-                if (st != MDF_OK) return st;
-            } else tf->remaining_quotes--;
+        if ((tf->state == 2 || tf->state == 3) && table_row_changes_depth(tf, ch)) {
+            st = table_filter_end(tf, ps, impl, renderer, sink, 1);
+            if (st != MDF_OK) return st;
         }
         if (tf->state && tf->state != TABLE_FILTER_STATE_PREFIX_PRELUDE) {
             if (ch == '\n') {

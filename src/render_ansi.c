@@ -2284,8 +2284,7 @@ static int ansi_plan_wrap_prefix(const mdf_impl *impl, ansi_wrap_prefix *prefix)
      * than the quote itself. Only their leading padding is optional. */
     if (impl->opts.width > 0 && width + prefix->quote_indent >= available) prefix->quote_indent = 0;
     width += prefix->quote_indent;
-    prefix->gaps = prefix->quote_depth > 1 ? impl->quote_gap_cols : 0;
-    if (impl->opts.width > 0 && width + prefix->gaps >= available) prefix->gaps = 0;
+    prefix->gaps = prefix->quote_depth > 1 ? mdf_quote_gap_columns(impl) : 0;
     width += prefix->gaps;
     prefix->list_indent = impl->ansi_wrap_indent;
     if ((impl->quote_wrap_active && (!impl->ansi_quoted_list || mdf_quote_gap(impl, impl->wrap_list_depth))) ||
@@ -12635,6 +12634,12 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
         return ansi_write_chart_token(impl, sink, token);
     case MDF_TOKEN_DOCUMENT_END:
         if (ansi_flush_pre_code_if_active(impl, sink) != 0) return -1;
+        /* An unescaped pipe can split a tag-like <name across cells.
+         * Close it only when the inline parser actually saw an opener.
+         * Numeric comparisons such as <5 and <=5 remain literal. */
+        if (impl->table_cell_mode && impl->inline_mode == 7 && impl->inline_url_len &&
+            ascii_is_alnum_char(impl->inline_url[0]) && !ascii_is_digit_char(impl->inline_url[0]) &&
+            ansi_inline_emit_autolink(impl, sink) != 0) return -1;
         if (ansi_inline_flush_literal(impl, sink) != 0) return -1;
         return ansi_finish_document_end(impl, sink);
     }

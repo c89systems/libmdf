@@ -1719,6 +1719,10 @@ static int test_line_boundaries(void)
                         "> | a |\n\n+---+\n| b |\n+---+\n| c |\n+---+\n\noutside\n") ||
                     check_line_boundary(&opts, "> text\n| b |\n| c |\n\noutside",
                         "> text\n\n+---+\n| b |\n| c |\n+---+\n\noutside\n") ||
+                    check_line_boundary(&opts, "| x | y |\n|---|---|\n>=5 | yes\n<5 | no",
+                        "+-----+-----+\n| x   | y   |\n+-----+-----+\n| >=5 | yes |\n| <5  | no  |\n+-----+-----+\n") ||
+                    check_line_boundary(&opts, "> | x | y |\n> |---|---|\n> >=5 | yes\n> >5 | no",
+                        "> +-----+-----+\n> | x   | y   |\n> +-----+-----+\n> | >=5 | yes |\n> | >5  | no  |\n> +-----+-----+\n") ||
                     check_line_boundary(&opts, "> | h |\nnext", "> | h | next\n") ||
                     check_line_boundary(&opts, "> | h |\n", "> | h |\n") ||
                     check_line_boundary(&opts, "| a |\n| b |", "+---+\n| a |\n| b |\n+---+\n") ||
@@ -12743,6 +12747,57 @@ static int test_runtime_geometry_quoted_list_contract(void)
     return fails;
 }
 
+static int test_quoted_table_resize(void)
+{
+    static const char first[] = "> 1. a\n>    > | h |\n>    > |---|\n>    > | b |\n";
+    static const int widths[] = {7, 40};
+    static const char *prefix[] = {"> > ", ">    > "};
+    static const mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
+    size_t i;
+    size_t m;
+    int fails;
+
+    fails = 0;
+    for (m = 0; m < 2; m++) {
+        for (i = 0; i < 2; i++) {
+            mdf_options opts;
+            mdf_sink sink;
+            mdf *inst;
+            capture cap;
+            size_t committed;
+            char expected[96];
+
+            memset(&cap, 0, sizeof(cap));
+            mdf_options_init(&opts);
+            opts.width = widths[i];
+            opts.ansi_mode = MDF_ANSI_OFF;
+            opts.table_wire_mode = MDF_TABLE_WIRE_ASCII;
+            opts.table_buffer_mode = modes[m];
+            opts.write_trace.userdata = &cap;
+            opts.write_trace.emit = capture_trace;
+            sink.userdata = &cap;
+            sink.write = capture_write;
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+            fails += feed_bytewise(inst, &sink, &cap, first);
+            committed = cap.out_len;
+            fails += expect(cap.out && (strstr(cap.out, "| b |") != NULL) == (modes[m] == MDF_TABLE_BUFFER_ROW),
+                            "only row mode commits the first quoted row before resize");
+            fails += expect(mdf_set_geometry(inst, widths[1 - i], 0, 0) == MDF_OK && cap.out_len == committed,
+                            "changing geometry leaves the quoted table sink untouched");
+            fails += feed_bytewise(inst, &sink, &cap, ">    > | c |\n");
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "quoted table finishes after resize");
+            sprintf(expected, "%s| c |\n%s+---+\n", prefix[1 - i], prefix[1 - i]);
+            fails += expect(cap.out && strstr(cap.out + committed, expected), "new row and border use current geometry");
+            sprintf(expected, "%s| b |\n", prefix[modes[m] == MDF_TABLE_BUFFER_ROW ? i : 1 - i]);
+            fails += expect(cap.out && strstr(cap.out, expected), "first row uses its emission geometry");
+            fails += expect_trace_matches_writes(&cap, "resized quoted table writes match traces");
+            inst->destroy(inst);
+            capture_free(&cap);
+        }
+    }
+    return fails;
+}
+
 static int test_runtime_geometry_row_table_contract(void)
 {
     static const char first[] =
@@ -14800,6 +14855,7 @@ int main(int argc, char **argv)
     fails += test_runtime_geometry_row_table_word_width_contract();
     fails += test_runtime_geometry_row_table_wide_glyph_contract();
     fails += test_runtime_geometry_full_table_contract();
+    fails += test_quoted_table_resize();
     fails += test_runtime_geometry_headerless_row_table_contract();
     fails += test_runtime_geometry_next_document_contract();
     fails += test_html_link_safety_contract();

@@ -241,10 +241,20 @@ int ansi_handle_pending_quote_block_start(mdf_impl *impl, mdf_sink *sink, const 
     return 0;
 }
 
+/* The list owns these spaces. Geometry decides whether there is room
+ * to draw them, independently for every line and every table row. */
+int mdf_quote_gap_columns(const mdf_impl *impl)
+{
+    if (impl->format == MDF_FORMAT_ANSI && impl->opts.width > 0 &&
+        impl->opts.width - impl->opts.margin_left < impl->quote_gap_min_width) return 0;
+    return impl->quote_gap_cols;
+}
+
 int mdf_quote_gap(const mdf_impl *impl, int depth)
 {
     int i;
 
+    if (!mdf_quote_gap_columns(impl)) return 0;
     for (i = 0; i < impl->quote_gaps; i++) {
         if (impl->quote_gap_depth[i] == depth) return impl->quote_gap_width[i];
     }

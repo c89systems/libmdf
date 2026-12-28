@@ -153,6 +153,7 @@ typedef struct mdf_impl {
     unsigned char quote_gap_width[MDF_MAX_LIST_DEPTH];
     int quote_gaps;
     int quote_gap_cols;
+    int quote_gap_min_width;
     int wrap_list_depth;
     int list_item_open;
     int list_blank_newline_emitted;

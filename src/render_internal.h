@@ -166,6 +166,7 @@ int ansi_write_task_token(mdf_impl *impl, mdf_sink *sink, const mdf_token *token
 int ansi_write_chart_token(mdf_impl *impl, mdf_sink *sink, const mdf_token *token);
 int ansi_finish_list_item(mdf_impl *impl, mdf_sink *sink);
 int ansi_handle_pending_quote_block_start(mdf_impl *impl, mdf_sink *sink, const mdf_token *token);
+int mdf_quote_gap_columns(const mdf_impl *impl);
 int mdf_quote_gap(const mdf_impl *impl, int depth);
 int ansi_begin_blockquote(mdf_impl *impl, mdf_sink *sink, int prior_quote_prefix_indent, int was_quote_open);
 int ansi_end_blockquote(mdf_impl *impl, mdf_sink *sink);
