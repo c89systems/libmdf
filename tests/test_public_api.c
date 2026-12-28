@@ -6725,7 +6725,7 @@ int main(int argc, char **argv)
             size_t frontmatter_table_len;
 
             frontmatter_table_len = strlen(frontmatter_table_prefix) + 35000 + strlen(frontmatter_table_suffix);
-            frontmatter_table = (char *)malloc(frontmatter_table_len);
+            frontmatter_table = (char *)malloc(65537);
             fails += expect(frontmatter_table != NULL, "incremental EOF frontmatter table test allocates");
             if (frontmatter_table != NULL) {
                 memcpy(frontmatter_table, frontmatter_table_prefix, strlen(frontmatter_table_prefix));
@@ -6735,22 +6735,41 @@ int main(int argc, char **argv)
                 mdf_options_init(&opts);
                 opts.ansi_mode = MDF_ANSI_ON;
                 opts.boring = 1;
+                memset(&incremental_sink, 0, sizeof(incremental_sink));
+                incremental_output.userdata = &incremental_sink;
+                incremental_output.write = grow_write;
                 st = mdf_create(MDF_FORMAT_ANSI, &opts, &inst);
                 fails += expect(st == MDF_OK && inst != NULL,
                                 "incremental EOF frontmatter table renderer creates");
                 if (inst != NULL) {
-                    st = mdf_feed(inst, frontmatter_table, frontmatter_table_len, &sink);
+                    size_t i;
+                    size_t kept;
+
+                    st = mdf_feed(inst, frontmatter_table, frontmatter_table_len, &incremental_output);
                     fails += expect(st == MDF_OK,
                                     "incremental EOF frontmatter table is accepted before replay");
-                    if (st == MDF_OK) {
-                        st = mdf_finish_document(inst, &sink);
+                    fails += expect(incremental_sink.writes == 0, "unfinished frontmatter is undecided");
+                    if (st == MDF_OK) st = mdf_finish_document(inst, &incremental_output);
+                    kept = 0;
+                    for (i = 0; i < incremental_sink.len; i++) {
+                        if (incremental_sink.buf[i] == 'x') kept++;
                     }
+                    fails += expect(st == MDF_OK && kept == 35000,
+                                    "EOF preserves the full pipe line after rejecting frontmatter");
+
+                    memset(frontmatter_table, 'x', 65537);
+                    frontmatter_table[0] = '|';
+                    st = mdf_reset(inst);
+                    if (st == MDF_OK) st = mdf_feed(inst, frontmatter_table, 65536, &incremental_output);
+                    fails += expect(st == MDF_OK, "the first row can use the full retention budget");
+                    if (st == MDF_OK) st = mdf_feed(inst, frontmatter_table + 65536, 1, &incremental_output);
                     fails += expect(st == MDF_ERROR_PARSE &&
                                     strstr(inst->error(inst), "retention limit") != NULL,
-                                    "incremental EOF frontmatter table reports retention as a parse error");
+                                    "first row over the retention limit reports a parse error");
                     inst->destroy(inst);
                     inst = NULL;
                 }
+                grow_free(&incremental_sink);
                 free(frontmatter_table);
             }
         }

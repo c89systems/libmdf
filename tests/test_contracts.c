@@ -6135,7 +6135,7 @@ static int test_table_row_retention(void)
 {
     static const mdf_format formats[] = {MDF_FORMAT_ANSI, MDF_FORMAT_HTML};
     static const mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
-    static const size_t sizes[] = {44004, 65536, 65537};
+    static const size_t sizes[] = {44004, 65535, 65536, 65537};
     mdf_options opts;
     char *text;
     size_t i;
@@ -6153,7 +6153,7 @@ static int test_table_row_retention(void)
     for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
         size_t mid;
 
-        mid = sizes[i] / 2;
+        mid = sizes[i] == 65535 ? 35000 : sizes[i] / 2;
         text[0] = '|';
         memset(text + 1, 'X', mid - 2);
         memcpy(text + mid - 1, "|\n|", 3);
@@ -12150,6 +12150,12 @@ static int test_truncated_emphasis_contract(void)
 {
     static const struct {
         const char *source;
+        size_t limit;
+    } wide[] = {
+        {"*a é*xy z", 1}, {"*a 界*xy z", 2}, {"**a 界**xy z", 2}, {"_a 界_xy z", 2}, {"*a 😄*xy z", 3}
+    };
+    static const struct {
+        const char *source;
         const char *retained;
         size_t resize_at;
     } cases[] = {
@@ -12176,16 +12182,33 @@ static int test_truncated_emphasis_contract(void)
 
     fails = 0;
     for (styled = 0; styled <= 1; styled++) {
+        mdf_options_init(&opts);
+        opts.width = 80;
+        opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        opts.osc8 = 0;
+        opts.write_trace.userdata = &cap;
+        opts.write_trace.emit = capture_trace;
+        sink.userdata = &cap;
+        sink.write = capture_write;
+        for (i = 0; i < sizeof(wide) / sizeof(wide[0]); i++) {
+            char *plain;
+
+            memset(&cap, 0, sizeof(cap));
+            if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+            fails += expect(mdf_set_word_buffer(inst, wide[i].limit, 1) == MDF_OK, wide[i].source);
+            fails += feed_bytewise(inst, &sink, &cap, wide[i].source);
+            if (!styled) fails += expect_output_equals(&cap, "a", wide[i].source);
+            fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, wide[i].source);
+            fails += expect_trace_matches_writes(&cap, wide[i].source);
+            plain = strip_ansi(cap.out);
+            fails += expect(plain && !strcmp(plain, "a z\n"), wide[i].source);
+            free(plain);
+            inst->destroy(inst);
+            capture_free(&cap);
+        }
         for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
             memset(&cap, 0, sizeof(cap));
-            mdf_options_init(&opts);
-            opts.width = 80;
-            opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
-            opts.osc8 = 0;
             opts.write_trace.userdata = &cap;
-            opts.write_trace.emit = capture_trace;
-            sink.userdata = &cap;
-            sink.write = capture_write;
             if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
             fails += expect(mdf_set_word_buffer(inst, 8, 1) == MDF_OK, "bound attached word");
             for (p = cases[i].source; *p != ' '; p++) {

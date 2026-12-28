@@ -9567,9 +9567,9 @@ static int ansi_inline_close_streamed_emphasis(mdf_impl *impl, mdf_sink *sink)
         impl->inline_emph_parenthesized = 0;
         return 0;
     }
-    /* Nested segments can have spent the whole budget before this
-     * closer. An empty payload does not authorize another word. */
-    if (!impl->word.emitted && ansi_inline_emit_streamed_emphasis_word(impl, sink, 1) != 0) return -1;
+    /* Settle a pending inline item, but keep the charge of a live word
+     * even when its first code point was too large to retain. */
+    if (!mdf_word_active(&impl->word) && ansi_inline_emit_streamed_emphasis_word(impl, sink, 1) != 0) return -1;
     if (MDF_ANSI_STYLED(impl)) {
         impl->ansi_pending_style_reset = 1;
         if (single_word) {

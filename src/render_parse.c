@@ -4239,18 +4239,13 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
             tf->line_start = 1;
             return st;
         }
-        /* A solitary pipe line is ordinary Markdown, including its quote. */
-        if (tf->line_len > MDF_MAX_RETAINED_CONSTRUCT_BYTES - tf->retained_bytes) {
-            tf->retention_limit_exceeded = 1;
-            return MDF_ERROR_NOMEM;
-        }
-        tf->header_cap = tf->line_len + 1;
-        tf->header = (char *)mdf_alloc(tf->allocator, tf->header_cap);
-        if (!tf->header) return MDF_ERROR_NOMEM;
-        memcpy(tf->header, tf->line, tf->header_cap);
+        /* Move the already charged line intact. Until the second row
+         * confirms a table, its quote and indentation are still text. */
+        tf->header = tf->line;
         tf->header_len = tf->line_len;
-        tf->retained_bytes += tf->header_len;
-        table_filter_reset_line(tf);
+        tf->header_cap = tf->line_cap;
+        tf->line = NULL;
+        tf->line_len = tf->line_cap = 0;
         tf->state = 2;
         return MDF_OK;
     }
