@@ -10939,11 +10939,20 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">strong</span>", "HTML resumes syntax after NBSP");
     capture_free(&cap);
     st = render_capture(MDF_FORMAT_HTML, &opts, "*[x](url)**text* after\n\n"
+                        "See _first word__. Plain\n\n"
+                        "*one**[two](url)* next\n\n"
                         "*first one***two** next\n\n"
                         "_first\302\240__(beta)__ end_ next\n\n"
                         "*[word](url).**bold** rest* more\n\n"
                         "**Note:***important* text\n\n__snake_case__ now plain\n\n__hello _world___ next\n", 1, &cap);
     fails += expect(st == MDF_OK && !cap.failed, "HTML adjacent emphasis renders");
+    fails += expect_contains(cap.out, "font-style:italic;\">first word</span>"
+                             "<span style=\"color:rgb(220,220,220);\">_. Plain</span>",
+                             "HTML keeps surplus markers outside the closed span");
+    fails += expect_contains(cap.out, "font-style:italic;\">one</span><a href=\"url\">"
+                             "<span style=\"color:rgb(59,156,255);font-weight:700;font-style:italic;"
+                             "text-decoration:underline;\">two</span></a><span style=\"color:rgb(220,220,220);\"> next</span>",
+                             "HTML adjacent italics include the link and end before the next word");
     fails += expect_contains(cap.out, "</a><span style=\"color:rgb(59,156,255);font-style:italic;\">text</span>",
                              "HTML adjacent emphasis after link is italic");
     fails += expect_contains(cap.out, "font-style:italic;\">first one</span>"
@@ -13055,6 +13064,12 @@ static int test_inline_token_splits(void)
         {"*hello world*-test** next", "hello world-test** next\n"},
         {"*hello world**", "hello world\n"},
         {"*hello world** next", "hello world next\n"},
+        {"See _first word__. Plain", "See first word_. Plain\n"},
+        {"See *first word**! Plain", "See first word*! Plain\n"},
+        {"See _first word__” Plain", "See first word_” Plain\n"},
+        {"*one**[two](url)* next", "onetwo (url) next\n"},
+        {"*first one**[two](url)* next", "first onetwo (url) next\n"},
+        {"_first one__[two](url)_ next", "first onetwo (url) next\n"},
         {"a**_foo bar_** next", "afoo bar next\n"},
         {"a**_ab_** next", "aab next\n"},
         {"a**__ab__** next", "a_ab_ next\n"},

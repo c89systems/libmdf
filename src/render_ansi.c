@@ -9188,10 +9188,18 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
     if (impl->inline_emph_count == 1 && next != marker && !mdf_unicode_is_whitespace(next) &&
         (impl->ansi_emph_left == ANSI_EMPH_LEFT_PUNCT || !inline_emphasis_punctuation(next))) return 0;
     if (impl->inline_emph_close_count) {
-        if (next != marker) return ansi_inline_close_streamed_emphasis(impl, sink);
-        /* The third marker settles the later word just as the second
-         * settled the first. Keep its charge across the adjacent style. */
+        if (next != marker && (impl->inline_emph_count != 1 || mdf_unicode_is_whitespace(next)))
+            return ansi_inline_close_streamed_emphasis(impl, sink);
+        /* Settle a later word before the adjacent style or literal
+         * surplus marker, keeping the same charge as on the first word. */
         if (ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
+    }
+    if (next == '[' && impl->inline_emph_count == 1) {
+        /* In *one**[two](url)* both adjacent spans use the same style.
+         * Let the link parser inherit it without a synthetic reset. */
+        impl->inline_emph_close_count = 0;
+        ansi_clear_nested_emphasis(impl);
+        return 0;
     }
     if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
     if (next != marker) return ansi_write_visible_char(impl, sink, marker);
