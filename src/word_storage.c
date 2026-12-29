@@ -123,7 +123,7 @@ static void word_note_syntax(mdf_word_storage *word, unsigned char byte, size_t 
         space = mdf_unicode_space_step(word->space_prefix, byte);
         word->space_prefix = space > 0 ? (unsigned short)space : 0;
     }
-    if (byte == ' ' || byte == '\t' || space < 0) {
+    if ((byte <= ' ' && mdf_unicode_is_whitespace(byte)) || space < 0) {
         if (!word->previous_url) {
             word->previous_url = (unsigned char)mdf_word_layout_url_prefix(word, offset);
             word->previous_url_offset = word->head_offset;
