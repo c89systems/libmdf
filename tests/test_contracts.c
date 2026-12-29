@@ -1552,6 +1552,14 @@ static int check_list_block_boundaries(mdf_options *opts)
 
             q = quotes[j];
             n = (int)strlen(q) - 1;
+            sprintf(input, "%s%sa\n%.*s\n%s%*s```mdf-bar-chart\n%s%*s```\n\npara",
+                    q, item, n, q, q, pad, "", q, pad, "");
+            sprintf(expected, "%s%sa\n%.*s\n%schart: no data\n\npara\n", q, item, n, q, q);
+            if (check_line_boundary(opts, input, expected)) return 1;
+            sprintf(input, "%s%sa\n%.*s\n%s%*s```\n%s%*sx\n%s%*s```\n\npara",
+                    q, item, n, q, q, pad, "", q, pad, "", q, pad, "");
+            sprintf(expected, "%s%sa\n%.*s\n%s%*sx\n\npara\n", q, item, n, q, q, pad, "");
+            if (check_line_boundary(opts, input, expected)) return 1;
             for (k = 0; k < sizeof(words) / sizeof(words[0]); k++) {
                 sprintf(input, "%s%sabc\n%.*s\n%s%*s%s", q, item, n, q, q, pad, "", words[k].source);
                 sprintf(expected, "%s%sabc\n%.*s\n%s%*s%s\n", q, item, n, q, q, pad, "", words[k].visible);

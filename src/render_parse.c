@@ -3420,6 +3420,10 @@ static void enter_list_block(mdf_parser_impl *impl, mdf_renderer *renderer, cons
 
         render = (mdf_impl *)renderer->impl;
         render->in_paragraph = 0;
+        /* A blank quote line closes the item before its block resumes.
+         * Count that separator just like a blank inside an open list. */
+        if (impl->list_boundary == LIST_CLOSED && list->quote_depth && impl->prev_quote_depth == list->quote_depth)
+            render->list_blank_covered = 1;
         render->list_item_open = 1;
         render->ansi_wrap_indent = list->padding;
         render->wrap_list_depth = list->quote_depth;
