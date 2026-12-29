@@ -3810,7 +3810,7 @@ static int fence_prefix(const parse_state *ps, size_t start, int deck)
 
 /* Scan all quote depths with the same indentation rules. An extra
  * quote can also be the start of a first-cell operator (>> 2 | right).
- * Save its offset until a pipe confirms the deeper container. */
+ * Save the first extra marker so the row can include it as data. */
 static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
 {
     table_prefix *p;
@@ -3898,13 +3898,24 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
     size_t start;
     const char *content;
     size_t content_len;
+    int deeper;
 
     render_impl = (mdf_impl *)renderer->impl;
     start = tf->line_len ? tf->prefix.start : 0;
+    /* In a multi-column table, >| can separate an operator from its
+     * definition or start a quoted table. Prefer the current owner
+     * when the row, including the operator, matches its column count. */
+    deeper = tf->prefix.depth > tf->quote_prefix && start < tf->line_len && tf->line[start] == '|';
     content = start ? tf->line + start : tf->line;
     content_len = tf->line_len - start;
     cols = table_count_cells(content, content_len);
-    if (tf->state != 1 && (!cols || (tf->state == 2 && cols != tf->cols))) {
+    if (deeper && cols && cols + 1 == tf->cols) {
+        content = tf->line + tf->prefix.cell_start;
+        content_len = tf->line_len - tf->prefix.cell_start;
+        cols++;
+        deeper = 0;
+    }
+    if (tf->state != 1 && (deeper || !cols || (tf->state == 2 && cols != tf->cols))) {
         int blank;
 
         blank = tf->state == 3 && !tf->line_len;
@@ -4024,8 +4035,9 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
                 st = flush_pending_quote_blank(ps, impl, renderer, sink, 1);
                 if (st != MDF_OK) return st;
             }
-            if (tf->state && prefix && (prefix < 0 || tf->prefix.depth != tf->quote_prefix ||
-                                        tf->prefix.level != tf->list_depth)) {
+            if (tf->state && prefix && (prefix < 0 || tf->prefix.level != tf->list_depth ||
+                                        tf->prefix.depth < tf->quote_prefix ||
+                                        (tf->prefix.depth > tf->quote_prefix && (ch != '|' || tf->cols == 1)))) {
                 st = table_filter_end(tf, ps, impl, renderer, sink, 1);
                 if (st != MDF_OK) return st;
             }

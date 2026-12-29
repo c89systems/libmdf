@@ -2317,6 +2317,12 @@ static int test_line_boundaries(void)
                         "+------+-------+\n| expr | value |\n| test | x<y   |\n+------+-------+\n") ||
                     check_line_boundary(&opts, "| expr | value |\n| x<y | a<b |\n",
                         "+------+-------+\n| expr | value |\n| x<y  | a<b   |\n+------+-------+\n") ||
+                    check_line_boundary(&opts, "|op|meaning|\n|---|---|\n>|greater\n=|equal\n",
+                        "+----+---------+\n| op | meaning |\n+----+---------+\n| >  | greater |\n| =  | equal   |\n+----+---------+\n") ||
+                    check_line_boundary(&opts, "> |op|meaning|\n>> | shift\n> >|greater",
+                        "> +----+---------+\n> | op | meaning |\n> | >  | shift   |\n> | >  | greater |\n> +----+---------+\n") ||
+                    check_line_boundary(&opts, "|x|y|\n|1|2|\n>|a|b|\n>|3|4|",
+                        "+---+---+\n| x | y |\n| 1 | 2 |\n+---+---+\n> +---+---+\n> | a | b |\n> | 3 | 4 |\n> +---+---+\n") ||
                     check_line_boundary(&opts, "| x | y |\n|---|---|\n>=5 | yes\n<5 | no",
                         "+-----+-----+\n| x   | y   |\n+-----+-----+\n| >=5 | yes |\n| <5  | no  |\n+-----+-----+\n") ||
                     check_line_boundary(&opts, "> | h | h |\n> |---|---|\n>x | y\n> z | y\n",
@@ -6238,6 +6244,22 @@ static int test_table_stream_decisions(void)
         fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "table stream finishes");
         fails += expect_output_equals(&cap, closed, "finishing the document does not replay the table");
         fails += expect_trace_matches_writes(&cap, "table finish traces match sink writes");
+        capture_free(&cap);
+
+        fails += expect(mdf_reset(inst) == MDF_OK, "reuse renderer for an operator row");
+        fails += feed_bytewise(inst, &sink, &cap, "|a|b|\n|---|---|\n>|x");
+        fails += expect(!cap.write_count && !cap.trace_count, "the pipe alone cannot confirm a deeper table");
+        fails += feed_bytewise(inst, &sink, &cap, "\n");
+        if (modes[i] == MDF_TABLE_BUFFER_ROW) {
+            fails += expect_output_equals(&cap, "+---+---+\n| a | b |\n+---+---+\n| > | x |\n",
+                                         "the row fixes the operator at LF");
+        } else {
+            fails += expect(!cap.write_count && !cap.trace_count, "the operator leaves the full table open");
+        }
+        fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "operator table finishes");
+        fails += expect_output_equals(&cap, "+---+---+\n| a | b |\n+---+---+\n| > | x |\n+---+---+\n",
+                                     "the operator stays in the first column");
+        fails += expect_trace_matches_writes(&cap, "operator row traces match sink writes");
         capture_free(&cap);
 
         fails += expect(mdf_reset(inst) == MDF_OK, "reuse renderer for quote to table");
@@ -12212,6 +12234,12 @@ static int test_html_table_links(void)
             fails += expect(render_capture(MDF_FORMAT_HTML, &opts, markdown, 4096, &whole) == MDF_OK &&
                             !whole.failed, "HTML table links render from source");
             for (j = 0; j < sizeof(fragments) / sizeof(fragments[0]); j++) {
+                fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                                    "|op|meaning|\n|---|---|\n>|greater\n>> | shift", fragments[j], &cap) == MDF_OK &&
+                                !cap.failed && count_text(cap.out, "</table>") == 1 &&
+                                count_text(cap.out, "</td>") == 4 && strstr(cap.out, ">&gt;</td>") &&
+                                strstr(cap.out, ">&gt;&gt;</td>"), "standalone operators occupy the first cell");
+                capture_free(&cap);
                 fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
                                     "| expr | value |\n| test | x<y", fragments[j], &cap) == MDF_OK &&
                                 !cap.failed && strstr(cap.out, "x&lt;y</td>"),
