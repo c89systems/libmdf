@@ -251,7 +251,7 @@ typedef struct mdf_impl {
     unsigned char ansi_emph_left;
     unsigned char ansi_emph_utf8_len;
     char ansi_emph_utf8[4];
-    int ansi_literal_underscore_run;
+    int ansi_literal_marker_run;
     mdf_word_storage word;
     int ansi_flushing_word;
     char *pre_code_buf;

@@ -2108,7 +2108,7 @@ void ansi_reset_line_output_state(mdf_impl *impl)
     impl->ansi_pending_space_plain = 0;
     impl->ansi_line_has_space = 0;
     impl->ansi_prev_char = 0;
-    impl->ansi_literal_underscore_run = 0;
+    impl->ansi_literal_marker_run = 0;
 }
 
 static int ansi_emit_raw_newline(mdf_impl *impl, mdf_sink *sink)
@@ -8561,16 +8561,6 @@ static char ansi_inline_previous(mdf_impl *impl)
     return impl->ansi_pending_space && !impl->word.len ? 0 : impl->ansi_prev_char;
 }
 
-static int ansi_literal_underscore(mdf_impl *impl)
-{
-    char prev;
-
-    prev = ansi_inline_previous(impl);
-    if (ascii_is_alnum_char(prev)) return impl->inline_mode != ANSI_EMPHASIS;
-    if (impl->ansi_literal_underscore_run && prev == '_') return 1;
-    return 0;
-}
-
 static int ansi_word_has_marker(const mdf_word_storage *word, char marker)
 {
     return marker == '_' ? word->has_underscore : word->has_star;
@@ -8676,6 +8666,9 @@ static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink, unsigned long
     unsigned long previous;
 
     if (impl->inline_mode != ANSI_EMPHASIS || impl->inline_emph_count != 3 || impl->inline_emph_nested_delim) return 0;
+    /* With no payload the entire opening run belongs to literal
+     * recovery. Do not start streaming its fourth or fifth marker. */
+    if (ansi_empty_emphasis(impl) && mdf_unicode_is_whitespace(next)) return 0;
     previous = ansi_emphasis_previous_codepoint(impl);
     if (mdf_unicode_is_whitespace(previous)) {
         /* After whitespace a shorter run before punctuation can open
@@ -9056,7 +9049,7 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
         inline_emphasis_boundary(next) && next != (unsigned char)marker)
         return ansi_close_nested_emphasis(impl, sink, 0);
     if (next == (unsigned char)impl->inline_emph_delim) return ansi_begin_nested_style(impl, sink, marker);
-    impl->ansi_literal_underscore_run = next == '_';
+    impl->ansi_literal_marker_run = next == '_' ? '_' : 0;
     return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
 }
 
@@ -9135,7 +9128,7 @@ static int ansi_finish_emph_utf8(mdf_impl *impl, mdf_sink *sink)
     if (utf8_decode_codepoint(impl->ansi_emph_utf8, len, &cp) != len) cp = 0xfffd;
     /* A fourth marker can already be waiting to open the inner span.
      * Resolve that run below before accepting its first character. */
-    if (ansi_empty_emphasis(impl) && !impl->inline_emph_close_count) {
+    if (ansi_empty_emphasis(impl) && (!impl->inline_emph_close_count || mdf_unicode_is_whitespace(cp))) {
         if (!mdf_unicode_is_whitespace(cp)) return ansi_restore_emphasis_text(impl, sink, impl->ansi_emph_utf8, len);
         if (ansi_recover_inline_literal(impl, sink) != 0) return -1;
         return ansi_write_visible(impl, sink, impl->ansi_emph_utf8, len);
@@ -9415,6 +9408,15 @@ static int ansi_inline_handle_streamed_emphasis_delim(mdf_impl *impl, mdf_sink *
         impl->inline_emph_close_count == 0 &&
         impl->inline_emph_count < 3) {
         impl->inline_emph_count++;
+    } else if (ansi_empty_emphasis(impl) && impl->inline_emph_count == 3 && impl->inline_emph_close_count == 2) {
+        char marker;
+
+        /* A triple plus a nested single or pair can open a style.
+         * A sixth identical marker with no payload cannot close it.
+         * Feed longer runs straight to the bounded ordinary word. */
+        marker = impl->inline_emph_delim;
+        if (ansi_inline_flush_literal_char(impl, sink, marker) != 0) return -1;
+        impl->ansi_literal_marker_run = marker;
     } else if (ansi_emphasis_needs_lookahead(impl, after_item)) {
         impl->ansi_emph_marker_pending = impl->inline_emph_delim;
     } else {
@@ -9856,7 +9858,7 @@ static int ansi_process_text(mdf_impl *impl, mdf_sink *sink, const char *src, si
     char c;
     int after_item;
     int consumed;
-    int literal_underscore;
+    int literal_marker;
     int after_punctuation;
 
     for (i = 0; i < len; i++) {
@@ -9875,7 +9877,8 @@ process_inline_input:
         consumed = ansi_resolve_pending_punctuation(impl, sink, c, 0);
         if (consumed < 0) return -1;
         if (consumed) continue;
-        if (c != '_') impl->ansi_literal_underscore_run = 0;
+        if (c != impl->ansi_literal_marker_run) impl->ansi_literal_marker_run = 0;
+        literal_marker = impl->ansi_literal_marker_run;
         if (impl->ansi_escape_pending) {
             impl->ansi_escape_pending = 0;
             if (mdf_markdown_escapable_char(c)) {
@@ -10033,10 +10036,11 @@ reprocess_inline_char:
             /* Classify in source order. A discarded punctuation mark or
              * a pending NBSP can separate the underscore from the last
              * alphanumeric byte that actually reached the sink. */
-            literal_underscore = c == '_' && !after_punctuation && ansi_literal_underscore(impl);
+            if (c == '_' && !after_punctuation && ascii_is_alnum_char(ansi_inline_previous(impl)))
+                literal_marker = 1;
             if (impl->inline_emph_pending) {
                 if (impl->inline_emph_after_word || impl->inline_emph_parenthesized || c == ' ' || c == '\n' ||
-                    c == '<' || c == '[' || c == '`' || c == '*' || (c == '_' && !literal_underscore)) {
+                    c == '<' || c == '[' || c == '`' || ((c == '*' || c == '_') && !literal_marker)) {
                     if (ansi_emit_emphasis_before_suffix(impl, sink, c) != 0) return -1;
                     if (impl->inline_mode == ANSI_TEXT && c != ' ' && c != '\n') {
                         impl->ansi_active_inline_style = NULL;
@@ -10051,13 +10055,12 @@ reprocess_inline_char:
                 ansi_begin_inline_link_text(impl, 0);
             } else if (c == '`' && !impl->inline_code_recovering) {
                 ansi_begin_inline_code_open(impl);
-            } else if (literal_underscore) {
-                /* An intraword underscore run cannot open emphasis. Keep it
-                 * in the pending word, including across input fragments. */
+            } else if (literal_marker) {
+                /* A literal run continues across input fragments. */
                 if (ansi_write_visible_char(impl, sink, c) != 0) {
                     return -1;
                 }
-                impl->ansi_literal_underscore_run = 1;
+                impl->ansi_literal_marker_run = c;
             } else if (c == '*' || c == '_') {
                 if (ansi_word_is_opening_punct_only(impl, &impl->word)) {
                     if (ansi_flush_word(impl, sink) != 0) return -1;
@@ -10326,11 +10329,8 @@ reprocess_emphasis:
                     break;
                 }
             }
-            if (c == '_' && c != impl->inline_emph_delim && !impl->inline_emph_nested_delim &&
-                impl->inline_emph_streaming < 2 && (impl->inline_emph_streaming || impl->inline_emph_count == 1) &&
-                ansi_literal_underscore(impl)) {
+            if (literal_marker) {
                 if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
-                impl->ansi_literal_underscore_run = 1;
                 break;
             }
             if (impl->inline_emph_nested_delim != 0 &&
@@ -10377,6 +10377,14 @@ reprocess_emphasis:
                         if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
                         ansi_begin_inline_emphasis(impl, c);
                         impl->inline_emph_count = adjacent;
+                        break;
+                    }
+                    /* No more markers fit this empty child. Recover
+                     * the run in its parent, with the same word limit. */
+                    if (impl->inline_emph_streaming == 2 && !impl->inline_emph_close_count) {
+                        if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0 ||
+                            ansi_write_visible_char(impl, sink, c) != 0) return -1;
+                        impl->ansi_literal_marker_run = c;
                         break;
                     }
                 }

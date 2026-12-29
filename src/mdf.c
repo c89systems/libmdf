@@ -71,7 +71,7 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     mdf_impl_reset_emit_buffer(impl);
     MDF_ZERO_IMPL_SPAN(impl, in_paragraph, html_footer_needs_newline);
     MDF_ZERO_IMPL_SPAN(impl, quote_open, heading_style_pending_prefix);
-    MDF_ZERO_IMPL_SPAN(impl, pending_breaks, ansi_literal_underscore_run);
+    MDF_ZERO_IMPL_SPAN(impl, pending_breaks, ansi_literal_marker_run);
     mdf_word_clear(&impl->word);
     impl->ansi_flushing_word = 0;
     impl->pre_code_len = 0;

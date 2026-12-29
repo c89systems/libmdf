@@ -1443,8 +1443,28 @@ static int check_nested_boundaries(mdf_options *opts)
     size_t j;
     size_t k;
     char input[96];
-    char expected[96];
+    char expected[sizeof(input) + 1];
 
+    for (i = 0; i < 2; i++) {
+        char run[25];
+
+        for (j = 1; j < sizeof(run); j++) {
+            memset(run, i ? '*' : '_', j);
+            run[j] = '\0';
+            sprintf(input, "Name: %s", run);
+            sprintf(expected, "%s\n", input);
+            if (check_line_boundary(opts, input, expected)) return 1;
+            sprintf(input, "*ID: %s x* Y", run);
+            sprintf(expected, "ID: %s x Y\n", run);
+            if (check_line_boundary(opts, input, expected)) return 1;
+            sprintf(input, "ID: %s OK", run);
+            sprintf(expected, "%s\n", input);
+            if (check_line_boundary(opts, input, expected)) return 1;
+            sprintf(input, "ID: %s\302\240OK", run);
+            sprintf(expected, "%s\n", input);
+            if (check_line_boundary(opts, input, expected)) return 1;
+        }
+    }
     for (i = 0; i < count; i++) {
         for (j = 0; j < count; j++) {
             const char *a;
@@ -12149,6 +12169,7 @@ static int test_html_inline_boundaries(void)
                         "each quoted code line has one structural marker");
         capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                        "Name: ____ ID: ***** Code: ________\n\n"
                         "*Files **images (*test.go)** here* end\n\n"
                         "*Files **logs_*.txt** here* end\n\n*Files **images (*.png)** here* end\n\n"
                         "*Outer __See *foo__bar* now__ end* plain\n\n"
@@ -12164,6 +12185,8 @@ static int test_html_inline_boundaries(void)
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">images (*test.go)</span>"
                                  "<span style=\"color:rgb(59,156,255);font-style:italic;\"> here</span>",
                                  "unpaired wildcard leaves the enclosing closers intact");
+        fails += expect_contains(cap.out, "Name: ____ ID: ***** Code: ________",
+                                 "HTML keeps form fields literal without a style transition");
         fails += expect_contains(cap.out, "foo__bar</span>", "HTML keeps every underscore inside nested styles");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">2*3=6</span>",
                                  "operator remains in both styles");
