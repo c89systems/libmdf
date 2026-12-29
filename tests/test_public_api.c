@@ -2557,6 +2557,7 @@ int main(int argc, char **argv)
         } items[] = {
             {"- item", 2, 0}, {"1. item", 3, 0}, {"100. item", 5, 0},
             {"- [x] task", 6, 0}, {"* [ ] todo", 6, 0}, {"+ [X] done", 6, 0},
+            {"1.   first", 5, 0}, {"10)  second", 5, 0}, {"1.\tthird", 3, 0},
             {"-     padded", 6, 0}, {"- [x]literal", 2, 0}, {"1. [x] text", 3, 0},
             {"- parent\n  - [x] child", 8, 2}, {"- parent\n\t- child", 6, 2},
             {"- parent\n    - child", 6, 2}, {"- parent\n \t1. child", 7, 2},
@@ -2565,6 +2566,27 @@ int main(int argc, char **argv)
         size_t item;
         int pad;
 
+        static const char *const markers[] = {"- ", "+   ", "1. ", "10. ", "1)   ", "100. "};
+        static const char *const fences[] = {"```", "~~~~"};
+        size_t f;
+
+        for (item = 0; item < sizeof(markers) / sizeof(markers[0]); item++) {
+            for (f = 0; f < sizeof(fences) / sizeof(fences[0]); f++) {
+                char source[192];
+                int width;
+
+                width = (int)strlen(markers[item]);
+                sprintf(source, "%s%ssh\n%*secho **hi**\n---\n%*s%s\n\n---\n# Next\n",
+                        markers[item], fences[f], width, "", width, "", fences[f]);
+                out = NULL;
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out &&
+                                count_substrings(out, "<section class=\"mdf-slide") == 2 &&
+                                strstr(out, "echo **hi**") && strstr(out, "Next"),
+                                "a fence on the marker line protects only the separator inside it");
+                inst->string_free(inst, out);
+            }
+        }
         for (item = 0; item < sizeof(items) / sizeof(items[0]); item++) {
             /* An unclosed fence owns the separator. An indented code
              * line that only looks like a fence ends before it. */

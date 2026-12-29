@@ -2207,6 +2207,11 @@ static int test_line_boundaries(void)
                                     "> 9. a\n> 10. b\n>       continued\n> 11. c\n") ||
                 check_line_boundary(&opts, "> > 9. a\n> > 1. b  \n> >      continued\n> > 1. c",
                                     "> > 9. a\n> > 10. b\n> >       continued\n> > 11. c\n")) return 1;
+            if (check_line_boundary(&opts, "10. ```sh\n    echo **hi**\n    second\n    ```\n11. next\n",
+                                    "10. echo **hi**\n    second\n\n11. next\n") ||
+                check_line_boundary(&opts, "1.   ```sh\n     a\n     b\n     ```\n", "1. a\n   b\n") ||
+                check_line_boundary(&opts, "> - ```\n>   a\n>   b\n>   ```\n> - next", "> - a\n>   b\n\n> - next\n") ||
+                check_line_boundary(&opts, "- `x` ok\n1. ``ab`` end", "- x ok\n1. ab end\n")) return 1;
             if (check_line_boundary(&opts, "    start\n    >\n    end\n", "start\n>\nend\n") ||
                 check_line_boundary(&opts, "\tstart\n\t>", "start\n>\n") ||
                 check_line_boundary(&opts, "100. a\n\t**item**\n100. b", "100. a\n**item**\n\n100. b\n") ||

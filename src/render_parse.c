@@ -34,7 +34,7 @@ struct parse_state {
     int mode;
     int heading_level;
     size_t thematic_count;
-    int list_task_probe;
+    int list_prefix;
     int list_item_start_pending;
     int pending_task_space;
     int pending_soft_space;
@@ -44,8 +44,6 @@ struct parse_state {
     size_t immediate_spaces_len;
     char list_marker[MDF_LIST_MARKER_CAPACITY];
     size_t list_marker_len;
-    char task[4];
-    size_t task_len;
     int quote_depth;
     int pending_quote_depth;
     unsigned char quote_padding_pending;
@@ -3762,10 +3760,15 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
      * Only a rejected closing fence needs them rendered. */
     if (impl->in_code_block && ps->fence_quotes) {
         mdf_impl *render;
+        int marker;
         int n;
 
         padding = set_quote_gaps(impl, renderer, ps->fence_quotes);
         render = mdf_renderer_is_builtin(renderer) ? (mdf_impl *)renderer->impl : NULL;
+        /* A fence on the marker line shares that marker's quote and
+         * indentation. Later lines need their own structural prefix. */
+        marker = render && (render->pending_list_marker || render->ansi_quoted_list == ANSI_QUOTED_MARKER);
+        if (marker) render->pre_code_quote_emitted = 1;
         if (render && !render->pre_code_quote_emitted && render->in_pre)
             render->pre_code_quote_remaining = (size_t)ps->fence_quotes * 2 + padding;
         for (n = 0; n < ps->fence_quotes && !(render && render->pre_code_quote_emitted); n++) {
@@ -3777,7 +3780,7 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
             if (st != MDF_OK) return st;
         }
         /* The opener owns the padding even on a line with no source indent. */
-        if (list->quote_depth == ps->fence_quotes && ps->prefix_len && list->padding) {
+        if (!marker && list->quote_depth == ps->fence_quotes && ps->prefix_len && list->padding) {
             padding = code_list_padding(impl, renderer, ps->fence_quotes, list->padding);
             st = emit_fence_run(impl, renderer, sink, ' ', padding);
             if (st != MDF_OK) return st;
@@ -4073,7 +4076,7 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
          * must not become a word truncation boundary in HTML. */
         if (batch && i + 1 < n && table_is_ascii_letter(ch) && ps->decided &&
             ps->mode < 6 && ps->mode != 3 && !impl->in_code_block &&
-            !ps->list_task_probe && !ps->pending_task_space) {
+            !ps->list_prefix && !ps->pending_task_space) {
             size_t start;
             size_t end;
 
@@ -4745,18 +4748,14 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         }
         goto reset_line;
     }
-    /* LF and EOF both disprove a partial task marker. Its source bytes
-     * belong to this item before any enclosing block can close. */
+    /* LF and EOF reject incomplete task and fence prefixes alike. */
     ps->hard_break = newline && ps->trailing_spaces >= 2;
-    if (ps->list_task_probe) {
-        ps->list_task_probe = 0;
+    if (ps->list_prefix) {
+        ps->list_prefix = 0;
         st = emit_pending_list_item_start(ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
-        if (ps->task_len) {
-            st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->task, ps->task_len, 0);
-            if (st != MDF_OK) return st;
-            ps->task_len = 0;
-        }
+        st = flush_prefix(ps, renderer, sink);
+        if (st != MDF_OK) return st;
     }
     if (ps->pending_task_space) {
         st = render_emit(renderer, sink, MDF_TOKEN_SPACE, " ", 1, 0);
@@ -4971,6 +4970,8 @@ static mdf_status start_list_item(parse_state *ps, mdf_parser_impl *impl, mdf_re
         st = flush_pending_list_item_end(impl, renderer, sink);
     }
     if (st != MDF_OK) return st;
+    /* The required separator counts once, including a tab. Further
+     * source padding belongs to the item prefix. */
     level.content = (unsigned short)(separator + 1);
     level.padding = (unsigned char)(ps->list_marker_len + 1);
     *slot = level;
@@ -4980,9 +4981,74 @@ static mdf_status start_list_item(parse_state *ps, mdf_parser_impl *impl, mdf_re
     ps->prefix_len = 0;
     ps->decided = 1;
     ps->mode = 4;
-    ps->list_task_probe = !ordered;
+    ps->list_prefix = 1;
     ps->list_item_start_pending = 1;
     return ordered ? emit_pending_list_item_start(ps, impl, renderer, sink) : MDF_OK;
+}
+
+static mdf_status start_fence(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer,
+                              mdf_sink *sink, size_t start, int in_list)
+{
+    mdf_status st;
+
+    st = finish_block_paragraph(ps, impl, renderer, sink);
+    if (st != MDF_OK) return st;
+    impl->fence_marker = ps->prefix[start];
+    ps->prefix_len = 0;
+    ps->decided = 1;
+    ps->mode = 7;
+    /* A hard break belongs to the text before this block. */
+    if (in_list) impl->list_boundary = LIST_BLOCK_BREAK;
+    impl->fence_ticks = 3;
+    impl->fence_info_len = 0;
+    impl->fence_info[0] = '\0';
+    return MDF_OK;
+}
+
+/* Both list kinds measure source padding before classifying the first
+ * content. Only a bullet can introduce a task. A fence uses the same
+ * opener, info string and container as on a continuation line. */
+static mdf_status feed_list_prefix(parse_state *ps, mdf_parser_impl *impl,
+                                   mdf_renderer *renderer, mdf_sink *sink, char c)
+{
+    mdf_list_level *list;
+    mdf_status st;
+    size_t start;
+    int task;
+    int fence;
+
+    list = current_list(impl);
+    ps->prefix[ps->prefix_len++] = c;
+    start = table_trim_left(ps->prefix, 0, ps->prefix_len);
+    if (start == ps->prefix_len) {
+        list->content += c == '\t' ? 4 - list->content % 4 : 1;
+        if (start < 4) return MDF_OK;
+    }
+    task = !list->next && list_task_prefix(ps->prefix, ps->prefix_len);
+    if (task && ps->prefix_len < 4) return MDF_OK;
+    st = emit_pending_list_item_start(ps, impl, renderer, sink);
+    if (st != MDF_OK) return st;
+    fence = fence_prefix(ps, start, impl->deck_slide);
+    if (fence < 0) {
+        /* The first tick already confirms the visible list marker. */
+        if (mdf_renderer_is_builtin(renderer)) {
+            mdf_impl *render;
+
+            render = (mdf_impl *)renderer->impl;
+            if (render->format == MDF_FORMAT_ANSI && ansi_flush_pending_list_marker_if_any(render, sink) != 0)
+                return mdf_renderer_fail_from_impl(renderer, render, "sink write failed");
+        }
+        return MDF_OK;
+    }
+    ps->list_prefix = 0;
+    if (fence) return start_fence(ps, impl, renderer, sink, start, 1);
+    if (!task) return flush_prefix(ps, renderer, sink);
+    list->content += 4;
+    list->padding += 4;
+    ps->prefix_len = 0;
+    ps->pending_task_space = 1;
+    if (ps->prefix[1] == ' ') return render_emit(renderer, sink, MDF_TOKEN_TASK_UNCHECKED, NULL, 0, 0);
+    return render_emit(renderer, sink, MDF_TOKEN_TASK_CHECKED, ps->prefix + 1, 1, 0);
 }
 
 static mdf_status start_indented_code(parse_state *ps, mdf_parser_impl *impl,
@@ -5262,21 +5328,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     }
     if (marker < 0 && list->content &&
         (i >= 4 || i >= list->content)) return MDF_OK;
-    if (opens_fence) {
-        st = finish_block_paragraph(ps, impl, renderer, sink);
-        if (st != MDF_OK) return st;
-        impl->fence_marker = ps->prefix[i];
-        ps->prefix_len = 0;
-        ps->decided = 1;
-        ps->mode = 7;
-        /* A hard break belongs to the text before this block. It
-         * cannot turn text after the fence into a hanging line. */
-        if (list->content) impl->list_boundary = LIST_BLOCK_BREAK;
-        impl->fence_ticks = 3;
-        impl->fence_info_len = 0;
-        impl->fence_info[0] = '\0';
-        return MDF_OK;
-    }
+    if (opens_fence) return start_fence(ps, impl, renderer, sink, i, list->content != 0);
     if (!marker && !hashes && list->content &&
         (i >= list->content || (impl->list_boundary == LIST_HARD_BREAK && !ps->quote_depth))) {
         size_t padding;
@@ -5361,32 +5413,7 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
     if (ps->mode == 6) {
         return MDF_OK;
     }
-    if (ps->list_task_probe) {
-        size_t n;
-        int task;
-
-        n = ps->task_len++;
-        ps->task[n] = c;
-        task = list_task_prefix(ps->task, ps->task_len);
-        if (!memcmp(ps->task, "    ", n + 1)) {
-            current_list(impl)->content++;
-            if (n < 3) return MDF_OK;
-        }
-        if (task && n < 3) return MDF_OK;
-        ps->list_task_probe = 0;
-        st = emit_pending_list_item_start(ps, impl, renderer, sink);
-        if (st != MDF_OK) return st;
-        if (task) {
-            current_list(impl)->content += 4;
-            current_list(impl)->padding += 4;
-            ps->pending_task_space = 1;
-            if (ps->task[1] == ' ') return render_emit(renderer, sink, MDF_TOKEN_TASK_UNCHECKED, NULL, 0, 0);
-            return render_emit(renderer, sink, MDF_TOKEN_TASK_CHECKED, ps->task + 1, 1, 0);
-        }
-        st = emit_probe_text(ps, renderer, sink, ps->task, ps->task_len);
-        ps->task_len = 0;
-        return st;
-    }
+    if (ps->list_prefix) return feed_list_prefix(ps, impl, renderer, sink, c);
     if (impl->in_code_block || ps->mode == 3) {
         return render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, &c, 1, 0);
     }
