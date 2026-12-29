@@ -4876,11 +4876,15 @@ static int check_long_query_seams(int compact, mdf_pager_format format)
         mdf_pager_test_allow_small_cache(1);
         _exit(mdf_pager_file_with_options(path, &opts, format, NULL, &cache) == MDF_OK ? 0 : 1);
     }
+    /* The status bar leaves a single content row in the compact
+     * viewport. TEXT moves the ID and its attached query together. */
+    stage = "initial viewport before long-query search";
+    if (wait_for_redraw(master, &out, compact && format == MDF_PAGER_FORMAT_TEXT ?
+                        "\033[Hentry\033" : "ID00") != 0) goto done;
     stage = "a query longer than the viewport keeps its global count visible";
-    if (wait_for_redraw(master, &out, "ID00") != 0) goto done;
     clear_capture(&out);
     if (write_all(master, "/", 1) != 0 || write_all(master, query, query_length) != 0 || write_all(master, "\r", 1) != 0 ||
-        wait_for_redraw(master, &out, "  1/?") != 0) goto done;
+        wait_for_redraw(master, &out, "  1/?") != 0 || require_contains(&out, "ID00") != 0) goto done;
     for (hit = 1; hit < 18; hit++) {
         clear_capture(&out);
         stage = "forward search preserves long matches straddling cache seams";
