@@ -66,7 +66,7 @@ checkout, then run the normal commands with the configured shared cache.
 
 ## Checks
 
-Run commands from the source root. `make help` is the authoritative command list.
+Run commands from the source root.
 `CMAKE_BUILD_PARALLEL_LEVEL` defaults to 2; Make and CTest serialize operations.
 
 | Command | Coverage |
@@ -83,12 +83,26 @@ Run commands from the source root. `make help` is the authoritative command list
 | `make lua-test` | Installed-SDK Lua facade |
 | `make example-smoke-local` | Basic embedding example |
 
-Native checks exercise layout, fragmentation and capacity boundaries. Memory
-checks use compact fixtures for the same ownership and failure transitions.
-Pager checks include tiny cache seams, full-size content allowances, repeated
-search cycles, resized selections, and documents that outgrow the cache after
-narrowing. Sink/trace tests assert actual writes, not only final rendered text;
-see the [streaming contract](streaming.md).
+## Renderer design
+
+The [streaming contract](streaming.md) defines when output reaches the sink.
+Trace a rendering decision through these parts of `src/`.
+
+| Component | Responsibility |
+| --- | --- |
+| `render_parse.c` | Recognize blocks, map source indentation to list and quote prefixes, and choose table layout. |
+| `word_storage.c` | Track syntax through truncation and expose only retained bytes for layout. |
+| `render_ansi.c` and `render_ansi_blocks.c` | Resolve inline markers, measure display columns and place words within the margins. |
+| `mdf.c` | Commit each emission to the sink and report successful writes to the trace. |
+| `render_html.c` | Translate styled segments and link boundaries into HTML. |
+| `pager.c` | Keep a bounded window and use source positions to restore the viewport on resize. |
+
+When changing a decision, test the byte that resolves it. Feed one byte at a
+time, call `flush` after each feed and check the exact sink and trace sequence.
+A final output snapshot alone cannot detect a late write. Use the same input
+in a single feed to check that chunk boundaries do not change output.
+
+## Runtime checks
 
 Native glibc Debug tests run with 128 KiB default worker stacks and glibc's
 thread-stack cache disabled. Test programs and the CLI and Lua interpreter

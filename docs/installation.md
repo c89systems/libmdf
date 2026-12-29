@@ -1,69 +1,19 @@
 # Installation and linking
 
-Archives are split by purpose.
+Choose a [release](https://github.com/c89systems/libmdf/releases) for your
+target. To build and install the CLI from source, see the [README](../README.md).
 
-Source archives are named:
+| File | Contents |
+| --- | --- |
+| `libmdf-<version>.tar.gz` | Sources for the library, CLI, Lua binding and tests |
+| `libmdf-<version>-<target>.tar.gz` | C headers, static and shared libraries, CMake config, pkg-config file and package metadata |
+| `cmdf-<version>-<target>.tar.gz` | `bin/cmdf` and `bin/cmdf.lua` |
+| `libmdf-lua-<version>.tar.gz` | Lua 5.5 facade and native binding sources |
+| `libmdf-<version>-1.rockspec` and `libmdf-<version>-1.src.rock` | LuaRocks build inputs |
 
-```text
-libmdf-<version>.tar.gz
-```
-
-They contain the release source tree for rebuilding the C library, CLI, tests,
-Lua bindings, and release artifacts.
-
-Library SDK archives are named:
-
-```text
-libmdf-<version>-<target>.tar.gz
-```
-
-They contain:
-
-```text
-include/libmdf.h
-include/libmdf/mdf.h
-lib/libmdf.a
-lib/libmdf.so* or lib/libmdf.dylib*
-lib/cmake/libmdf/
-lib/pkgconfig/libmdf.pc
-share/libmdf/package-metadata.txt
-share/doc/libmdf/LICENSE
-share/doc/libmdf/README.md
-share/doc/libmdf/OFL.txt
-share/doc/libmdf/docs/*.md
-```
-
-CLI archives are named:
-
-```text
-cmdf-<version>-<target>.tar.gz
-```
-
-They contain:
-
-```text
-bin/cmdf
-bin/cmdf.lua
-share/doc/cmdf/LICENSE
-share/doc/cmdf/README.md
-share/doc/cmdf/OFL.txt
-share/doc/cmdf/docs/*.md
-```
-
-Both CLI archives and library SDK archives include JetBrains Mono and its
-`OFL.txt` attribution. The font is embedded by libmdf for self-contained HTML
-and deck output.
-
-Lua release artifacts are named:
-
-```text
-libmdf-lua-<version>.tar.gz
-libmdf-<version>-1.rockspec
-libmdf-<version>-1.src.rock
-```
-
-They provide the Lua 5.5 facade and native binding package source. The source
-rock is built against an extracted SDK archive during verification.
+SDK and CLI archives include the README, guides, license and JetBrains Mono
+attribution under `share/doc/libmdf/` and `share/doc/cmdf/` respectively.
+The library embeds the font for self-contained HTML and decks.
 
 Prebuilt targets:
 
@@ -77,8 +27,7 @@ armhf-linux-musl
 arm64-apple-darwin
 ```
 
-Linux `cmdf` binaries are static. The library SDK archives ship both static
-and shared libraries.
+Linux `cmdf` binaries are static.
 
 ## CMake
 

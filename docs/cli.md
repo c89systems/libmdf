@@ -1,33 +1,15 @@
 # cmdf
 
-`cmdf` detects its actual output destination. Terminal output remains themed;
-pipes and files default to escape-free UTF-8 wrapped at 80 columns. `--width`
-overrides wrapping, `--ascii` (or `--ansi off`) forces no escapes, and `--ansi on`
-explicitly enables terminal sequences for a pipe/file. `--osc8 on` cannot
-override OFF. `--boring` remains independent. These policies affect only the
-ANSI renderer. The pager retains interactive terminal behavior and does not
-inherit the non-terminal default from its internal callback sinks.
-
-`cmdf` renders Markdown from a file or stdin and writes ANSI or HTML to stdout
-or `--output`. With `--pager`, it opens a named regular file in the
-[interactive pager](pager.md). By default `.md` renders as Markdown,
-`.txt` word-wraps within the margins, and other files wrap at the screen
-edge. Use `--pager-wrap on|true|yes` or `--pager-wrap off|false|no` to
-override literal wrapping. Markdown keeps its own layout.
+`cmdf` renders Markdown from a file or stdin. Write to stdout or select
+a file with `--output`. Terminals use the current theme. Pipes and files
+default to escape-free UTF-8 at 80 columns. Use `--width` to set the width,
+`--ascii` or `--ansi off` to suppress terminal escapes, and `--ansi on` to
+enable them even for a file. `--boring` controls decoration separately.
 
 ```sh
-cmdf README.md
-cmdf --html README.md -o README.html
-cmdf README.md -o README.txt
-cmdf -b -w 80 --margin-left 2 --margin-right 2 README.md
-cmdf --pager README.md
-cmdf --pager --incremental README.md
-cmdf --pager --pager-format text application.log
-cmdf --pager --pager-format text README.md
-cmdf -p --pager-format raw README.md
-cmdf -p --pager-wrap on -w 72 --margin-left 2 --margin-right 2 notes.log
-cmdf --html --incremental --title "Document title" README.md
-cmdf -p /var/log/messages
+cmdf -w 80 --margin-left 2 --margin-right 2 README.md
+cmdf --html --incremental --title "Project guide" README.md -o guide.html
+cmdf --pager --pager-wrap on application.log
 ```
 
 Run `cmdf --help` for the complete option reference. Detailed guides cover
@@ -35,17 +17,27 @@ Run `cmdf --help` for the complete option reference. Detailed guides cover
 [slide decks](html-slide-deck-mode.md), [charts](charts.md), and
 [streaming and terminal links](streaming.md).
 
-`--simulate` reads input in small chunks as fast as the renderer can consume
-them. `--simulate-delay` is an opt-in demo/probe option for making output timing
-visible; it accepts durations such as `20ms`, `1s`, `500us`, and
-compound values. `--trace-writes` is ANSI-only and writes NDJSON records
-containing sequence number, format, byte length, and base64 data.
-`--incremental` is an ANSI/HTML driver that feeds each bounded
-source read through `feed` and non-EOF `flush`, then calls `finish_document` at
-EOF. Incremental HTML requires `--title`: automatic title detection is a
-one-shot source operation and cannot precede the first streamed emission.
-Deck output uses synchronous source rendering instead. Both drivers exercise
-the incremental lifecycle with synchronous input and output callbacks.
+## Streaming
 
-The [pager guide](pager.md) describes the live incremental receiver used by
-`--pager`, including cache budgets, search, cancellation and resize behavior.
+`--incremental` feeds each input chunk to the renderer, calls `flush` after
+each chunk and finishes the document at EOF. HTML requires `--title` in
+this mode. Decks use the synchronous source API. The pager always reads
+on demand.
+
+Use `--simulate` for small chunks and `--simulate-delay 20ms` to slow
+the input. Durations also accept values such as `500us` and `1s`.
+`--trace-writes` records each ANSI write as one NDJSON record with its
+sequence number, format, byte length and base64 payload.
+
+## Terminal links
+
+`--osc8 auto` and `mdf_detect_osc8_support()` use environment hints without
+terminal I/O. Specific terminal identifiers take precedence. Otherwise
+`TERM=xterm` and `xterm-*` suggest support, including over SSH. `OSC8=0`
+disables automatic detection. Use `--osc8 on` or `--osc8 off` to force a
+choice. Disabling ANSI escapes also disables OSC8.
+
+A multiplexer can interrupt the terminal's automatic detection of links
+across visual rows. For explicit hyperlinks in tmux 3.4 or newer, enable
+`hyperlinks` in `terminal-features` for the outer terminal and use
+`--osc8 on`.

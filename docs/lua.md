@@ -1,42 +1,20 @@
 # Lua 5.5 facade
 
-Lua bindings currently target Lua 5.5 only.
+Use `mdf.render` for a complete string, `mdf.render_stream` for synchronous
+reader and writer callbacks, or `mdf.document_stream` to push fragments.
+For a local build run `make build-debug` and `make lua-env`. See the
+[development guide](development.md) for the interpreter and module paths.
 
-All Lua renderers accept `ansi_mode = "auto" | "on" | "off"` and
-`output_fd`, including string rendering, callback streaming, incremental
-documents, and manual tokens. The default `"auto"` treats an unknown sink as
-non-terminal: escape-free UTF-8 at width 80. Lua cannot infer the destination
-of a writer callback. Set `output_fd = mdf.file_descriptor(output_file)` when
-the callback writes to an open Lua file, including `io.stdout`. The descriptor
-is borrowed for detection; output still goes through the writer callback.
+Set `ansi_mode` to `"auto"`, `"on"` or `"off"`. Automatic detection uses
+`output_fd` once at creation. For a callback writing to a Lua file, pass
+`mdf.file_descriptor(file)`. An unknown destination defaults to escape-free
+UTF-8 at width 80. A positive `width` overrides detection. Recreate the
+renderer if the destination type changes.
 
-`"off"` removes all terminal escapes, including input sequences in code and
-manual tokens, color, resets, and OSC8. Unicode text, table borders, and chart
-shapes remain available; the CLI name `--ascii` does not mean 7-bit ASCII.
-`"on"` permits themed output even for strings or files. `boring = true`
-reduces decoration independently and can still emit resets or OSC8 with
-escapes enabled; combine it with `"off"` for escape-free boring output.
-`osc8 = true` cannot override `"off"`.
-
-Automatic ANSI policy and width resolve once when the renderer is created.
-Binding or replacing a writer does not detect its destination again; recreate
-the renderer when destination type changes. A positive `width` overrides
-detection independently of escape policy, so `"off"` can still use a terminal's
-width. HTML and deck rendering retain their existing behavior. The interactive
-pager enables styling in auto mode and always uses terminal controls for
-navigation, even when its Markdown renderer uses `"off"`.
-
-Local tests and benchmarks build a pinned Lua 5.5.1 interpreter from the
-[official Lua source archive](https://www.lua.org/ftp/) using Bootlin. Its
-private loader and RPATH resolve both libc and the installed development SDK.
-`make build-debug` builds this interpreter at `build/debug/lua-runtime/bin/lua`
-and compiles the facade against the SDK installed at `build/debug/lua-sdk`.
-Native CMake dependencies keep the interpreter, installed SDK, module and CLI
-wrapper current. `make lua-rock` separately exercises local LuaRocks packaging.
-Use `make lua-env` for the local interpreter and module paths; no dependency
-`LD_LIBRARY_PATH` export is needed. The Lua source archive
-is checksum-verified in the shared `CPKT_DEPENDENCY_CACHE`; the interpreter and
-its build files remain under `build/` and are not shipped.
+`"off"` removes all terminal escapes including input sequences and OSC8.
+Unicode text, table borders and chart shapes remain available. `boring = true`
+reduces decoration independently. The [pager](pager.md) still uses terminal
+controls for navigation.
 
 ```lua
 local mdf = require("libmdf")
@@ -65,12 +43,10 @@ end, function(chunk)
 end, { output_fd = mdf.file_descriptor(io.stdout) })
 ```
 
-The reader receives a maximum byte count and must return a string no longer
-than that count; `nil` or an empty string signals EOF. The writer receives
-output chunks; ANSI chunks correspond to decided emissions, and the ANSI-only
-`write_trace` callback observes those writes. Returning `false` fails the
-operation, while `nil` and truthy values accept it. These are synchronous
-callbacks, not a partial-write or queued-output interface.
+The reader returns at most `cap` bytes. Return `nil` or an empty string at
+EOF. Each ANSI output decision calls the writer once. Return `false` to
+signal failure. The optional ANSI `write_trace` callback observes successful
+writes. See [streaming](streaming.md) for timing and storage limits.
 
 ## Receiver handles
 
@@ -123,9 +99,8 @@ to close ANSI terminal state. `flush`, `set_width`, and `set_geometry` do not
 invoke the writer.
 
 ```lua
-local chunks = {}
 local stream = mdf.document_stream({ format = "ansi", boring = true }, function(chunk)
-  chunks[#chunks + 1] = chunk
+  io.write(chunk)
 end)
 
 assert(stream:write("Hello "))
@@ -238,7 +213,7 @@ queries. Handle objects expose `set_sink`, `set_width`, `set_geometry`, `reset`,
 `feed`, `flush`, `finish_document`, `begin_document`, `set_word_buffer`,
 `write_literal`, `escape_markdown`, and `close`. `render`
 returns a string and needs no sink; the other output receiver methods use the
-callback previously supplied to `set_sink`. After `finish_document`, call
+callback from `set_sink`. After `finish_document`, call
 `begin_document` before feeding another incremental document. Bound sink and
 optional `write_trace` callbacks are refreshed to the Lua state making each
 call, so handles returned from collected coroutines remain valid.

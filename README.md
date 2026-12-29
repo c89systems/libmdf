@@ -5,9 +5,10 @@ C API, the `cmdf` command, and Lua 5.5 bindings. The renderer supports headings,
 emphasis, links, lists, quotes, code, tables, and chart fences. HTML output can
 also be a standalone slide deck or a C89 Systems branded page.
 
-ANSI rendering streams decided output to a synchronous sink. The interactive
-pager opens Markdown and log files with a bounded cache, search and resize
-support. Native tests and benchmarks cover rendering and performance.
+Each ANSI output decision triggers one synchronous sink write. You can
+[feed Markdown](docs/streaming.md) one token at a time, even across word
+and UTF-8 boundaries. The [pager](docs/pager.md) supports search and resize
+with a bounded cache.
 
 ## Use cmdf
 
@@ -41,7 +42,7 @@ for escape-free output. Run `cmdf --help` for the full option reference.
 ## Embed in C
 
 Include `<libmdf.h>` or `<libmdf/mdf.h>`. This example materializes a short
-result; the [C API guide](docs/c-api.md) also shows source/sink streaming.
+result. See [streaming](docs/streaming.md) for a callback example.
 
 ```c
 #include <libmdf.h>
