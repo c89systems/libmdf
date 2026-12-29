@@ -4643,32 +4643,6 @@ static int list_task_prefix(const char *s, size_t len)
            (len < 3 || s[2] == ']') && (len < 4 || s[3] == ' ');
 }
 
-static int deck_thematic_break(const char *line, size_t len, size_t i)
-{
-    size_t count;
-    char marker;
-
-    if (i >= 4 || i >= len) return 0;
-    marker = line[i];
-    if (marker != '-' && marker != '*' && marker != '_') {
-        return 0;
-    }
-    count = 0;
-    while (i < len) {
-        if (line[i] == marker) {
-            count++;
-            i++;
-            continue;
-        }
-        if (line[i] == ' ' || line[i] == '\t') {
-            i++;
-            continue;
-        }
-        return 0;
-    }
-    return count >= 3;
-}
-
 /* Like a list marker, a heading is undecided up to the separator. */
 static int heading_prefix(const char *s, size_t len, size_t i)
 {
@@ -4679,25 +4653,6 @@ static int heading_prefix(const char *s, size_t len, size_t i)
     if (i == start || i - start > 6) return 0;
     if (i == len) return -1;
     return s[i] == ' ' ? (int)(i - start) : 0;
-}
-
-/* The HTML parser has consumed every preceding line. Its block state
- * is authoritative, including list ownership changed by a table. */
-int mdf_deck_separator(const mdf *slide, const char *line, size_t len)
-{
-    const mdf_parser *parser;
-    mdf_parser_impl *impl;
-    size_t i;
-
-    i = 0;
-    while (i < len && i < 4 && line[i] == ' ') i++;
-    if (!deck_thematic_break(line, len, i)) return 0;
-    parser = slide ? ((mdf_impl *)slide->impl)->incremental_parser : NULL;
-    if (!parser) return 1;
-    impl = (mdf_parser_impl *)parser->impl;
-    if (impl->in_code_block || impl->in_chart_block ||
-        (impl->prev_quote_depth && !impl->pending_quote_blank_depth && !impl->in_indent_code)) return 0;
-    return !list_container(impl, 0, i)->content;
 }
 
 static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int final);
@@ -5499,6 +5454,62 @@ void mdf_parser_release_stream(mdf_parser *self)
            offsetof(mdf_parser_impl, stream_state) - offsetof(mdf_parser_impl, error));
 }
 
+static mdf_status finish_frontmatter(mdf_parser *self, parser_stream_state *state,
+                                      mdf_renderer *renderer, mdf_sink *sink)
+{
+    const char *filtered;
+    size_t len;
+    int decided;
+
+    if (state->frontmatter.passthrough || !state->frontmatter.len) return MDF_OK;
+    if (frontmatter_decide(&state->frontmatter, 1, &filtered, &len, &decided) != 0) {
+        mdf_parser_set_error(self, "frontmatter filter failed");
+        return MDF_ERROR_PARSE;
+    }
+    if (!decided || !len) return MDF_OK;
+    return table_filter_feed(&state->tables, &state->parse, (mdf_parser_impl *)self->impl,
+                             renderer, sink, filtered, len);
+}
+
+/* The private slide receiver gets a complete source line. A thematic
+ * break cannot be part of an unfinished metadata or table header.
+ * Resolve those in source order before consulting the block owner. */
+static mdf_status deck_check_break(mdf_parser *self, parser_stream_state *state, mdf_renderer *renderer,
+                                   mdf_sink *sink, const char *line, size_t len)
+{
+    mdf_parser_impl *impl;
+    mdf_status st;
+    size_t i;
+    size_t indent;
+    size_t count;
+    char marker;
+
+    if (len && line[len - 1] == '\n') len--;
+    if (len && line[len - 1] == '\r') len--;
+    indent = 0;
+    while (indent < len && indent < 4 && line[indent] == ' ') indent++;
+    if (indent >= 4 || indent == len) return MDF_OK;
+    marker = line[indent];
+    if (marker != '-' && marker != '*' && marker != '_') return MDF_OK;
+    count = 0;
+    for (i = indent; i < len; i++) {
+        if (line[i] == marker) count++;
+        else if (line[i] != ' ' && line[i] != '\t') return MDF_OK;
+    }
+    if (count < 3) return MDF_OK;
+    impl = (mdf_parser_impl *)self->impl;
+    st = finish_frontmatter(self, state, renderer, sink);
+    if (st != MDF_OK) return st;
+    if (state->tables.state == 2) {
+        st = table_filter_end(&state->tables, &state->parse, impl, renderer, sink, 1);
+        if (st != MDF_OK) return st;
+    }
+    if (!impl->in_code_block && !impl->in_chart_block &&
+        (!impl->prev_quote_depth || impl->pending_quote_blank_depth || impl->in_indent_code) &&
+        !list_container(impl, 0, indent)->content) impl->deck_slide = MDF_SLIDE_END;
+    return MDF_OK;
+}
+
 static mdf_status mdf_parser_feed_unfiltered(mdf_parser *self,
                            mdf_renderer *renderer,
                            mdf_sink *sink,
@@ -5525,6 +5536,10 @@ static mdf_status mdf_parser_feed_unfiltered(mdf_parser *self,
     }
     if (len == 0) {
         return MDF_OK;
+    }
+    if (impl->deck_slide) {
+        st = deck_check_break(self, state, renderer, sink, data, len);
+        if (st != MDF_OK || impl->deck_slide == MDF_SLIDE_END) return st;
     }
     if (state->frontmatter.passthrough ||
         (!state->frontmatter.len && !frontmatter_opening_prefix_possible(data, 1))) {
@@ -5630,9 +5645,6 @@ mdf_status mdf_parser_finish_document(mdf_parser *self, mdf_renderer *renderer, 
 {
     mdf_parser_impl *impl;
     parser_stream_state *state;
-    const char *filtered;
-    size_t filtered_len;
-    int decided;
     mdf_status st;
 
     if (self == NULL || self->impl == NULL || renderer == NULL || sink == NULL || sink->write == NULL) {
@@ -5652,24 +5664,8 @@ mdf_status mdf_parser_finish_document(mdf_parser *self, mdf_renderer *renderer, 
     if (state == NULL) {
         return MDF_ERROR_NOMEM;
     }
-    if (!state->frontmatter.passthrough && state->frontmatter.len > 0) {
-        if (frontmatter_decide(&state->frontmatter, 1, &filtered, &filtered_len, &decided) != 0) {
-            mdf_parser_set_error(self, "frontmatter filter failed");
-            return MDF_ERROR_PARSE;
-        }
-        if (decided && filtered_len > 0) {
-            st = table_filter_feed(&state->tables, &state->parse, impl, renderer, sink, filtered, filtered_len);
-            if (st != MDF_OK) {
-                if (st == MDF_ERROR_NOMEM &&
-                    (impl->retention_limit_exceeded || state->tables.retention_limit_exceeded)) {
-                    mdf_parser_set_error(self, "pending row or construct exceeds the 65536-byte retention limit");
-                    return MDF_ERROR_PARSE;
-                }
-                return st;
-            }
-        }
-    }
-    st = table_filter_finish(&state->tables, &state->parse, impl, renderer, sink);
+    st = finish_frontmatter(self, state, renderer, sink);
+    if (st == MDF_OK) st = table_filter_finish(&state->tables, &state->parse, impl, renderer, sink);
     if (st != MDF_OK) {
         if (st == MDF_ERROR_NOMEM &&
             (impl->retention_limit_exceeded || state->tables.retention_limit_exceeded)) {

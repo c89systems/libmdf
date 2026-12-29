@@ -381,7 +381,7 @@ typedef struct mdf_parser_impl {
     int prev_quote_line_text;
     int prev_hard_break;
     int in_chart_block;
-    char deck_slide;
+    enum { MDF_NO_SLIDE, MDF_SLIDE_BODY, MDF_SLIDE_END } deck_slide;
     char fence_marker;
     size_t fence_ticks;
     FILE *fence_tail;

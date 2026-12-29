@@ -2627,6 +2627,37 @@ int main(int argc, char **argv)
     inst->string_free(inst, out);
     out = NULL;
     {
+        static const char *const probes[] = {"", "+++\na: 1\n", ";;;\na: 1\n", "+++\na: 1\n+++\n"};
+        static const char *const breaks[] = {"---", "***", "___"};
+        size_t i;
+        size_t j;
+
+        for (i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
+            for (j = 0; j < sizeof(breaks) / sizeof(breaks[0]); j++) {
+                char source[128];
+                char quoted[64];
+
+                sprintf(source, "%s> |value| = 3\n%s\nAfter\n\n---\n# Next\n", probes[i], breaks[j]);
+                sprintf(quoted, "|value| = 3 %s After", breaks[j]);
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out && strstr(out, quoted) &&
+                                count_substrings(out, "<section class=\"mdf-slide") == 2,
+                                "a rejected table header establishes the quote before a deck break");
+                inst->string_free(inst, out);
+                out = NULL;
+                sprintf(source, "%s```\n%s\n```\n---\n# Next\n", probes[i], breaks[j]);
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out && !strstr(out, "```") &&
+                                count_substrings(out, "<section class=\"mdf-slide") == 2 &&
+                                strstr(out, "class=\"mdf-slide-header\"") &&
+                                (strstr(out, "a: 1") != NULL) == (i == 1 || i == 2),
+                                "only closed metadata is consumed before a fenced slide separator");
+                inst->string_free(inst, out);
+                out = NULL;
+            }
+        }
+    }
+    {
         static const struct {
             const char *body;
             int splits;

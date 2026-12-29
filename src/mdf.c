@@ -1632,6 +1632,7 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
     for (;;) {
         int rc;
         size_t content_len;
+        mdf_parser *parser;
 
         rc = deck_reader_line(&reader, &line);
         if (rc < 0) {
@@ -1718,12 +1719,13 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
             if (status != MDF_OK) goto done;
             in_front_matter = 0;
         }
-        if (mdf_deck_separator(input.renderer, line.buf, content_len)) {
-            status = deck_render_write_slide(self, &input, &html_opts, sink, &slide_index);
-        } else {
-            status = deck_slide_input(self, &input, &html_opts, line.buf, line.len);
-        }
+        status = deck_slide_input(self, &input, &html_opts, line.buf, line.len);
         if (status != MDF_OK) goto done;
+        parser = ((mdf_impl *)input.renderer->impl)->incremental_parser;
+        if (((mdf_parser_impl *)parser->impl)->deck_slide == MDF_SLIDE_END) {
+            status = deck_render_write_slide(self, &input, &html_opts, sink, &slide_index);
+            if (status != MDF_OK) goto done;
+        }
     }
     if (in_front_matter) {
         status = deck_render_write_slide(self, &input, &html_opts, sink, &slide_index);
@@ -2525,7 +2527,7 @@ static mdf_status mdf_incremental_start(mdf *renderer, mdf_sink *sink)
     }
     /* Deck slides use the synchronous source contract, even though
      * the private HTML receiver consumes one source line at a time. */
-    if (impl->html_fragment) ((mdf_parser_impl *)impl->incremental_parser->impl)->deck_slide = 1;
+    if (impl->html_fragment) ((mdf_parser_impl *)impl->incremental_parser->impl)->deck_slide = MDF_SLIDE_BODY;
     else mdf_parser_enable_incremental_limits(impl->incremental_parser);
     impl->incremental_state = MDF_INCREMENTAL_ACTIVE;
     return MDF_OK;

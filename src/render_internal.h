@@ -93,7 +93,6 @@ typedef struct html_bridge_sink {
     int boring;
 } html_bridge_sink;
 
-int mdf_deck_separator(const mdf *slide, const char *line, size_t len);
 int render_token_is_text(mdf_token_type t);
 mdf_status render_emit(mdf_renderer *renderer, mdf_sink *sink, mdf_token_type type, const char *text, size_t len, int level);
 mdf_status mdf_renderer_fail_session(mdf_renderer *self, mdf_status st, const char *msg);
