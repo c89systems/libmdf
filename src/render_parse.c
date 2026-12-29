@@ -5135,7 +5135,10 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
      * heading owns its line, while the list still owns its numbering. */
     hashes = final || indented || (!depth && list->content) ? 0 : heading_prefix(ps, i);
     opens_fence = final || indented ? 0 : fence_prefix(ps, i);
-    if (opens_fence < 0) return MDF_OK;
+    /* After a blank quoted item the hanging indent belongs to text,
+     * but a new list marker supplies its own. Keep the prefix together
+     * until the marker probe has settled that choice. */
+    if (opens_fence < 0 || (marker < 0 && ps->pending_quote_depth && block && list->content)) return MDF_OK;
     if (hashes <= 0 && !opens_fence && (!block || marker)) {
         /* Only an unindented paragraph can still become a lazy quote
          * below. A hanging continuation resumes its outer list. */
@@ -5194,6 +5197,9 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         ps->prefix_len = 0;
         ps->decided = 1;
         ps->mode = 7;
+        /* A hard break belongs to the text before this block. It
+         * cannot turn text after the fence into a hanging line. */
+        if (list->content) impl->list_boundary = LIST_BLOCK_BREAK;
         impl->fence_ticks = 3;
         impl->fence_info_len = 0;
         impl->fence_info[0] = '\0';

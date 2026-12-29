@@ -186,7 +186,7 @@ typedef struct mdf_impl {
     int quote_gap_min_width;
     int wrap_list_depth;
     int list_item_open;
-    int list_blank_newline_emitted;
+    int list_blank_covered;
     int suppress_list_hardbreak_space;
     int suppress_list_marker_padding;
     int pending_list_marker;

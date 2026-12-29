@@ -1431,6 +1431,107 @@ static int check_line_boundary(mdf_options *opts, const char *input, const char 
     return failed;
 }
 
+/* The visible text is independent of which marker owns each layer.
+ * Exercise adjacent and separated closing runs, and make the next
+ * segment observable with both a single feed and bytewise input. */
+static int check_nested_boundaries(mdf_options *opts)
+{
+    static const char *const marks[] = {"*", "**", "_", "__"};
+    static const char *const words[] = {"src/*.c", "2*3=6", "foo_bar"};
+    static const size_t count = sizeof(marks) / sizeof(marks[0]);
+    size_t i;
+    size_t j;
+    size_t k;
+    char input[96];
+    char expected[96];
+
+    for (i = 0; i < count; i++) {
+        for (j = 0; j < count; j++) {
+            const char *a;
+            const char *b;
+
+            a = marks[i];
+            b = marks[j];
+            for (k = 0; k < sizeof(words) / sizeof(words[0]); k++) {
+                sprintf(input, "%sSee %sfiles %s%s today%s plain", a, b, words[k], b, a);
+                sprintf(expected, "See files %s today plain\n", words[k]);
+                if (check_line_boundary(opts, input, expected)) return 1;
+            }
+            for (k = 0; k < count; k++) {
+                const char *c;
+
+                c = marks[k];
+                sprintf(input, "%sa %sb %sc%s%s%s f", a, b, c, c, b, a);
+                if (check_line_boundary(opts, input, "a b c f\n")) return 1;
+                sprintf(input, "%sa %sb %sc%s%s d%s f", a, b, c, c, b, a);
+                if (check_line_boundary(opts, input, "a b c d f\n")) return 1;
+                sprintf(input, "%sa %sb %sc%s d%s e%s f", a, b, c, c, b, a);
+                if (check_line_boundary(opts, input, "a b c d e f\n")) return 1;
+                sprintf(input, "%sa %sb(%sc%s)%s end%s f", a, b, c, c, b, a);
+                if (check_line_boundary(opts, input, "a b(c) end f\n")) return 1;
+                sprintf(input, "%sa %sb(%s$5%s)%s end%s f", a, b, c, c, b, a);
+                if (check_line_boundary(opts, input, "a b($5) end f\n")) return 1;
+                sprintf(input, "%sa %sb(%s`c`%s)%s end%s f", a, b, c, c, b, a);
+                if (check_line_boundary(opts, input, "a b(c) end f\n")) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int check_list_block_boundaries(mdf_options *opts)
+{
+    static const char *const quotes[] = {"> ", "> > "};
+    static const char *const items[] = {"- ", "1. ", "12. "};
+    static const struct { const char *source; const char *visible; } words[] = {
+        {"**note**", "note"}, {"123", "123"}, {"1)abc", "1)abc"}, {"123.", "123."},
+        {"`x`", "x"}, {"#tag", "#tag"}, {"-word", "-word"}, {"1x", "1x"}, {"+text", "+text"}
+    };
+    size_t i;
+    size_t j;
+    size_t k;
+    char input[96];
+    char expected[96];
+
+    for (i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+        const char *item;
+        int pad;
+
+        item = items[i];
+        pad = (int)strlen(item);
+        for (j = 0; j < sizeof(quotes) / sizeof(quotes[0]); j++) {
+            const char *q;
+            int n;
+
+            q = quotes[j];
+            n = (int)strlen(q) - 1;
+            for (k = 0; k < sizeof(words) / sizeof(words[0]); k++) {
+                sprintf(input, "%s%sabc\n%.*s\n%s%*s%s", q, item, n, q, q, pad, "", words[k].source);
+                sprintf(expected, "%s%sabc\n%.*s\n%s%*s%s\n", q, item, n, q, q, pad, "", words[k].visible);
+                if (check_line_boundary(opts, input, expected)) return 1;
+            }
+        }
+        for (j = 0; j <= 1; j++) {
+            for (k = 0; k <= 2; k++) {
+                int n;
+
+                n = sprintf(input, "%sa%s\n%*s```\n%*sx\n%*s```\n%.*s", item, j ? "  " : "",
+                            pad, "", pad, "", pad, "", (int)k, "\n\n");
+                strcpy(input + n, "para");
+                sprintf(expected, "%sa\n%*sx\n\npara\n", item, pad, "");
+                if (check_line_boundary(opts, input, expected)) return 1;
+                sprintf(input + n, "%sb", item);
+                sprintf(expected, "%sa\n%*sx\n\n%sb\n", item, pad, "", i == 0 ? "- " : i == 1 ? "2. " : "13. ");
+                if (check_line_boundary(opts, input, expected)) return 1;
+                sprintf(input + n, "%*stext", pad, "");
+                sprintf(expected, "%sa\n%*sx\n\n%*stext\n", item, pad, "", pad, "");
+                if (check_line_boundary(opts, input, expected)) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int test_line_boundaries(void)
 {
     static const char *const quotes[] = {"", "> ", "> > "};
@@ -1574,6 +1675,9 @@ static int test_line_boundaries(void)
                 sprintf(input, "- a\n  - b\n    > q\n  >%*s\nend\n\nmore", pad, "");
                 if (check_line_boundary(&opts, input, "- a\n  - b\n    > q\n\nend\n\nmore\n")) return 1;
             }
+            if (check_nested_boundaries(&opts) || check_list_block_boundaries(&opts) ||
+                check_line_boundary(&opts, "*foo _bar（*€5*）_* f", "foo bar（€5） f\n") ||
+                check_line_boundary(&opts, "*foo _bar(*<https://a.com>*)_* f", "foo bar(https://a.com) f\n")) return 1;
             if (check_line_boundary(&opts, "**See *docs/*.** next", "See docs/. next\n") ||
                 check_line_boundary(&opts, "**See *docs/*. end** next", "See docs/. end next\n") ||
                 check_line_boundary(&opts, "**See *docs/*.c* end** next", "See docs/*.c end next\n") ||
