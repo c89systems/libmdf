@@ -74,8 +74,8 @@ the release version.
 
 ### macOS diagnostics
 
-The `macOS arm64 diagnostics` workflow runs on branch pushes. It builds
-libmdf and cmdf with Xcode on Apple Silicon, runs the native C and CLI
+The `macOS diagnostics` workflow runs on branch pushes. It builds
+libmdf and cmdf with Xcode on Intel macOS, runs the native C and CLI
 tests, and verifies installed CMake and pkg-config consumers before and
 after relocation. GitHub also offers manual dispatch when the workflow
 is present on `trunk`. Release builds and verification run locally, with

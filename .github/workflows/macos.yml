@@ -1,4 +1,4 @@
-name: macOS arm64 diagnostics
+name: macOS diagnostics
 
 on:
   push:
@@ -11,10 +11,11 @@ permissions:
 jobs:
   native:
     name: Native build and tests
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 20
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      MACOS_ARCH: x86_64
       MACOSX_DEPLOYMENT_TARGET: "15.0"
 
     steps:
@@ -25,7 +26,7 @@ jobs:
       - name: Prepare native tools
         shell: bash
         run: |
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = "$MACOS_ARCH"
           xcodebuild -version
           brew install bash cmake coreutils grep ninja pkgconf
           printf '%s\n' "$(brew --prefix bash)/bin" \
@@ -40,7 +41,7 @@ jobs:
           SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
           cc=$(xcrun --sdk macosx --find clang)
           export SDKROOT
-          native=(-G Ninja -DCMAKE_OSX_ARCHITECTURES=arm64 "-DCMAKE_C_COMPILER=$cc"
+          native=(-G Ninja "-DCMAKE_OSX_ARCHITECTURES=$MACOS_ARCH" "-DCMAKE_C_COMPILER=$cc"
                   "-DCMAKE_OSX_SYSROOT=$SDKROOT"
                   "-DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET")
           build="$PWD/build/macos-debug"
@@ -60,7 +61,7 @@ jobs:
             if [[ "$prefix" != "$sdk" ]]; then mv "$sdk" "$prefix"; fi
             dylib="$prefix/lib/libmdf.$abi.dylib"
             for binary in "$prefix/bin/cmdf" "$prefix/lib/libmdf.a" "$dylib"; do
-              test "$(xcrun lipo -archs "$binary")" = arm64
+              test "$(xcrun lipo -archs "$binary")" = "$MACOS_ARCH"
             done
             xcrun otool -D "$dylib" | grep -Fx "@rpath/libmdf.$abi.dylib"
             tests/test_shared_exports.sh "$nm" "$dylib" darwin
