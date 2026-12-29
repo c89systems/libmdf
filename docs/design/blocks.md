@@ -102,6 +102,8 @@ of the line to satisfy its marker grammar.
 An unordered list marker waits for its separator.
 An ordered marker requires one to nine decimal digits,
 marker punctuation and a separator.
+A space or tab directly after either marker
+contributes one column to the item’s continuation indent.
 A tenth source digit establishes ordinary text.
 A generated ordinal can widen as numbering advances.
 An incompatible byte settles ordinary text.

@@ -4632,7 +4632,7 @@ static int list_marker_prefix(const char *s, size_t len, size_t i)
     if (j == i ? (s[j] != '-' && s[j] != '*' && s[j] != '+') :
                  (s[j] != '.' && s[j] != ')')) return 0;
     if (j + 1 == len) return -1;
-    return s[j + 1] == ' ' ? (int)j + 1 : 0;
+    return s[j + 1] == ' ' || s[j + 1] == '\t' ? (int)j + 1 : 0;
 }
 
 /* Unordered items probe at most four further bytes. A partial task

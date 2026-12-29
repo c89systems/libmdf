@@ -2658,6 +2658,28 @@ int main(int argc, char **argv)
         }
     }
     {
+        static const char *const markers[] = {"-", "+", "*", "1.", "2)"};
+        size_t i;
+        int pad;
+
+        for (i = 0; i < sizeof(markers) / sizeof(markers[0]); i++) {
+            for (pad = 0; pad <= 3; pad++) {
+                char source[80];
+                int child;
+
+                child = (size_t)pad > strlen(markers[i]);
+                sprintf(source, "%s\titem\n%*s---\n%*snext\n", markers[i], pad, "", pad, "");
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out &&
+                                count_substrings(out, "<section class=\"mdf-slide") == (child ? 1u : 2u) &&
+                                (!child || strstr(out, "item --- next")),
+                                "a tab separates a list marker from the item without widening its indent");
+                inst->string_free(inst, out);
+                out = NULL;
+            }
+        }
+    }
+    {
         static const struct {
             const char *body;
             int splits;
