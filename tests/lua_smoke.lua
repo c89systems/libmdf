@@ -204,6 +204,35 @@ local out = mdf.render("# Lua\n\nbody\n", { ansi_mode = "on", boring = true })
 assert(out:match("Lua"), out)
 assert(out:match("body"), out)
 
+-- A change of quote depth ends the paragraph just like an explicit closer.
+for _, format in ipairs({ "ansi", "html" }) do
+  for _, width in ipairs({ 8, 17, 80 }) do
+    local opts = { format = format, html_title = "Quotes", html_disable_embedded_font = true,
+                   ansi_mode = "on", osc8 = false, width = width }
+    for from = 1, 4 do
+      for to = 1, 4 do
+        if from ~= to then
+          for _, marker in ipairs({ "*", "**", "_", "__", "***" }) do
+            local first = ("> "):rep(from) .. marker .. "outer"
+            local rest = "\n" .. ("> "):rep(to) .. "inner\n> tail"
+            local expected = mdf.render(first .. marker .. rest, opts)
+            assert_equal(mdf.render(first .. rest, opts), expected, first .. rest)
+            assert_equal(collect_stream(first .. rest, opts, 1), expected, first .. rest)
+          end
+        end
+      end
+    end
+    for _, first in ipairs({ "first", "**first**", "# first" }) do
+      for _, blank in ipairs({ ">", "> ", "> >", "> > " }) do
+        local input = first .. "\n" .. blank .. "\nlast"
+        local expected = mdf.render(first .. "\n\nlast", opts)
+        assert_equal(mdf.render(input, opts), expected, input)
+        assert_equal(collect_stream(input, opts, 1), expected, input)
+      end
+    end
+  end
+end
+
 -- Headings with no ordinary text can finish without ever using their text style.
 for _, prefix in ipairs({ "", "> ", "- Outer\n  ", "> - Outer\n>   ", "> > " }) do
   for level = 1, 6 do

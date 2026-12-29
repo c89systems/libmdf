@@ -4398,7 +4398,8 @@ static mdf_status flush_pending_quote_blank(parse_state *ps, mdf_parser_impl *im
             padding = fitting_padding(renderer, impl->pending_quote_blank_depth, impl->pending_quote_blank_padding);
             render->quote_prefix_indent = (int)padding + render->opts.margin_left;
         }
-        st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->pending_quote_blank_depth, 1);
+        st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->pending_quote_blank_depth,
+                                           MDF_QUOTE_NEW_LINE | MDF_QUOTE_END_INLINE);
         impl->pending_quote_blank_depth = 0;
         if (st != MDF_OK) {
             return st;
@@ -4408,6 +4409,9 @@ static mdf_status flush_pending_quote_blank(parse_state *ps, mdf_parser_impl *im
     impl->pending_quote_blank_depth = 0;
     impl->prev_quote_depth = 0;
     if (keep_quote == 0) {
+        /* A paragraph or heading can already own this separation.
+         * Its queued breaks will be emitted with the next block. */
+        if (render && !render->pending_quote_end && render->pending_breaks) return MDF_OK;
         /* A newline inside an open quote repeats its prefix. Outside
          * the quote the same blank line ends the paragraph instead. */
         return render_emit(renderer, sink, render && render->pending_quote_end ?
@@ -4442,13 +4446,14 @@ static mdf_status emit_quote_prefix_depth_level(parse_state *ps, mdf_renderer *r
 static mdf_status flush_pending_quote_prefix(parse_state *ps, mdf_parser_impl *impl,
                                              mdf_renderer *renderer, mdf_sink *sink)
 {
-    int new_block;
+    int flags;
     int depth;
 
     depth = ps->pending_quote_depth;
     if (!depth) return MDF_OK;
     ps->pending_quote_depth = 0;
-    new_block = impl->prev_quote_depth > depth || impl->list_boundary == LIST_BLOCK_BREAK;
+    flags = impl->prev_quote_depth > depth || impl->list_boundary == LIST_BLOCK_BREAK ? MDF_QUOTE_NEW_LINE : 0;
+    if (impl->prev_quote_depth && impl->prev_quote_depth != depth) flags |= MDF_QUOTE_END_INLINE;
     if (ps->quote_parent && mdf_renderer_is_builtin(renderer)) {
         mdf_impl *render;
         size_t padding;
@@ -4458,7 +4463,7 @@ static mdf_status flush_pending_quote_prefix(parse_state *ps, mdf_parser_impl *i
         render->quote_prefix_indent = (int)padding + render->opts.margin_left;
     }
     set_quote_gaps(impl, renderer, ps->quote_parent ? depth : 0);
-    return emit_quote_prefix_depth_level(ps, renderer, sink, depth, new_block);
+    return emit_quote_prefix_depth_level(ps, renderer, sink, depth, flags);
 }
 
 static mdf_status emit_quote_suffixes(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
@@ -4608,7 +4613,8 @@ static mdf_status flush_quoted_item_text(parse_state *ps, mdf_parser_impl *impl,
         impl->list_boundary = LIST_BLOCK_BREAK;
     i = continuation_indent(impl, list_container(impl, depth, SIZE_MAX), i);
     st = ps->pending_quote_depth ? flush_pending_quote_prefix(ps, impl, renderer, sink) :
-         emit_quote_prefix_depth_level(ps, renderer, sink, depth, impl->list_boundary == LIST_BLOCK_BREAK);
+         emit_quote_prefix_depth_level(ps, renderer, sink, depth,
+                                       impl->list_boundary == LIST_BLOCK_BREAK ? MDF_QUOTE_NEW_LINE : 0);
     if (st != MDF_OK) return st;
     if (impl->list_boundary == LIST_BLOCK_BREAK && mdf_renderer_is_builtin(renderer)) {
         mdf_impl *render;

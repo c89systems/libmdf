@@ -12,6 +12,11 @@
 #define MDF_MAX_RETAINED_CONSTRUCT_BYTES 65536
 #define MDF_ANSI_SYNTAX_MAX_BYTES 1048576u
 
+/* A repeated list prefix starts a line within the same paragraph.
+ * A deeper quote ends the paragraph while reusing its outer prefix. */
+#define MDF_QUOTE_NEW_LINE 1
+#define MDF_QUOTE_END_INLINE 2
+
 typedef struct html_segment {
     char *text;
     size_t len;

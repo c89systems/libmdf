@@ -194,7 +194,7 @@ int ansi_handle_pending_quote_block_start(mdf_impl *impl, mdf_sink *sink, const 
     int visible_col;
 
     impl->pending_quote_end = 0;
-    if (token->level <= 0 && impl->ansi_col > 0) {
+    if (!(token->level & MDF_QUOTE_NEW_LINE) && impl->ansi_col > 0) {
         impl->quote_open = 1;
         visible_col = impl->ansi_col;
         if (impl->opts.margin_left > 0 && visible_col >= impl->opts.margin_left) {
@@ -423,9 +423,11 @@ int ansi_prepare_for_token(mdf_impl *impl, mdf_sink *sink, const mdf_token *toke
     if (block || (token->type != MDF_TOKEN_TEXT && token->len)) impl->ansi_literal_marker_run = 0;
     if (block) {
         if (ansi_resolve_before_block(impl, sink) != 0) return -1;
-        /* A heading or list can interrupt a lazy quote without a
-         * paragraph end. Finish its inline content before the new marker. */
-        if (token->type == MDF_TOKEN_HEADING_START || token->type == MDF_TOKEN_LIST_ITEM_START) {
+        /* An interruption can arrive without a paragraph-end token.
+         * Finish inline content before the first marker of the new block. */
+        if (token->type == MDF_TOKEN_HEADING_START || token->type == MDF_TOKEN_LIST_ITEM_START ||
+            (token->type == MDF_TOKEN_BLOCKQUOTE_START && impl->pending_quote_end &&
+             (token->level & MDF_QUOTE_END_INLINE))) {
             if (ansi_inline_flush_literal(impl, sink) != 0 || ansi_flush_word(impl, sink) != 0) return -1;
         }
         if (token->type == MDF_TOKEN_HEADING_START) {
