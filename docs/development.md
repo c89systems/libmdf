@@ -72,6 +72,15 @@ GNU tar is required for packaging. On macOS set `LIBMDF_TAR=gtar`.
 `LIBMDF_ABI_VERSION` sets the shared-library ABI version independently of
 the release version.
 
+### macOS diagnostics
+
+The manual `macOS arm64 diagnostics` workflow builds libmdf and cmdf with
+Xcode on Apple Silicon. It runs the native C and CLI tests and verifies
+installed CMake and pkg-config consumers before and after relocation.
+Once the workflow is on `trunk`, select **Run workflow** in GitHub Actions
+or use `gh workflow run macos.yml --ref <branch>`. Release builds and
+verification run locally, with osxcross for the shipped Darwin packages.
+
 ## Renderer checks and goldens
 
 `render_parse.c` resolves block boundaries. `render_ansi.c` and

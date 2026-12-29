@@ -2227,7 +2227,7 @@ static int test_line_boundaries(void)
             for (q = 2; q <= 4; q++) {
                 const char *prefix;
 
-                prefix = "> > > > " + 2 * (4 - q);
+                prefix = &"> > > > "[2 * (4 - q)];
                 for (n = 0; n <= 3; n++) {
                     sprintf(input, "%s8. one\n%s%*s```foo``` tail\n%s1. two\n",
                             prefix, prefix, (int)n, "", prefix);
@@ -2468,11 +2468,11 @@ static int test_line_boundaries(void)
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
             pad = opts.width - 3;
-            sprintf(expected, "> a\n> %.*s\n> %s\n", pad, "abcdefgh", "abcdefgh" + pad);
+            sprintf(expected, "> a\n> %.*s\n> %s\n", pad, "abcdefgh", &"abcdefgh"[pad]);
             if (check_line_boundary(&opts, "> a  \n> abcdefgh\n", expected) ||
                 check_line_boundary(&opts, "> a  \n> **abcdefgh**\n", expected)) return 1;
             pad -= 2;
-            sprintf(expected, "> > a\n> > %.*s\n> > %s\n", pad, "abcdef", "abcdef" + pad);
+            sprintf(expected, "> > a\n> > %.*s\n> > %s\n", pad, "abcdef", &"abcdef"[pad]);
             if (check_line_boundary(&opts, "> > a  \n> > abcdef\n", expected)) return 1;
         }
     }
@@ -3400,7 +3400,7 @@ static int check_heading_after_quote(mdf_options *opts, const char *quote, int l
 
     if (strlen(quote) + sizeof("\n###### Heading\nBody") > sizeof(input))
         return expect(0, "heading interruption fixture fits");
-    sprintf(input, "%s\n%s Heading\nBody", quote, "######" + (6 - level));
+    sprintf(input, "%s\n%.*s Heading\nBody", quote, level, "######");
     heading = strchr(input, '\n') + 1;
     limit = 16 * strlen(input);
     failed = render_capture_limited(MDF_FORMAT_ANSI, opts, quote, strlen(quote), limit, &quoted) != MDF_OK;
@@ -6236,7 +6236,7 @@ static int test_nbsp_list_margins(void)
     static const char *const narrow[] = {
         "  ", "-", "\n", "  ", "  ", "x", "x", "?", "\n", "  ", "  ", "\302\240", "A", "B", "\n"
     };
-    static const char *const fitting[] = {"  ", "-", " ", "xx?\302\240" "AB", "\n"};
+    static const char *const fitting[] = {"  ", "-", " ", "xx?\302\240AB", "\n"};
     static const size_t fragments[] = {1, 7, 4096};
     mdf_options opts;
     capture cap;
@@ -12263,7 +12263,7 @@ static int test_html_inline_fence_prefixes(void)
             const char *run;
             capture fed;
 
-            run = "`````" + (5 - ticks);
+            run = &"`````"[5 - ticks];
             sprintf(input, "%s%stwo%s three\n", prefixes[i], run, run);
             failed = incremental_capture_format(MDF_FORMAT_HTML, &opts, input, 1, &fed) != MDF_OK;
             failed |= expect(reference.out && fed.out && !strcmp(reference.out, fed.out), input);
@@ -12291,7 +12291,7 @@ static int test_html_quoted_headings(void)
         for (level = 1; level <= 6; level++) {
             const char *hashes;
 
-            hashes = "######" + (6 - level);
+            hashes = &"######"[6 - level];
             sprintf(heading, ">%s Inside &amp; more</span></span></span>", hashes);
             for (continued = 0; continued <= 1; continued++) {
                 tail[0] = '\0';
@@ -12464,7 +12464,7 @@ static int test_html_heading_links(void)
             for (level = 1; level <= 6; level++) {
                 const char *hashes;
 
-                hashes = "######" + (6 - level);
+                hashes = &"######"[6 - level];
                 sprintf(start, ">%s %s", hashes, cases[i].start);
                 sprintf(end, "%s</span>%s", cases[i].end, q ? "</span></span>" : "");
                 for (continued = 0; continued <= 1; continued++) {

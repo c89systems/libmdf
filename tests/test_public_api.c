@@ -2745,8 +2745,8 @@ int main(int argc, char **argv)
             for (level = 1; level <= 6; level++) {
                 char source[128];
 
-                sprintf(source, "# Cover\n\n---\n%ssh\n%s comment\necho hi\n%s\n",
-                        fences[i], "######" + 6 - level, fences[i]);
+                sprintf(source, "# Cover\n\n---\n%ssh\n%.*s comment\necho hi\n%s\n",
+                        fences[i], level, "######", fences[i]);
                 st = inst->render_cstr(inst, source, &out);
                 fails += expect(st == MDF_OK && out && strstr(out, "# comment") && strstr(out, "echo hi") &&
                                 count_substrings(out, "<span class=\"mdf-heading\"") == 1 &&
