@@ -3042,6 +3042,9 @@ static int numbering_seek(void *userdata, const mdf_source_offset *offset)
  * redraw. Every selected passage has an independent, explicit ordinal. */
 static int check_resize_cache_expansion(int compact)
 {
+    static const mdf_pager_format formats[] = {
+        MDF_PAGER_FORMAT_TEXT, MDF_PAGER_FORMAT_MARKDOWN, MDF_PAGER_FORMAT_RAW
+    };
     capture out;
     struct winsize size;
     pager_large_source *probe;
@@ -3072,11 +3075,16 @@ static int check_resize_cache_expansion(int compact)
     mode = 0;
     budget = compact ? 4096 : 65536;
     stage = "cache-expanding resize fixture";
-    for (mode = 0; mode < 4; mode++) {
+    for (mode = 0; mode < (int)(2 * sizeof(formats) / sizeof(formats[0])); mode++) {
+        mdf_pager_format format;
+        int markdown;
+
+        format = formats[mode / 2];
+        markdown = format == MDF_PAGER_FORMAT_MARKDOWN;
         memset(probe, 0, sizeof(*probe));
         probe->expected_content_allocation = budget + 1;
         probe->allocation_limit = budget * 65 + 32768;
-        count = mode & 2 ? (compact ? 50 : 790) : (compact ? 51 : 819);
+        count = markdown ? (compact ? 50 : 790) : (compact ? 51 : 819);
         size.ws_col = 80;
         size.ws_row = compact ? 3 : 10;
         target = count - (size.ws_row - 1);
@@ -3091,7 +3099,7 @@ static int check_resize_cache_expansion(int compact)
             record[strlen(record)] = 'x';
             record[79] = '\n';
             if (write_all(fd, record, sizeof(record)) != 0 ||
-                ((mode & 2) && write_all(fd, "\n", 1) != 0)) goto done;
+                ((markdown) && write_all(fd, "\n", 1) != 0)) goto done;
         }
         if (close(fd) != 0) goto done;
         fd = -1;
@@ -3107,7 +3115,7 @@ static int check_resize_cache_expansion(int compact)
             memset(&input, 0, sizeof(input));
             input.file = fopen(path, "rb");
             if (input.file == NULL) _exit(2);
-            input.chunk = mode & 2 ? 3 : 509;
+            input.chunk = markdown ? 3 : 509;
             input.probe = probe;
             source.userdata = &input;
             source.read = numbering_read;
@@ -3120,14 +3128,13 @@ static int check_resize_cache_expansion(int compact)
             opts.allocator.free = pager_large_free;
             cache.cache_budget = budget;
             if (compact) mdf_pager_test_allow_small_cache(1);
-            status = mdf_pager_seekable_source(path, &source, &opts,
-                mode & 2 ? MDF_PAGER_FORMAT_MARKDOWN : MDF_PAGER_FORMAT_TEXT, NULL, &cache);
+            status = mdf_pager_seekable_source(path, &source, &opts, format, NULL, &cache);
             fclose(input.file);
             _exit(status == MDF_OK && probe->live == 0 ? 0 : 1);
         }
         stage = "the original width caches the entire document";
         if (wait_for_redraw(master, &out, "0%") != 0 || require_contains(&out, "--%") == 0 ||
-            probe->bytes_read != (size_t)count * (mode & 2 ? 81u : 80u) ||
+            probe->bytes_read != (size_t)count * (markdown ? 81u : 80u) ||
             probe->content_allocations != 1 || probe->seeks != 1) goto done;
         probe->fail_read = probe->fail_seek = 1;
         clear_capture(&out);
@@ -3147,25 +3154,35 @@ static int check_resize_cache_expansion(int compact)
                 require_contains(&out, passage) != 0 || probe->content_allocations != 1 ||
                 probe->peak > probe->allocation_limit) goto done;
             if (mode & 1) {
+                int split;
+                int move;
+
                 stage = "search navigation retains the recovered selection";
-                if (require_contains(&out, compact && !(mode & 2) && !(step & 1) ?
-                    "\033[7mTAR" : "\033[7mTARGET\033[27m") != 0) goto done;
-                clear_capture(&out);
-                if (write_all(master, "n", 1) != 0 || wait_for_redraw(master, &out, "  2/") != 0) goto done;
-                if (compact && (mode & 2) && !(step & 1)) {
-                    /* At twelve columns Markdown moves TARGET to its own
-                     * row. Look up one row to verify its paragraph label. */
-                    clear_capture(&out);
-                    if (write_all(master, "k", 1) != 0 || wait_for_redraw(master, &out, "  2/") != 0) goto done;
+                /* ROW00000 and the space take nine columns. At twelve
+                 * columns raw mode splits TARGET across rows, while
+                 * text and Markdown move the whole word to row two. */
+                split = size.ws_col == 12 && format == MDF_PAGER_FORMAT_RAW;
+                for (move = 0; move <= 2; move++) {
+                    const char *rank;
+
+                    rank = move == 1 ? "  2/" : "  1/";
+                    if (move) {
+                        clear_capture(&out);
+                        if (write_all(master, move == 1 ? "n" : "N", 1) != 0 ||
+                            wait_for_redraw(master, &out, rank) != 0) goto done;
+                        if (size.ws_col == 12 && !split) {
+                            /* Search starts the view at the match. Bring
+                             * its source label back into view as well. */
+                            clear_capture(&out);
+                            if (write_all(master, "k", 1) != 0 || wait_for_redraw(master, &out, rank) != 0) goto done;
+                        }
+                    }
+                    if (require_contains(&out, move == 1 ? next_passage : passage) != 0) goto done;
+                    if (split) {
+                        if (require_contains(&out, "\033[7mTAR\033[27m") != 0 ||
+                            require_contains(&out, "\033[7mGET\033[27m") != 0) goto done;
+                    } else if (require_contains(&out, "\033[7mTARGET\033[27m") != 0) goto done;
                 }
-                if (require_contains(&out, next_passage) != 0) goto done;
-                clear_capture(&out);
-                if (write_all(master, "N", 1) != 0 || wait_for_redraw(master, &out, "  1/") != 0) goto done;
-                if (compact && (mode & 2) && !(step & 1)) {
-                    clear_capture(&out);
-                    if (write_all(master, "k", 1) != 0 || wait_for_redraw(master, &out, "  1/") != 0) goto done;
-                }
-                if (require_contains(&out, passage) != 0) goto done;
             } else if (!(step & 1)) {
                 clear_capture(&out);
                 if (write_all(master, "j", 1) != 0 || wait_for_redraw(master, &out, "\033[H") != 0) goto done;
