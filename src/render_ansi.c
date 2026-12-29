@@ -4194,22 +4194,32 @@ static int ansi_file_pattern_prefix(unsigned long cp)
     return cp == '/' || cp == '_';
 }
 
-/* Before the first word commits, an unpaired star between digits or
- * in a file extension is text. Consult lexical bytes, including any
- * discarded by the word limit. An actual closer takes precedence. */
+/* Only a numeric operand or file prefix makes a star ambiguous.
+ * A digit in v2 is part of a name, so *v2* can close immediately.
+ * Capture this before any style transition empties the word. */
+static char ansi_star_left(mdf_impl *impl)
+{
+    char prev;
+
+    prev = ansi_inline_previous(impl);
+    if (ascii_is_digit_char(prev) && ansi_emphasis_payload(impl)->identifier) return 0;
+    return prev;
+}
+
+static int ansi_literal_star(unsigned long left, unsigned long right)
+{
+    return (left >= '0' && left <= '9' && right >= '0' && right <= '9') ||
+           (ansi_file_pattern_prefix(left) && right == '.');
+}
+
+/* An explicit closer takes precedence over first-word recovery. */
 static int ansi_literal_at_word_end(const mdf_impl *impl)
 {
-    char left;
-    char right;
-
     if (impl->inline_emph_nested_delim != '*') return ansi_attached_identifier_pair(impl);
     if (impl->inline_emph_delim != '_' || impl->inline_emph_nested_count != 1 ||
         impl->inline_emph_parent_count || impl->inline_emph_nested_committed ||
         impl->word.head_offset || !impl->word.head_len) return 0;
-    left = impl->inline_emph_nested_left;
-    right = impl->word.head[0];
-    return (ascii_is_digit_char(left) && ascii_is_digit_char(right)) ||
-           (ansi_file_pattern_prefix((unsigned char)left) && right == '.');
+    return ansi_literal_star(impl->inline_emph_nested_left, impl->word.head[0]);
 }
 
 static int ansi_restore_literal_run(mdf_impl *impl, mdf_sink *sink)
@@ -4249,7 +4259,7 @@ static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, unsigned long
      * star can still be an operator or wildcard in 2*3 or a file glob. */
     if (run == impl->inline_emph_nested_count) {
         if (impl->inline_emph_nested_delim == '*')
-            boundary = !(ascii_is_digit_char(ansi_inline_previous(impl)) && next >= '0' && next <= '9');
+            boundary = next == '.' || !ansi_literal_star(ansi_star_left(impl), next);
         return boundary ? ansi_close_nested_emphasis(impl, sink, 0) : ansi_flush_nested_markers(impl, sink);
     }
     if (run > impl->inline_emph_nested_count) return 0;
@@ -8731,7 +8741,7 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
      * enclosing span or change text already committed to the sink. */
     if (impl->inline_emph_parent_count)
         return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
-    impl->inline_emph_nested_left = ansi_inline_previous(impl);
+    impl->inline_emph_nested_left = ansi_star_left(impl);
     impl->inline_emph_nested_parens = impl->inline_emph_nested_left == '(';
     charged = ansi_word_charge(impl);
     if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
@@ -8801,7 +8811,7 @@ static int ansi_possible_literal_star(mdf_impl *impl)
 {
     char prev;
 
-    prev = ansi_inline_previous(impl);
+    prev = ansi_star_left(impl);
     return ansi_file_pattern_prefix((unsigned char)prev) || ascii_is_digit_char(prev);
 }
 
@@ -9048,7 +9058,7 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
      * lexical meaning whether it could open or close another style. */
     if (marker == '*' && impl->inline_emph_nested_delim == '_' && impl->inline_emph_nested_count) {
         impl->ansi_emph_marker_pending = 0;
-        if (ansi_file_pattern_prefix(ansi_emphasis_previous_codepoint(impl)) ? next == '.' : next >= '0' && next <= '9') {
+        if (ansi_literal_star(ansi_emphasis_previous_codepoint(impl), next)) {
             if (marker != impl->inline_emph_delim && MDF_ANSI_STYLED(impl)) {
                 impl->ansi_pending_style_reset = 1;
                 if (ansi_resume_outer_style(impl, NULL) != 0) return -1;

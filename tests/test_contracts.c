@@ -1438,6 +1438,7 @@ static int check_nested_boundaries(mdf_options *opts)
 {
     static const char *const marks[] = {"*", "**", "_", "__"};
     static const char *const words[] = {"src/*.c", "2*3=6", "foo_bar"};
+    static const char *const names[] = {"v2", "v2.1", "x123456789", "r2d2", "id_45", "β3"};
     static const size_t count = sizeof(marks) / sizeof(marks[0]);
     size_t i;
     size_t j;
@@ -1445,6 +1446,21 @@ static int check_nested_boundaries(mdf_options *opts)
     char input[96];
     char expected[sizeof(input) + 1];
 
+    for (i = 1; i < count; i++) {
+        for (j = 0; j < sizeof(names) / sizeof(names[0]); j++) {
+            sprintf(input, "%srelease *%s*3%s normal", marks[i], names[j], marks[i]);
+            sprintf(expected, "release %s3 normal\n", names[j]);
+            if (check_line_boundary(opts, input, expected)) return 1;
+            sprintf(input, "%ssee *old %s*3 now%s end", marks[i], names[j], marks[i]);
+            sprintf(expected, "see old %s3 now end\n", names[j]);
+            if (check_line_boundary(opts, input, expected)) return 1;
+            sprintf(input, "*a __b *%s*3 c__ d* end", names[j]);
+            sprintf(expected, "a b %s3 c d end\n", names[j]);
+            if (check_line_boundary(opts, input, expected)) return 1;
+        }
+        sprintf(input, "%ssee *x=12.5*2*4=100* now%s end", marks[i], marks[i]);
+        if (check_line_boundary(opts, input, "see x=12.5*2*4=100 now end\n")) return 1;
+    }
     for (i = 0; i < 2; i++) {
         char run[25];
 
@@ -5382,6 +5398,9 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "**_foo________bar_**", "foo________bar");
     fails += test_styled_word_limits(opts, "__*src/*.c*__", "src/*.c");
     fails += test_styled_word_limits(opts, "__*2*3=6*__", "2*3=6");
+    fails += test_styled_word_limits(opts, "__*v2*3__", "v23");
+    fails += test_styled_word_limits(opts, "__*v2.4*3__", "v2.43");
+    fails += test_styled_word_limits(opts, "__*x=12*3*__", "x=12*3");
     fails += test_styled_word_limits(opts, "___abc_123_def___", "abc_123_def");
     fails += test_styled_word_limits(opts, "**Note:***important*", "Note:important");
     fails += test_styled_word_limits(opts, "**Note:****bold**", "Note:bold");
@@ -12334,6 +12353,7 @@ static int test_html_inline_boundaries(void)
         capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
                         "_src/*.test_js files_ next\n\n__2*3_total is six__ next\n\n"
+                        "**release *v2*3** normal\n\n"
                         "Name: ____ ID: ***** Code: ________\n\n"
                         "*Files **images (*test.go)** here* end\n\n"
                         "*Files **logs_*.txt** here* end\n\n*Files **images (*.png)** here* end\n\n"
@@ -12345,6 +12365,10 @@ static int test_html_inline_boundaries(void)
                                  "file glob remains literal inside italics");
         fails += expect_contains(cap.out, "font-weight:700;\">2*3_total is six</span>",
                                  "multiplication sign remains literal inside strong text");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">v2</span>"
+                                 "<span style=\"color:rgb(229,229,229);font-weight:700;\">3</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> normal</span>",
+                                 "a version closes its own style before a numeric suffix");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">foo___bar</span>",
                                  "identifier remains in both styles across a long underscore run");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">logs_*.txt</span>",

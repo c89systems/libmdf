@@ -29,6 +29,7 @@ typedef struct mdf_word_storage {
     unsigned char head[8]; /* Lexical prefix, even at smaller word limits. */
     unsigned short space_prefix;
     unsigned char head_len;
+    unsigned char identifier; /* Digits in the current operand belong to a name. */
     unsigned char continued; /* This segment starts inside an existing lexical word. */
     unsigned char past_head; /* More lexical bytes followed the full prefix. */
     unsigned char entity_state; /* Lexical &name; suffix, including discarded bytes. */

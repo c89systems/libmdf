@@ -140,8 +140,13 @@ static void word_note_syntax(mdf_word_storage *word, unsigned char byte, size_t 
         word->head_offset = offset + 1;
         word->head_len = 0;
         word->past_head = 0;
+        word->identifier = 0;
         return;
     }
+    /* Decimal points and digits continue either a number or a name.
+     * Operators start another operand, even past the retention limit. */
+    if ((byte < '0' || byte > '9') && byte != '.')
+        word->identifier = byte >= 0x80 || byte == '_' || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
     if (word->head_len < sizeof(word->head)) word->head[word->head_len++] = byte;
     else word->past_head = 1;
 }
@@ -319,6 +324,7 @@ static int word_recount(mdf_impl *impl, mdf_word_storage *word)
     word->head_len = 0;
     word->past_head = 0;
     word->entity_state = MDF_WORD_ENTITY_NONE;
+    word->identifier = 0;
     memset(word->tail, 0, sizeof(word->tail));
     word->space_prefix = 0;
     word->head_offset = 0;
