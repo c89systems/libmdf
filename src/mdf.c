@@ -986,29 +986,6 @@ static int deck_line_is_fence(const char *line, size_t len, size_t start, char *
     return 1;
 }
 
-static void deck_note_list_indent(const char *line, size_t len, size_t i, size_t *continuation_indent)
-{
-    size_t digits;
-
-    if ((line[i] == '-' || line[i] == '+' || line[i] == '*') &&
-        i + 1 < len &&
-        (line[i + 1] == ' ' || line[i + 1] == '\t')) {
-        *continuation_indent = i + 2;
-        return;
-    }
-    digits = 0;
-    while (i + digits < len && line[i + digits] >= '0' && line[i + digits] <= '9') {
-        digits++;
-    }
-    if (digits > 0 &&
-        digits <= 9 &&
-        i + digits + 1 < len &&
-        (line[i + digits] == '.' || line[i + digits] == ')') &&
-        (line[i + digits + 1] == ' ' || line[i + digits + 1] == '\t')) {
-        *continuation_indent = i + digits + 2;
-    }
-}
-
 static int deck_line_is_separator(const char *line, size_t len, size_t i)
 {
     size_t count;
@@ -1790,7 +1767,8 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
     int front_matter_has_key;
     int blockquote_lazy_active;
     int shell_open;
-    size_t list_indent;
+    size_t indents[MDF_MAX_LIST_DEPTH + 1];
+    size_t depth;
     size_t slide_index;
     char fence_marker;
     size_t fence_len;
@@ -1823,7 +1801,8 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
     front_matter_has_key = 0;
     blockquote_lazy_active = 0;
     shell_open = 0;
-    list_indent = 0;
+    depth = 0;
+    indents[0] = 0;
     slide_index = 0;
     fence_marker = '\0';
     fence_len = 0;
@@ -1938,14 +1917,18 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
             }
         }
         start = mdf_indent_bytes(line.buf, content_len, (size_t)-1, &columns);
-        if (!fence_len && start < content_len && columns < list_indent) list_indent = 0;
-        if (mdf_fence_indent_allowed(columns, list_indent) &&
+        /* A dedent can return to an enclosing item. Blank and fenced
+         * lines never select a new owner. */
+        if (!fence_len && start < content_len) {
+            while (depth && columns < indents[depth]) depth--;
+        }
+        if (mdf_fence_indent_allowed(columns, indents[depth]) &&
             deck_line_is_fence(line.buf, content_len, start, &fence_marker, &fence_len)) {
             blockquote_lazy_active = 0;
         } else if (!fence_len) {
             if (start == content_len) {
                 blockquote_lazy_active = 0;
-            } else if (!blockquote_lazy_active && !list_indent && columns < 4 &&
+            } else if (!blockquote_lazy_active && !depth && columns < 4 &&
                        deck_line_is_separator(line.buf, content_len, start)) {
                 if (deck_render_write_slide(self,
                                             &html_renderer,
@@ -1958,8 +1941,11 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
                     goto done;
                 }
                 continue;
-            } else if (columns < 4) {
-                deck_note_list_indent(line.buf, content_len, start, &list_indent);
+            } else if (columns < indents[depth] + 4) {
+                size_t content;
+
+                content = mdf_list_content_indent(line.buf, content_len, start);
+                if (content && depth < MDF_MAX_LIST_DEPTH) indents[++depth] = content;
                 if (line.buf[start] == '>') blockquote_lazy_active = 1;
             }
         }

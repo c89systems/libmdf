@@ -4615,20 +4615,46 @@ static mdf_status flush_quoted_item_text(parse_state *ps, mdf_parser_impl *impl,
 
 /* Shared by quote interruption, list continuation and item start.
  * Return -1 while undecided, 0 for text or the index of the separator. */
-static int list_marker_prefix(const parse_state *ps, size_t i)
+static int list_marker_prefix(const char *s, size_t len, size_t i)
 {
     size_t j;
 
     j = i;
-    while (j < ps->prefix_len && ps->prefix[j] >= '0' && ps->prefix[j] <= '9') j++;
+    while (j - i < 10 && j < len && s[j] >= '0' && s[j] <= '9') j++;
     /* Markdown permits one to nine digits. A tenth digit settles
      * ordinary text before conversion, even on a 32-bit target. */
     if (j - i > 9) return 0;
-    if (j == ps->prefix_len) return -1;
-    if (j == i ? (ps->prefix[j] != '-' && ps->prefix[j] != '*' && ps->prefix[j] != '+') :
-                 (ps->prefix[j] != '.' && ps->prefix[j] != ')')) return 0;
-    if (j + 1 == ps->prefix_len) return -1;
-    return ps->prefix[j + 1] == ' ' ? (int)j + 1 : 0;
+    if (j == len) return -1;
+    if (j == i ? (s[j] != '-' && s[j] != '*' && s[j] != '+') :
+                 (s[j] != '.' && s[j] != ')')) return 0;
+    if (j + 1 == len) return -1;
+    return s[j + 1] == ' ' ? (int)j + 1 : 0;
+}
+
+/* Unordered items probe at most four further bytes. A partial task
+ * changes no indent until the space after the closing bracket. */
+static int list_task_prefix(const char *s, size_t len)
+{
+    return len && s[0] == '[' && (len < 2 || s[1] == ' ' || s[1] == 'x' || s[1] == 'X') &&
+           (len < 3 || s[2] == ']') && (len < 4 || s[3] == ' ');
+}
+
+/* The deck already has the source line. Measure the same marker and
+ * bounded padding that start_list_item and feed_decided consume. */
+size_t mdf_list_content_indent(const char *s, size_t len, size_t start)
+{
+    int separator;
+    size_t content;
+    size_t extra;
+
+    separator = list_marker_prefix(s, len, start);
+    if (separator <= 0) return 0;
+    content = (size_t)separator + 1;
+    if (content > start + 2) return content;
+    if (len - content >= 4 && list_task_prefix(s + content, 4)) return content + 4;
+    extra = 0;
+    while (extra < 4 && content + extra < len && s[content + extra] == ' ') extra++;
+    return content + extra;
 }
 
 static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int final);
@@ -5162,7 +5188,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         consume_quote_prefix(ps);
         return MDF_OK;
     }
-    marker = final ? 0 : list_marker_prefix(ps, i);
+    marker = final ? 0 : list_marker_prefix(ps->prefix, ps->prefix_len, i);
     if (indented && (block || impl->in_indent_code || ps->prefix[i] == '>' || (!list->content && !marker))) {
         return start_indented_code(ps, impl, renderer, sink, list);
     }
@@ -5330,8 +5356,7 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
 
         n = ps->task_len++;
         ps->task[n] = c;
-        task = ps->task[0] == '[' && (!n || ps->task[1] == ' ' || ps->task[1] == 'x' || ps->task[1] == 'X') &&
-               (n < 2 || ps->task[2] == ']') && (n < 3 || c == ' ');
+        task = list_task_prefix(ps->task, ps->task_len);
         if (!memcmp(ps->task, "    ", n + 1)) {
             current_list(impl)->content++;
             if (n < 3) return MDF_OK;

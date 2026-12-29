@@ -2433,15 +2433,35 @@ int main(int argc, char **argv)
                     "html deck splits thematic separators including indentation but not fenced quoted list indented-code or chart-fence content");
     inst->string_free(inst, out);
     {
-        static const char *const items[] = {"- item", "1. item", "100. item"};
-        static const int indents[] = {2, 3, 5};
+        static const char *const items[] = {
+            "- item", "1. item", "100. item", "- [x] task", "* [ ] todo", "+ [X] done",
+            "-     padded", "- [x]literal", "1. [x] text", "- parent\n  - [x] child"
+        };
+        static const int indents[] = {2, 3, 5, 6, 6, 6, 6, 2, 3, 8};
         size_t item;
         int pad;
 
         for (item = 0; item < sizeof(items) / sizeof(items[0]); item++) {
+            /* An unclosed fence owns the separator. An indented code
+             * line that only looks like a fence ends before it. */
+            for (pad = 4; pad <= 12; pad++) {
+                char source[192];
+                int opens;
+
+                opens = pad >= indents[item] && pad < indents[item] + 4;
+                if (indents[item] == 8 && pad < 6) opens = 1; /* parent item */
+                sprintf(source, "%s\n\n%*s```\n\n---\n\n# Next\n", items[item], pad, "");
+                out = NULL;
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out &&
+                                count_substrings(out, "<section class=\"mdf-slide") == (opens ? 1u : 2u),
+                                "the list content indent distinguishes deck fences from indented code");
+                inst->string_free(inst, out);
+            }
             for (pad = 0; pad <= 5; pad++) {
                 char source[192];
 
+                if (pad == 5 && indents[item] > 5) continue;
                 if (pad == 5) {
                     sprintf(source, "%s\n%*s~~~text\n---\n\t ~~~\n---\n# Next\n", items[item], indents[item], "");
                 } else {
