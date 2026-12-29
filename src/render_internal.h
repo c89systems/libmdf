@@ -102,7 +102,7 @@ typedef struct mdf_deck_blocks {
     size_t fence_quotes;
     size_t fence_len;
     char fence_marker;
-    int lazy_quote;
+    enum { DECK_BLOCK, DECK_TEXT, DECK_QUOTED_TEXT } paragraph;
 } mdf_deck_blocks;
 
 int mdf_deck_separator(mdf_deck_blocks *blocks, const char *line, size_t len);

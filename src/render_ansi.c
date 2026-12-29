@@ -793,6 +793,10 @@ static int ansi_write_styled_split_source_reset_suffix(mdf_impl *impl, mdf_sink 
 {
     size_t suffix_cols;
 
+    /* The splitter styles each piece itself. A line break must never
+     * schedule the closed emphasis for restoration on the plain suffix. */
+    impl->ansi_active_inline_style = NULL;
+    impl->ansi_pending_inline_style = NULL;
     if (ansi_write_styled_split_source_full_width(impl, sink, style, text) != 0) {
         return -1;
     }
@@ -3745,10 +3749,6 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
                       impl->ansi_pending_inline_style != final_emph_style) ? "" : final_emph_style;
         if (!ansi_word_fits_here(impl, word_cols, 0) &&
             !(ansi_terminal_link_wrap(impl) && ansi_word_contains_url(&impl->word))) {
-            impl->ansi_active_inline_style = NULL;
-            impl->ansi_pending_inline_style = NULL;
-            /* Each hard break resets the style, including when the
-             * preceding word already activated it on the first line. */
             if (ansi_write_styled_split_source_reset_suffix(impl, sink, final_emph_style,
                     mdf_text_slice(mdf_text_word(&impl->word), 0, impl->ansi_pending_final_emph_base_len),
                     mdf_text_slice(mdf_text_word(&impl->word), impl->ansi_pending_final_emph_base_len, impl->word.len - impl->ansi_pending_final_emph_base_len)) != 0) {

@@ -15203,6 +15203,28 @@ static int test_spooled_emphasis_suffix_contract(void)
     input = (char *)malloc(4300);
     if (input == NULL) return 1;
     fails = 0;
+    /* The style ends before the suffix, even if the suffix alone has
+     * to move to a new line. No subsequent word can inherit the style. */
+    mdf_options_init(&opts);
+    opts.ansi_mode = MDF_ANSI_ON;
+    for (opts.width = 3; opts.width <= 8; opts.width++) {
+        static const char *const spans[] = {"*one hello*.", "**one hello**.", "_one hello_.", "__one hello__."};
+
+        for (l = 0; l < sizeof(spans) / sizeof(spans[0]); l++) {
+            char *dot;
+
+            sprintf(input, "%s ok", spans[l]);
+            for (fragmented = 0; fragmented <= 1; fragmented++) {
+                st = incremental_capture(&opts, input, fragmented ? 1 : strlen(input), &cap);
+                dot = cap.out ? strchr(cap.out, '.') : NULL;
+                fails += expect(st == MDF_OK && dot && !strchr(dot, '\033') && strstr(dot, "ok\n") &&
+                                (opts.width != 5 || strstr(cap.out, "\033[0m\n. ok\n")),
+                                "wrapped punctuation and the following word are plain");
+                fails += expect_trace_matches_writes(&cap, "wrapped emphasis reset matches sink writes");
+                capture_free(&cap);
+            }
+        }
+    }
     for (styled = 0; styled < 2; styled++) {
         if (contract_memory_checks && !styled) continue;
         for (context = 0; context < 3; context++) {

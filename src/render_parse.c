@@ -4708,6 +4708,18 @@ static int deck_thematic_break(const char *line, size_t len, size_t i)
     return count >= 3;
 }
 
+/* Like a list marker, a heading is undecided up to the separator. */
+static int heading_prefix(const char *s, size_t len, size_t i)
+{
+    size_t start;
+
+    start = i;
+    while (i - start < 7 && i < len && s[i] == '#') i++;
+    if (i == start || i - start > 6) return 0;
+    if (i == len) return -1;
+    return s[i] == ' ' ? (int)(i - start) : 0;
+}
+
 /* Deck separators also allow spaced thematic breaks and tilde fences.
  * Inspect just the source prefix. The active fence owns its exact quote
  * depth and list ancestry until a matching close, even on lines that
@@ -4748,20 +4760,45 @@ int mdf_deck_separator(mdf_deck_blocks *blocks, const char *line, size_t len)
         columns = cursor.extra;
         quotes++;
     }
-    if (!blocks->fence_len) {
-        blocks->depth = level;
-        if (i == len) blocks->lazy_quote = 0;
+    if (!block_start) {
+        if (!blocks->fence_len) {
+            blocks->depth = level;
+            blocks->paragraph = DECK_BLOCK;
+        }
+        return 0;
     }
-    if (!block_start) return 0;
     if (deck_line_is_fence(line, len, i, &blocks->fence_marker, &blocks->fence_len)) {
+        blocks->depth = level;
         blocks->fence_quotes = quotes;
-        blocks->lazy_quote = 0;
+        blocks->paragraph = DECK_BLOCK;
         return 0;
     }
     if (blocks->fence_len) return 0;
-    if (quotes) blocks->lazy_quote = 1;
-    if (!blocks->lazy_quote && !level && deck_thematic_break(line, len, i)) return 1;
+    if (!quotes && !level && blocks->paragraph != DECK_QUOTED_TEXT && deck_thematic_break(line, len, i)) {
+        blocks->depth = 0;
+        blocks->paragraph = DECK_BLOCK;
+        return 1;
+    }
+    if ((quotes || !level) && heading_prefix(line, len, i) > 0) {
+        blocks->depth = level;
+        blocks->paragraph = DECK_BLOCK;
+        return 0;
+    }
     width = mdf_list_prefix_width(line + i, len - i);
+    /* Only plain text inherits the current paragraph's list. A blank
+     * or a block opener selects its owner by indentation instead. */
+    if (!width && blocks->paragraph != DECK_BLOCK && level < blocks->depth) {
+        if (quotes) {
+            /* An explicit quote cannot skip a dedented parent list. */
+            if (blocks->lists[level].quotes == quotes) level = blocks->depth;
+        } else if (!level || !blocks->lists[blocks->depth - 1].quotes) {
+            /* Hanging text outside a quote resumes its outer item. */
+            level = blocks->depth;
+        }
+    }
+    blocks->depth = level;
+    if (quotes) blocks->paragraph = DECK_QUOTED_TEXT;
+    else if (width || columns || blocks->paragraph != DECK_QUOTED_TEXT) blocks->paragraph = DECK_TEXT;
     if (width && level < MDF_MAX_LIST_DEPTH) {
         blocks->lists[level].quotes = quotes;
         blocks->lists[level].indent = columns + width;
@@ -5119,18 +5156,6 @@ static mdf_status start_indented_code(parse_state *ps, mdf_parser_impl *impl,
     return st;
 }
 
-/* Like a list marker, a heading is undecided up to the separator. */
-static int heading_prefix(const parse_state *ps, size_t i)
-{
-    size_t start;
-
-    start = i;
-    while (i < ps->prefix_len && ps->prefix[i] == '#') i++;
-    if (i == start || i - start > 6) return 0;
-    if (i == ps->prefix_len) return -1;
-    return ps->prefix[i] == ' ' ? (int)(i - start) : 0;
-}
-
 static int prefix_quote_depth(const parse_state *ps)
 {
     return ps->pending_quote_depth ? ps->pending_quote_depth : ps->quote_depth;
@@ -5307,7 +5332,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     }
     /* Plain hanging text continues the item. In an explicit quote a
      * heading owns its line, while the list still owns its numbering. */
-    hashes = final || indented || (!depth && list->content) ? 0 : heading_prefix(ps, i);
+    hashes = final || indented || (!depth && list->content) ? 0 : heading_prefix(ps->prefix, ps->prefix_len, i);
     opens_fence = final || indented ? 0 : fence_prefix(ps, i);
     /* After a blank quoted item the hanging indent belongs to text,
      * but a new list marker supplies its own. Keep the prefix together

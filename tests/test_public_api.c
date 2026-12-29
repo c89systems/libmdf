@@ -2434,6 +2434,56 @@ int main(int argc, char **argv)
     inst->string_free(inst, out);
     {
         static const struct {
+            const char *item;
+            int indent;
+        } items[] = {{"- parent", 4}, {"1. parent", 5}, {"- [x] task", 8}, {"- parent\n  - child", 6}};
+        static const char *const text[] = {"lazy", " lazy", "#tag", "**bold**", "lazy\nmore"};
+        size_t i;
+        size_t j;
+        int blank;
+
+        for (i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+            for (j = 0; j < sizeof(text) / sizeof(text[0]); j++) {
+                for (blank = 0; blank <= 1; blank++) {
+                    char source[160];
+
+                    sprintf(source, "%s\n%s%s\n%*s```text\n---\n%*s```\n---\n# Next\n",
+                            items[i].item, blank ? "\n" : "", text[j], items[i].indent, "", items[i].indent, "");
+                    out = NULL;
+                    st = inst->render_cstr(inst, source, &out);
+                    fails += expect(st == MDF_OK && out &&
+                                    count_substrings(out, "<section class=\"mdf-slide") == (blank ? 3u : 2u) &&
+                                    (blank || !strstr(out, "```")),
+                                    "only paragraph continuations preserve the list owning a deck fence");
+                    inst->string_free(inst, out);
+                }
+            }
+        }
+    }
+    {
+        static const struct {
+            const char *text;
+            int keeps_child;
+        } cases[] = {
+            {"lazy", 1}, {"#tag", 1}, {"# Heading", 0}, {"  lazy", 0}, {"  # Heading", 0},
+            {"> quote", 0}, {"  > quote", 0}, {"    > quote", 1}
+        };
+        size_t i;
+
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            char source[128];
+
+            sprintf(source, "- one\n  - two\n    > - child\n%s\n      ```text\n\n---\n# Next\n", cases[i].text);
+            out = NULL;
+            st = inst->render_cstr(inst, source, &out);
+            fails += expect(st == MDF_OK && out &&
+                            count_substrings(out, "<section class=\"mdf-slide") == (cases[i].keeps_child ? 1u : 2u),
+                            "deck fences distinguish lazy text from a return to the outer list");
+            inst->string_free(inst, out);
+        }
+    }
+    {
+        static const struct {
             const char *line;
             int indent;
         } boundaries[] = {
