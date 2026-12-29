@@ -1,5 +1,9 @@
 /* Markdown, width, ANSI, nonspooling limit (0 = default), resize to 6 after byte,
  * one-based deciding byte per sink write (omitted = EOF), exact write payloads. */
+{"snake_case-**_foo_** rest", 80, 1, 0, 0, {21},
+ {"snake_case-\033[1m\033[3m\033[1;35mfoo", "\033[0m ", "rest", "\n"}},
+{"file\\*name-__*foo*__ rest", 80, 1, 0, 0, {21},
+ {"file*name-\033[1m\033[3m\033[1;35mfoo", "\033[0m ", "rest", "\n"}},
 {"> **outer\n> > inner\n> tail\n", 80, 1, 0, 0,
  {3, 3, 10, 10, 15, 15, 15, 15, 15, 20, 20, 23, 23, 23, 27, 27},
  {"\033[90m>", "\033[0m", " ", "\033[1m\033[1;37mouter", "\033[0m", "\n",

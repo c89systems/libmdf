@@ -8590,11 +8590,6 @@ static char ansi_inline_previous(mdf_impl *impl)
     return impl->ansi_pending_space && !impl->word.len ? 0 : impl->ansi_prev_char;
 }
 
-static int ansi_word_has_marker(const mdf_word_storage *word, char marker)
-{
-    return marker == '_' ? word->has_underscore : word->has_star;
-}
-
 /* Classify the left side of a delimiter before emitting its word. The
  * existing four-byte tail covers a complete UTF-8 code point. */
 static unsigned long ansi_emphasis_previous_codepoint(mdf_impl *impl)
@@ -10556,10 +10551,9 @@ ansi_case5_content:
                          impl->inline_emph_nested_delim == c &&
                          impl->inline_emph_nested_count == 0)) {
                 if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
-                /* In foo__bar__ the second underscore follows a literal
-                 * one even when the retained prefix ends at foo. */
-                if (ansi_word_has_marker(&impl->word, c) ||
-                    (impl->inline_emph_streaming < 2 && ansi_word_has_marker(&impl->emph_word, c))) {
+                /* Only an adjacent literal marker in this segment can
+                 * extend a run. The lexical tail survives truncation. */
+                if (ansi_word_previous(ansi_emphasis_payload(impl)) == c) {
                     if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
                     break;
                 }

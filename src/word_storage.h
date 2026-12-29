@@ -32,8 +32,6 @@ typedef struct mdf_word_storage {
     unsigned char continued; /* This segment starts inside an existing lexical word. */
     unsigned char past_head; /* More lexical bytes followed the full prefix. */
     unsigned char entity_state; /* Lexical &name; suffix, including discarded bytes. */
-    unsigned char has_underscore;
-    unsigned char has_star;
     unsigned char tail[4];
     /* Lexical state beyond the cut must not change retained layout metadata. */
     unsigned char discarded_tail[4]; /* Last lexical UTF-8 character, including a split at the cut. */

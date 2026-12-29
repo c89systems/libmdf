@@ -1472,6 +1472,20 @@ static int check_nested_boundaries(mdf_options *opts)
 
             a = marks[i];
             b = marks[j];
+            if (a[0] != b[0]) {
+                const char *prefix;
+
+                prefix = b[0] == '_' ? "a_b" : "a\\*b";
+                sprintf(input, "%s-%s%sfoo%s%s rest", prefix, a, b, b, a);
+                /* An attached strong span consumes one inner pair.
+                 * Keep surplus copies as in a**__ab__**. */
+                if (a[1] && b[1]) sprintf(expected, "a%cb-%cfoo%c rest\n", b[0], b[0], b[0]);
+                else sprintf(expected, "a%cb-foo rest\n", b[0]);
+                if (check_line_boundary(opts, input, expected)) return 1;
+                sprintf(input, "%s%s-(%sfoo%s)%s rest", a, prefix, b, b, a);
+                sprintf(expected, "a%cb-(foo) rest\n", b[0]);
+                if (check_line_boundary(opts, input, expected)) return 1;
+            }
             if (j == 0 && a[0] == '_') {
                 sprintf(input, "%ssrc/*.test_js files%s next", a, a);
                 if (check_line_boundary(opts, input, "src/*.test_js files next\n")) return 1;
@@ -5352,6 +5366,10 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "**a*b*c**defg", "abcdefg");
     fails += test_styled_word_limits(opts, "**a*b*c**!", "abc!");
     fails += test_styled_word_limits(opts, "__snake_case__", "snake_case");
+    fails += test_styled_word_limits(opts, "a_b-**_foo_**", "a_b-foo");
+    fails += test_styled_word_limits(opts, "snake_case-**_foo_**", "snake_case-foo");
+    fails += test_styled_word_limits(opts, "file\\*name-__*foo*__", "file*name-foo");
+    fails += test_styled_word_limits(opts, "*snake_case-(_foo_)*", "snake_case-(foo)");
     fails += test_styled_word_limits(opts, "__foo_.txt__", "foo_.txt");
     fails += test_styled_word_limits(opts, "__β_.txt__", "β_.txt");
     fails += test_styled_word_limits(opts, "_c_suffix", "csuffix");
