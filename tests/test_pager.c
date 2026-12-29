@@ -970,11 +970,37 @@ static pid_t start_pager_with_fixed_owned_emission_buffer(const char *path,
     }
 }
 
+/* A stuck child should report the failed interaction before CTest times out. */
+static int wait_for_pager_child(pid_t pid, int *status)
+{
+    const struct timespec poll = {0, 10000000L};
+    struct timespec start, now;
+
+    if (pid <= 0 || clock_gettime(CLOCK_MONOTONIC, &start) != 0) return -1;
+    for (;;) {
+        pid_t finished;
+
+        finished = waitpid(pid, status, WNOHANG);
+        if (finished == pid) return 0;
+        if (finished < 0 && errno != EINTR) return -1;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+        if (elapsed_milliseconds(&start, &now) >= 5000) break;
+        (void)nanosleep(&poll, NULL);
+    }
+
+    fprintf(stderr, "pager child %ld did not exit within five seconds\n", (long)pid);
+    if (kill(pid, SIGKILL) == 0) {
+        while (waitpid(pid, status, 0) < 0 && errno == EINTR) {
+        }
+    }
+    return -1;
+}
+
 static int wait_for_exit(pid_t pid)
 {
     int status;
 
-    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (wait_for_pager_child(pid, &status) != 0) return -1;
     return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
 }
 
@@ -982,7 +1008,7 @@ static int wait_for_failure(pid_t pid)
 {
     int status;
 
-    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (wait_for_pager_child(pid, &status) != 0) return -1;
     return WIFEXITED(status) && WEXITSTATUS(status) != 0 ? 0 : -1;
 }
 
@@ -990,7 +1016,7 @@ static int wait_for_signal(pid_t pid, int signal_number)
 {
     int status;
 
-    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (wait_for_pager_child(pid, &status) != 0) return -1;
     return WIFSIGNALED(status) && WTERMSIG(status) == signal_number ? 0 : -1;
 }
 

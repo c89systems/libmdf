@@ -47,7 +47,7 @@ jobs:
           cmake -S . -B "$build" "${native[@]}" -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_INSTALL_LIBDIR=lib -DLIBMDF_BUILD_HOST_TESTS=OFF
           cmake --build "$build"
-          ctest --test-dir "$build" --output-on-failure --stop-on-failure \
+          ctest --test-dir "$build" --output-on-failure \
             --no-tests=error -j1 -LE 'memory|hardening'
 
           sdk="$build/install"
