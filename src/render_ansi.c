@@ -6769,7 +6769,7 @@ static unsigned long inline_emphasis_next_codepoint(const char *text, size_t tex
  * or '<', the marker closes before the next inline construct starts. */
 static int inline_emphasis_punctuation(unsigned long cp)
 {
-    return cp < 128 ? mdf_markdown_escapable_char((char)cp) : mdf_unicode_is_punctuation_or_symbol(cp);
+    return cp < 128 ? mdf_markdown_escapable_char((char)cp) : mdf_unicode_delimiter_class(cp) != 0;
 }
 
 /* Classify the character after the whole run, whether it arrived as
@@ -8678,12 +8678,13 @@ static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink, unsigned long
         return 0;
     }
     if (impl->inline_emph_close_count >= 3) return 0;
-    /* A colon or opening bracket can introduce a symbol-led word,
-     * as in ***Price:**€10** today***. A closing quote after sentence
-     * punctuation still ends a layer, as in ***Wait!**” he said*. */
+    /* Between punctuation and a symbol the run can open a nested
+     * price, as in ***€10,**€20** today***. A closing quote after
+     * sentence punctuation still ends a layer (***Wait!**” he said*). */
     if (inline_emphasis_punctuation(previous) && !mdf_unicode_is_whitespace(next) &&
         (previous == ':' || previous == 0xff1a || ansi_emphasis_opening_punctuation(impl, previous) ||
-         mdf_unicode_is_opening_punctuation(next) || (next < 128 && ansi_is_quote_char((char)next))))
+         mdf_unicode_delimiter_class(next) == 'S' || mdf_unicode_is_opening_punctuation(next) ||
+         (next < 128 && ansi_is_quote_char((char)next))))
         return ansi_start_nested_run(impl, sink);
     return ansi_close_triple_part(impl, sink, impl->inline_emph_close_count);
 }

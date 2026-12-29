@@ -1664,6 +1664,12 @@ static int test_line_boundaries(void)
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
             for (pad = 0; pad <= 3; pad++) {
+                sprintf(input, "    code\n>%*s\n> b", pad, "");
+                if (check_line_boundary(&opts, input, "code\n\n>\n> b\n")) return 1;
+                sprintf(input, "    code\n>%*s\n>     second", pad, "");
+                if (check_line_boundary(&opts, input, "code\n\n>\n> second\n")) return 1;
+                sprintf(input, "- a\n\n      code\n>%*s\n> > b", pad, "");
+                if (check_line_boundary(&opts, input, "- a\n\n  code\n\n>\n> > b\n")) return 1;
                 sprintf(input, "> a\n>%*s\n>\n> b", pad, "");
                 if (check_line_boundary(&opts, input, "> a\n>\n>\n> b\n")) return 1;
                 sprintf(input, "> a\n>\n>%*s\n>\n> b", pad, "");
@@ -12000,6 +12006,11 @@ static int test_html_inline_boundaries(void)
                                  "<span style=\"color:rgb(220,220,220);\"> end</span>",
                                  "unmatched code preserves the enclosing style until its closer");
         capture_free(&cap);
+        fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, "    code\n>\n> b",
+                                                   fragments[i], &cap) == MDF_OK, "quoted blank after code renders");
+        fails += expect_contains(cap.out, ">code</span>\n\n<span style=\"color:rgb(127,127,127);\">&gt;</span>\n"
+                                 "<span class=\"mdf-line\">", "code ends before both lines of the quote");
+        capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, "> a\n\n>     code\n>     more",
                                                    fragments[i], &cap) == MDF_OK, "HTML resumed quoted code renders");
         fails += expect(count_text(cap.out, "&gt;") == 3 && count_text(cap.out, "class=\"mdf-prefix\"") == 3 &&
@@ -14614,6 +14625,12 @@ static int test_inline_token_splits(void)
         {"***abc**[def]* rest", "abc[def] rest\n"},
         {"***Use:**(yes)** now*** end", "Use:(yes) now end\n"},
         {"***Use:**$10** now*** end", "Use:$10 now end\n"},
+        {"***€10,**€20** or €30*** END", "€10,€20 or €30 END\n"},
+        {"***$10/*$20* now*** end", "$10/$20 now end\n"},
+        {"___A，__¥20__ now___ end", "A，¥20 now end\n"},
+        {"***A;**🎉** now*** end", "A;🎉 now end\n"},
+        {"***A!**” b* end", "A!” b end\n"},
+        {"***A!**) b* end", "A!) b end\n"},
         {"***Price:*€10* today*** end", "Price:€10 today end\n"},
         {"***Path:**/tmp** today*** end", "Path:/tmp today end\n"},
         {"***Use:**\"yes\"** now*** end", "Use:\"yes\" now end\n"},

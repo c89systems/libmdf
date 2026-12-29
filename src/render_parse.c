@@ -5078,13 +5078,8 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
             return st;
         }
     }
-    if (quote && i + 1 == ps->prefix_len) return MDF_OK;
-    if (depth && !quote) trim_quote_lists(impl, depth);
-    if (impl->pending_quote_blank_depth) {
-        st = flush_pending_quote_blank(ps, impl, renderer, sink, quote);
-        if (st != MDF_OK) return st;
-    }
-    block = impl->list_boundary == LIST_BLOCK_BREAK || !impl->list_boundary;
+    /* A dedent ends code before a bare '>' can become a blank quote.
+     * Only a quote belonging to the code itself can continue it. */
     if (impl->in_indent_code && !indented && !(impl->prev_quote_depth && quote)) {
         st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
         if (st != MDF_OK) return st;
@@ -5094,6 +5089,13 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         impl->prev_quote_depth = 0;
         impl->prev_quote_line_text = 0;
     }
+    if (quote && i + 1 == ps->prefix_len) return MDF_OK;
+    if (depth && !quote) trim_quote_lists(impl, depth);
+    if (impl->pending_quote_blank_depth) {
+        st = flush_pending_quote_blank(ps, impl, renderer, sink, quote);
+        if (st != MDF_OK) return st;
+    }
+    block = impl->list_boundary == LIST_BLOCK_BREAK || !impl->list_boundary;
     if (quote) {
         int changed_owner;
 

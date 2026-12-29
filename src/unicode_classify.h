@@ -5,7 +5,8 @@ int mdf_unicode_is_whitespace(unsigned long codepoint);
 /* UTF-8 bytes of a potential non-ASCII space, zero on rejection,
  * or -1 on a complete match. */
 int mdf_unicode_space_step(int prefix, unsigned char byte);
-int mdf_unicode_is_punctuation_or_symbol(unsigned long codepoint);
+/* 'P' for punctuation, 'S' for symbols, zero for all other characters. */
+int mdf_unicode_delimiter_class(unsigned long codepoint);
 int mdf_unicode_is_opening_punctuation(unsigned long codepoint);
 
 #endif
