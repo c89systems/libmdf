@@ -8750,7 +8750,13 @@ static int ansi_nested_opener_context(mdf_impl *impl)
 static int ansi_nested_identifier_candidate(const mdf_impl *impl)
 {
     return impl->inline_emph_nested_delim == '*' && impl->inline_emph_nested_count > 0 &&
-           (impl->inline_emph_parent_count ? impl->inline_emph_parent_delim : impl->inline_emph_delim) == '_';
+           (impl->inline_emph_parent_delim == '_' || impl->inline_emph_delim == '_');
+}
+
+static int ansi_nested_underscore_run(mdf_impl *impl)
+{
+    return impl->inline_emph_nested_delim == '_' && impl->inline_emph_nested_count > 0 &&
+           impl->inline_emph_nested_close_count > 0 && ansi_nested_opener_context(impl) == ANSI_EMPH_LEFT_TEXT;
 }
 
 static int ansi_emphasis_run_after_opener(mdf_impl *impl)
@@ -8915,10 +8921,23 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
         }
         return ansi_process_text(impl, sink, "***", stars, 0);
     }
+    /* A run inside a name belongs to the active word. Its bytes are
+     * underscores even when the outermost delimiter is a star. */
+    if (marker == '_' && ansi_nested_identifier_candidate(impl) && inline_identifier_char(next) &&
+        ansi_nested_opener_context(impl) == ANSI_EMPH_LEFT_TEXT) {
+        int run;
+
+        run = impl->inline_emph_close_count + 1;
+        impl->inline_emph_close_count = 0;
+        impl->ansi_emph_marker_pending = 0;
+        while (run-- > 0)
+            if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '_') != 0) return -1;
+        return 0;
+    }
     /* An uncommitted child may hide the middle span's exact closer.
      * Settle that run against the immediate parent before considering
      * the outermost style, whose marker and length can both differ. */
-    if (marker == '_' && impl->inline_emph_parent_count && ansi_nested_identifier_candidate(impl) &&
+    if (marker == '_' && impl->inline_emph_parent_delim == '_' && ansi_nested_identifier_candidate(impl) &&
         !impl->inline_emph_nested_committed && !inline_identifier_char(next) &&
         impl->inline_emph_close_count + 1 == impl->inline_emph_parent_count) {
         if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
@@ -8935,24 +8954,22 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
         impl->inline_emph_nested_close_count++;
         return ansi_restore_identifier_pair(impl, sink);
     }
-    if (marker == '_' && impl->inline_emph_nested_delim == '_' &&
-        impl->inline_emph_nested_count == 1 && impl->inline_emph_nested_close_count > 0) {
+    if (marker == '_' && ansi_nested_underscore_run(impl)) {
+        int run;
         int remaining;
 
         /* One pending marker plus the counted run. Only the right
          * neighbour separates foo___bar from _world___. */
-        remaining = impl->inline_emph_nested_close_count;
+        run = impl->inline_emph_nested_close_count + 1;
+        remaining = run - impl->inline_emph_nested_count;
         impl->ansi_emph_marker_pending = 0;
-        if (inline_identifier_char(next))
+        if (remaining < 0 || inline_identifier_char(next))
             return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
         /* Consecutive matching closers already have an owner. Sending
          * them back through opener detection can start another span. */
-        if (ansi_closes_enclosing_style(impl, remaining + 1) &&
-            ansi_style_run_is_uniform(impl, remaining + 1, marker))
-            return ansi_close_style_run(impl, sink, remaining + 1);
-        /* With a different parent delimiter the existing surplus-run
-         * rule consumes both underscores in *foo _bar__ baz*. */
-        if ((impl->inline_emph_parent_count ? impl->inline_emph_parent_delim : impl->inline_emph_delim) != marker)
+        if (ansi_closes_enclosing_style(impl, run) && ansi_style_run_is_uniform(impl, run, marker))
+            return ansi_close_style_run(impl, sink, run);
+        if (!remaining || ansi_style_delimiter_at(impl, impl->inline_emph_nested_count) != marker)
             return ansi_close_nested_emphasis(impl, sink, 1);
         if (ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
         /* Return only possible closers to the enclosing layers. */
@@ -9171,7 +9188,7 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
         if (c == impl->inline_emph_nested_delim) {
             impl->inline_emph_nested_close_count++;
             if (impl->inline_emph_nested_close_count == 1 &&
-                ((c == '_' && (impl->word.len || impl->ansi_prev_char)) ||
+                ((c == '_' && (impl->word.len || impl->word.truncated || impl->ansi_prev_char)) ||
                  (c == '*' && impl->inline_emph_nested_count == 1 && ansi_possible_literal_star(impl)))) return 0;
             if (impl->inline_emph_nested_close_count >= impl->inline_emph_nested_count)
                 return ansi_close_nested_emphasis(impl, sink, 1);
@@ -10114,8 +10131,7 @@ reprocess_inline_char:
             if (impl->ansi_emph_marker_pending) {
                 int left;
 
-                if (c == '_' && impl->ansi_emph_marker_pending == '_' && impl->inline_emph_nested_delim == '_' &&
-                    impl->inline_emph_nested_count == 1 && impl->inline_emph_nested_close_count > 0) {
+                if (c == '_' && impl->ansi_emph_marker_pending == '_' && ansi_nested_underscore_run(impl)) {
                     if (impl->inline_emph_nested_close_count < (int)MDF_WORD_FILE_MAX)
                         impl->inline_emph_nested_close_count++;
                     break;
@@ -10405,11 +10421,14 @@ ansi_case5_content:
                     impl->ansi_emph_marker_pending = c;
                     break;
                 } else if (c == '_' && impl->inline_emph_nested_delim == '_' &&
-                           impl->inline_emph_nested_count == 1 && impl->inline_emph_nested_close_count == 1 &&
+                           impl->inline_emph_nested_close_count > 0 &&
+                           impl->inline_emph_nested_close_count + 1 >= impl->inline_emph_nested_count &&
                            inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
-                    /* Commit the known prefix at the second underscore
-                     * but keep both markers pending until the next byte. */
+                    /* The styled prefix is settled. Only the underscores
+                     * need the next character to distinguish a name from
+                     * a closing run. */
                     if (ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
+                    ansi_commit_nested_content(impl);
                     impl->ansi_emph_marker_pending = c;
                     break;
                 } else if (impl->inline_emph_nested_close_count == impl->inline_emph_nested_count &&

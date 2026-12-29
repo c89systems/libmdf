@@ -1469,6 +1469,10 @@ static int check_nested_boundaries(mdf_options *opts)
                 const char *c;
 
                 c = marks[k];
+                sprintf(input, "%sa %sb %sfoo__bar%s d%s e%s f", a, b, c, c, b, a);
+                if (check_line_boundary(opts, input, "a b foo__bar d e f\n")) return 1;
+                sprintf(input, "%sa %sb %sfoo____β%s d%s e%s f", a, b, c, c, b, a);
+                if (check_line_boundary(opts, input, "a b foo____β d e f\n")) return 1;
                 sprintf(input, "%sa %sb %sc%s%s%s f", a, b, c, c, b, a);
                 if (check_line_boundary(opts, input, "a b c f\n")) return 1;
                 sprintf(input, "%sa %sb %sc%s%s d%s f", a, b, c, c, b, a);
@@ -12087,11 +12091,13 @@ static int test_html_inline_boundaries(void)
                         "each quoted code line has one structural marker");
         capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                        "*Outer __See *foo__bar* now__ end* plain\n\n"
                         "**_foo___bar_** next\n\n__*2*3=6*__ next\n\n__*src/*.c*__ next\n\n"
                         "*See **files src/*.c** today* plain\n\n**See *docs/*.** next\n\n> a\n> \n>\n> b\n>\n\n> c",
                         fragments[i], &cap) == MDF_OK, "nested literal markers render");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">foo___bar</span>",
                                  "identifier remains in both styles across a long underscore run");
+        fails += expect_contains(cap.out, "foo__bar</span>", "HTML keeps every underscore inside nested styles");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">2*3=6</span>",
                                  "operator remains in both styles");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">src/*.c</span>",
