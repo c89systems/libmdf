@@ -2321,6 +2321,28 @@ static int test_line_boundaries(void)
             if (check_line_boundary(&opts, "> > a  \n> > abcdef\n", expected)) return 1;
         }
     }
+    for (q = 1; q <= 2; q++) {
+        static const char *const rows[] = {"1\n0\n0\n.\na\n", "10\n0.\na\n", "100\n. a\n", "100.\na\n"};
+
+        for (opts.margin_left = 0; opts.margin_left <= 2; opts.margin_left += 2) {
+            for (pad = 1; pad <= 4; pad++) {
+                const char *p;
+                size_t off;
+
+                opts.width = opts.margin_left + (int)strlen(quotes[q]) + pad + opts.margin_right;
+                sprintf(input, "%s100. a", quotes[q]);
+                off = 0;
+                for (p = rows[pad - 1]; *p; p = strchr(p, '\n') + 1)
+                    off += (size_t)sprintf(expected + off, "%*s%s%.*s\n", opts.margin_left, "",
+                                           quotes[q], (int)(strchr(p, '\n') - p), p);
+                for (styled = 0; styled < 2; styled++) {
+                    opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+                    if (check_line_boundary(&opts, input, expected)) return 1;
+                }
+            }
+        }
+    }
+    opts.margin_left = 0;
     opts.width = 10;
     if (check_line_boundary(&opts, "> a  \n> 界界界界\n", "> a\n> 界界界\n> 界\n")) return 1;
     opts.width = 12;

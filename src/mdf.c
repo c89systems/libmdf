@@ -961,57 +961,6 @@ static size_t deck_line_content_len(const char *line, size_t len)
     return len;
 }
 
-/* A separator is slide content until a matching fence closes.
- * Keep the opening list's source indent fixed throughout the block. */
-static int deck_line_is_fence(const char *line, size_t len, size_t start, char *marker, size_t *run)
-{
-    size_t i;
-    char c;
-
-    if (start == len) return 0;
-    c = line[start];
-    if (*run ? c != *marker : (c != '`' && c != '~')) return 0;
-    i = start;
-    while (i < len && line[i] == c) i++;
-    if (!*run) {
-        if (i - start < 3) return 0;
-        *marker = c;
-        *run = i - start;
-        return 1;
-    }
-    if (i - start < *run) return 0;
-    while (i < len && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) i++;
-    if (i != len) return 0;
-    *run = 0;
-    return 1;
-}
-
-static int deck_line_is_separator(const char *line, size_t len, size_t i)
-{
-    size_t count;
-    char marker;
-
-    if (i >= 4 || i >= len) return 0;
-    marker = line[i];
-    if (marker != '-' && marker != '*' && marker != '_') {
-        return 0;
-    }
-    count = 0;
-    while (i < len) {
-        if (line[i] == marker) {
-            count++;
-            i++;
-            continue;
-        }
-        if (line[i] == ' ' || line[i] == '\t') {
-            i++;
-            continue;
-        }
-        return 0;
-    }
-    return count >= 3;
-}
-
 static int deck_front_matter_closing_line(const char *line, size_t len)
 {
     while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) {
@@ -1765,13 +1714,9 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
     int pending_front_matter;
     int in_front_matter;
     int front_matter_has_key;
-    int blockquote_lazy_active;
+    mdf_deck_blocks blocks;
     int shell_open;
-    size_t indents[MDF_MAX_LIST_DEPTH + 1];
-    size_t depth;
     size_t slide_index;
-    char fence_marker;
-    size_t fence_len;
 
     impl = (mdf_impl *)self->impl;
     memset(&reader, 0, sizeof(reader));
@@ -1799,18 +1744,12 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
     pending_front_matter = 0;
     in_front_matter = 0;
     front_matter_has_key = 0;
-    blockquote_lazy_active = 0;
+    memset(&blocks, 0, sizeof(blocks));
     shell_open = 0;
-    depth = 0;
-    indents[0] = 0;
     slide_index = 0;
-    fence_marker = '\0';
-    fence_len = 0;
     for (;;) {
         int rc;
         size_t content_len;
-        size_t start;
-        size_t columns;
 
         rc = deck_reader_line(&reader, &line);
         if (rc < 0) {
@@ -1916,39 +1855,13 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
                 front_matter_has_key = 0;
             }
         }
-        start = mdf_indent_bytes(line.buf, content_len, (size_t)-1, &columns);
-        /* A dedent can return to an enclosing item. Blank and fenced
-         * lines never select a new owner. */
-        if (!fence_len && start < content_len) {
-            while (depth && columns < indents[depth]) depth--;
-        }
-        if (mdf_fence_indent_allowed(columns, indents[depth]) &&
-            deck_line_is_fence(line.buf, content_len, start, &fence_marker, &fence_len)) {
-            blockquote_lazy_active = 0;
-        } else if (!fence_len) {
-            if (start == content_len) {
-                blockquote_lazy_active = 0;
-            } else if (!blockquote_lazy_active && !depth && columns < 4 &&
-                       deck_line_is_separator(line.buf, content_len, start)) {
-                if (deck_render_write_slide(self,
-                                            &html_renderer,
-                                            &html_opts,
-                                            sink,
-                                            &slide_markdown,
-                                            &shell_open,
-                                            &slide_index) != 0) {
-                    status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
-                    goto done;
-                }
-                continue;
-            } else if (columns < indents[depth] + 4) {
-                size_t width;
-
-                /* Start is a byte offset. Only columns include tab expansion. */
-                width = mdf_list_prefix_width(line.buf + start, content_len - start);
-                if (width && depth < MDF_MAX_LIST_DEPTH) indents[++depth] = columns + width;
-                if (line.buf[start] == '>') blockquote_lazy_active = 1;
+        if (mdf_deck_separator(&blocks, line.buf, content_len)) {
+            if (deck_render_write_slide(self, &html_renderer, &html_opts, sink, &slide_markdown,
+                                        &shell_open, &slide_index) != 0) {
+                status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
+                goto done;
             }
+            continue;
         }
         if (deck_string_append(&slide_markdown, line.buf, line.len) != 0) {
             mdf_set_error(self, "out of memory");

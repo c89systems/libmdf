@@ -10697,8 +10697,13 @@ int ansi_flush_pending_list_marker(mdf_impl *impl, mdf_sink *sink)
     ordered_marker = ansi_is_ordered_list_marker(marker, marker_len);
     /* Fit the marker before spending columns on optional indentation.
      * Even a fresh line can owe a left margin. */
-    if (impl->ansi_col && !ansi_word_fits_here(impl, marker_len, impl->ansi_pending_space)) {
-        if (ansi_write_newline(impl, sink) != 0) return -1;
+    if (impl->quote_open && impl->ansi_pending_space && !impl->ansi_pending_space_plain) {
+        /* The quote is already the first part of this marker. Repeating
+         * it cannot make more room, even on a one-column continuation. */
+        impl->ansi_pending_space = 0;
+        if (ansi_emit_visible_chunk(impl, sink, " ", 1) != 0) return -1;
+    } else if (impl->ansi_col && !ansi_word_fits_here(impl, marker_len, impl->ansi_pending_space)) {
+        if (ansi_emit_newline(impl, sink) != 0) return -1;
     } else if (ansi_flush_pending_space(impl, sink) != 0) return -1;
     if (marker_start && ansi_word_fits_here(impl, impl->pending_list_marker_len, 0)) {
         if (ansi_write_visible(impl, sink, impl->pending_list_marker_text, marker_start) != 0) return -1;
@@ -10723,7 +10728,7 @@ int ansi_flush_pending_list_marker(mdf_impl *impl, mdf_sink *sink)
         marker_len -= n;
         if (marker_len) {
             if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
-            if (ansi_write_newline(impl, sink) != 0) return -1;
+            if (ansi_emit_newline(impl, sink) != 0) return -1;
         }
     }
     impl->ansi_wrap_indent = (int)impl->pending_list_marker_len + 1;

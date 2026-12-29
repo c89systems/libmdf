@@ -2433,6 +2433,32 @@ int main(int argc, char **argv)
                     "html deck splits thematic separators including indentation but not fenced quoted list indented-code or chart-fence content");
     inst->string_free(inst, out);
     {
+        static const char *const quotes[] = {
+            "> ", "> > ", "- parent\n\n  > ", "- parent\n\n  > > ", "> - parent\n>\n>   "
+        };
+        static const char *const prefixes[] = {"> ", "> > ", "  > ", "  > > ", ">   "};
+        size_t i;
+        int pad;
+
+        for (i = 0; i < sizeof(quotes) / sizeof(quotes[0]); i++) {
+            for (pad = 0; pad <= 4; pad++) {
+                char source[192];
+
+                /* Neither unquoted ticks nor a separator can end a
+                 * quoted fence, even at a valid list indentation. */
+                sprintf(source, "%s```text\n%*s```\n---\n%s```\n---\n# Next\n",
+                        quotes[i], pad, "", prefixes[i]);
+                out = NULL;
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out &&
+                                count_substrings(out, "<section class=\"mdf-slide") == 2 &&
+                                strstr(out, "# Next") && strstr(out, "---</span>"),
+                                "quoted fence releases only the separator after its own closer");
+                inst->string_free(inst, out);
+            }
+        }
+    }
+    {
         static const struct {
             const char *text;
             int indent;

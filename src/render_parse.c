@@ -3584,7 +3584,7 @@ static void table_filter_reset_candidate(table_filter *tf)
 
 /* Use the same tab stops to recognize both delimiters and to strip
  * structural indentation. Return the number of source bytes consumed. */
-size_t mdf_indent_bytes(const char *s, size_t len, size_t limit, size_t *cols)
+static size_t mdf_indent_bytes(const char *s, size_t len, size_t limit, size_t *cols)
 {
     size_t i;
     size_t width;
@@ -3601,7 +3601,7 @@ size_t mdf_indent_bytes(const char *s, size_t len, size_t limit, size_t *cols)
 
 /* Opening and closing ticks allow at most three extra spaces.
  * A list continuation contributes its indent at just one quote depth. */
-int mdf_fence_indent_allowed(size_t spaces, size_t list_indent)
+static int mdf_fence_indent_allowed(size_t spaces, size_t list_indent)
 {
     return spaces < 4 || (spaces >= list_indent && spaces - list_indent < 4);
 }
@@ -4641,7 +4641,7 @@ static int list_task_prefix(const char *s, size_t len)
 
 /* The deck already has the source line. Measure the same marker and
  * bounded padding that start_list_item and feed_decided consume. */
-size_t mdf_list_prefix_width(const char *s, size_t len)
+static size_t mdf_list_prefix_width(const char *s, size_t len)
 {
     int separator;
     size_t content;
@@ -4655,6 +4655,115 @@ size_t mdf_list_prefix_width(const char *s, size_t len)
     extra = 0;
     while (extra < 4 && content + extra < len && s[content + extra] == ' ') extra++;
     return content + extra;
+}
+
+/* A separator is slide content until a matching fence closes.
+ * Keep the opening list's source indent fixed throughout the block. */
+static int deck_line_is_fence(const char *line, size_t len, size_t start, char *marker, size_t *run)
+{
+    size_t i;
+    char c;
+
+    if (start == len) return 0;
+    c = line[start];
+    if (*run ? c != *marker : (c != '`' && c != '~')) return 0;
+    i = start;
+    while (i < len && line[i] == c) i++;
+    if (!*run) {
+        if (i - start < 3) return 0;
+        *marker = c;
+        *run = i - start;
+        return 1;
+    }
+    if (i - start < *run) return 0;
+    while (i < len && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) i++;
+    if (i != len) return 0;
+    *run = 0;
+    return 1;
+}
+
+static int deck_thematic_break(const char *line, size_t len, size_t i)
+{
+    size_t count;
+    char marker;
+
+    if (i >= 4 || i >= len) return 0;
+    marker = line[i];
+    if (marker != '-' && marker != '*' && marker != '_') {
+        return 0;
+    }
+    count = 0;
+    while (i < len) {
+        if (line[i] == marker) {
+            count++;
+            i++;
+            continue;
+        }
+        if (line[i] == ' ' || line[i] == '\t') {
+            i++;
+            continue;
+        }
+        return 0;
+    }
+    return count >= 3;
+}
+
+/* Deck separators also allow spaced thematic breaks and tilde fences.
+ * Inspect just the source prefix. The active fence owns its exact quote
+ * depth and list ancestry until a matching close, even on lines that
+ * omit those prefixes. No slide body or rendered output is rescanned. */
+int mdf_deck_separator(mdf_deck_blocks *blocks, const char *line, size_t len)
+{
+    size_t i;
+    size_t quotes;
+    size_t indent;
+    size_t columns;
+    size_t level;
+    size_t width;
+    prefix_cursor cursor;
+
+    memset(&cursor, 0, sizeof(cursor));
+    i = quotes = columns = level = 0;
+    for (;;) {
+        while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+            columns += line[i] == ' ' ? 1 : 4 - columns % 4;
+            advance_prefix(&cursor, line[i++]);
+        }
+        if (i == len) {
+            if (!blocks->fence_len) blocks->lazy_quote = quotes != 0;
+            return 0;
+        }
+        indent = 0;
+        while (level < blocks->depth && blocks->lists[level].quotes == quotes &&
+               (blocks->fence_len || blocks->lists[level].indent <= columns)) {
+            indent = blocks->lists[level++].indent;
+        }
+        if (!mdf_fence_indent_allowed(columns, indent)) return 0;
+        if (blocks->fence_len) {
+            if (quotes == blocks->fence_quotes) break;
+            if (line[i] != '>') return 0;
+        } else if (line[i] != '>' || (i + 1 < len && line[i + 1] != ' ' && line[i + 1] != '\t')) break;
+        advance_prefix(&cursor, line[i++]);
+        if (i < len && (line[i] == ' ' || line[i] == '\t')) advance_prefix(&cursor, line[i++]);
+        columns = cursor.extra;
+        quotes++;
+    }
+    if (!blocks->fence_len) blocks->depth = level;
+    if (deck_line_is_fence(line, len, i, &blocks->fence_marker, &blocks->fence_len)) {
+        blocks->fence_quotes = quotes;
+        blocks->lazy_quote = 0;
+        return 0;
+    }
+    if (blocks->fence_len) return 0;
+    if (quotes) blocks->lazy_quote = 1;
+    if (!blocks->lazy_quote && !level && deck_thematic_break(line, len, i)) return 1;
+    width = mdf_list_prefix_width(line + i, len - i);
+    if (width && level < MDF_MAX_LIST_DEPTH) {
+        blocks->lists[level].quotes = quotes;
+        blocks->lists[level].indent = columns + width;
+        blocks->depth++;
+    }
+    return 0;
 }
 
 static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int final);
