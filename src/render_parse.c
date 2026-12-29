@@ -3946,24 +3946,16 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
         }
         tf->state = 3;
         tf->has_header = table_parse_delimiter(tf, content, content_len, cols);
-        if (!tf->has_header) {
-            tf->cols = cols > TABLE_MAX_COLUMNS ? TABLE_MAX_COLUMNS : cols;
-            tf->truncated_columns = cols > TABLE_MAX_COLUMNS;
-            memset(tf->align, 0, tf->cols * sizeof(tf->align[0]));
-            if (table_filter_add_row(tf, tf->header, tf->header_len, &tf->header_len) != 0) return MDF_ERROR_NOMEM;
-            table_filter_clear_header(tf);
-            if (table_filter_add_row(tf, content, content_len, &tf->line_len) != 0) return MDF_ERROR_NOMEM;
-            if (render_impl->opts.table_buffer_mode == MDF_TABLE_BUFFER_ROW) {
-                st = table_filter_start_rows(tf, renderer, sink);
-                if (st != MDF_OK) return st;
-            }
+        if (tf->has_header) {
+            table_filter_reset_line(tf);
+            return MDF_OK;
         }
-        table_filter_reset_line(tf);
-        return MDF_OK;
-    }
-    if (!tf->has_header &&
-        !tf->row_streaming &&
-        render_impl->opts.table_buffer_mode != MDF_TABLE_BUFFER_ROW) {
+        tf->cols = cols > TABLE_MAX_COLUMNS ? TABLE_MAX_COLUMNS : cols;
+        tf->truncated_columns = cols > TABLE_MAX_COLUMNS;
+        memset(tf->align, 0, tf->cols * sizeof(tf->align[0]));
+        if (table_filter_add_row(tf, tf->header, tf->header_len, &tf->header_len) != 0) return MDF_ERROR_NOMEM;
+        table_filter_clear_header(tf);
+    } else if (!tf->has_header && !tf->row_streaming) {
         if (cols > TABLE_MAX_COLUMNS) {
             cols = TABLE_MAX_COLUMNS;
             tf->truncated_columns = 1;
@@ -3982,9 +3974,11 @@ static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, 
         }
     } else {
         if (table_filter_add_row(tf, content, content_len, &tf->line_len) != 0) return MDF_ERROR_NOMEM;
-        if (tf->rows_len == TABLE_MAX_RETAINED_ROWS ||
-            (render_impl->opts.table_buffer_mode == MDF_TABLE_BUFFER_ROW &&
-             tf->rows_len >= (tf->has_header ? 1u : 2u))) {
+        /* The first body row or headerless pair fixes the earliest
+         * layout. A full table also commits on the LF that fills it. */
+        if (render_impl->opts.table_buffer_mode == MDF_TABLE_BUFFER_ROW ||
+            tf->rows_len == TABLE_MAX_RETAINED_ROWS ||
+            tf->retained_bytes == MDF_MAX_RETAINED_CONSTRUCT_BYTES) {
             st = table_filter_start_rows(tf, renderer, sink);
             if (st != MDF_OK) return st;
         }

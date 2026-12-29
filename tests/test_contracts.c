@@ -7074,6 +7074,88 @@ static size_t count_text(const char *text, const char *needle)
     return count;
 }
 
+static int test_table_release_boundary(void)
+{
+    static const struct {
+        size_t rows;
+        size_t bytes;
+        int header;
+        int bytewise;
+    } cases[] = {
+        {2, 65535, 0, 0}, {2, 65536, 0, 1}, {4, 65536, 0, 0}, {4, 65536, 1, 1}, {1024, 6144, 0, 0}
+    };
+    static const mdf_format formats[] = {MDF_FORMAT_ANSI, MDF_FORMAT_HTML};
+    char *row;
+    size_t i;
+    size_t f;
+    int fails;
+
+    row = (char *)malloc(32768);
+    if (!row) return expect(0, "table release fixture allocates");
+    fails = 0;
+    for (f = 0; f < sizeof(formats) / sizeof(formats[0]); f++) {
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            mdf_options opts;
+            mdf_sink sink;
+            mdf *inst;
+            capture cap;
+            size_t r;
+            size_t writes;
+            size_t released;
+            mdf_status st;
+
+            inst = NULL;
+            memset(&cap, 0, sizeof(cap));
+            mdf_options_init(&opts);
+            opts.table_buffer_mode = MDF_TABLE_BUFFER_FULL;
+            opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+            opts.write_trace.userdata = &cap;
+            opts.write_trace.emit = capture_trace;
+            sink.userdata = &cap;
+            sink.write = capture_write;
+            st = mdf_create(formats[f], &opts, &inst);
+            if (st == MDF_OK && formats[f] == MDF_FORMAT_HTML) st = mdf_set_html_title(inst, "mdf");
+            for (r = 0; st == MDF_OK && r < cases[i].rows; r++) {
+                size_t n;
+                size_t off;
+
+                n = cases[i].bytes / cases[i].rows + (r < cases[i].bytes % cases[i].rows);
+                memset(row, ' ', n);
+                memcpy(row, "|Data", 5);
+                row[n - 1] = '|';
+                if (cases[i].bytewise) {
+                    for (off = 0; st == MDF_OK && off < n; off++) st = mdf_feed(inst, row + off, 1, &sink);
+                } else {
+                    st = mdf_feed(inst, row, n, &sink);
+                }
+                if (r + 1 == cases[i].rows)
+                    fails += expect(!count_text(cap.out, "Data"), "an incomplete row cannot settle the layout");
+                if (st == MDF_OK) st = mdf_feed(inst, "\n", 1, &sink);
+                if (st == MDF_OK && !r && cases[i].header) st = mdf_feed(inst, "|---|\n", 6, &sink);
+            }
+            released = cases[i].bytes == 65536 || cases[i].rows == 1024 ? cases[i].rows : 0;
+            fails += expect(st == MDF_OK && count_text(cap.out, "Data") == released,
+                            "the completing LF releases exactly the rows at the retention limit");
+            writes = cap.write_count;
+            if (st == MDF_OK) st = mdf_set_geometry(inst, 50, 0, 0);
+            if (st == MDF_OK) st = mdf_flush(inst, &sink);
+            fails += expect(st == MDF_OK && cap.write_count == writes, "resize and flush leave row timing intact");
+            if (st == MDF_OK) st = mdf_feed(inst, "|Data|\n", 7, &sink);
+            fails += expect(st == MDF_OK && count_text(cap.out, "Data") == cases[i].rows + 1,
+                            "subsequent rows stream at LF without replay");
+            if (st == MDF_OK) st = mdf_finish_document(inst, &sink);
+            fails += expect(st == MDF_OK && count_text(cap.out, "Data") == cases[i].rows + 1,
+                            "finish closes the table without replay");
+            if (formats[f] == MDF_FORMAT_ANSI)
+                fails += expect_trace_matches_writes(&cap, "table release traces match sink writes");
+            if (inst) inst->destroy(inst);
+            capture_free(&cap);
+        }
+    }
+    free(row);
+    return fails;
+}
+
 static int test_quoted_fence_prefixes(void)
 {
     static const struct {
@@ -15844,6 +15926,7 @@ int main(int argc, char **argv)
     fails += test_constrained_table_work();
     fails += test_constrained_table_allocation();
     fails += test_table_row_retention();
+    fails += test_table_release_boundary();
     fails += test_adaptive_table_contract();
     fails += test_table_pipe_escape_contract();
     fails += test_chart_trace_contract();
