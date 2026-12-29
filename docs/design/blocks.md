@@ -316,8 +316,9 @@ An indented code line consumes the owning list indent
 and four structural columns.
 Retain additional content indentation.
 Use the same printed padding as a fenced child.
-A change back to ordinary text ends indented code
-before processing the new text.
+Continuation requires the same quote depth.
+A blank line, a different quote container or ordinary text
+ends indented code before the following block emits a prefix.
 
 ## Charts
 

@@ -4602,6 +4602,16 @@ static int list_marker_prefix(const parse_state *ps, size_t i)
 
 static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int final);
 
+/* Each indented line already emitted its quote suffixes. The previous
+ * depth describes the code owner, not a set of open quote tokens. */
+static mdf_status finish_indented_code(mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
+{
+    impl->in_indent_code = 0;
+    impl->prev_quote_depth = 0;
+    impl->prev_quote_line_text = 0;
+    return render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
+}
+
 static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int newline)
 {
     mdf_status st;
@@ -4679,6 +4689,11 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
     }
     blank_depth = ps->decided ? -1 : blank_quote_depth(ps);
     if (blank_depth >= 0) {
+        if (impl->in_indent_code) {
+            ps->pending_soft_space = 0;
+            st = finish_indented_code(impl, renderer, sink);
+            if (st != MDF_OK || !blank_depth) goto reset_line;
+        }
         /* Another explicit marker confirms the prior quoted blank.
          * An unquoted paragraph boundary supplies its own separator. */
         st = flush_pending_quote_blank(ps, impl, renderer, sink, blank_depth ? 1 : -1);
@@ -4710,20 +4725,6 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
 
         ended_item = impl->list_boundary;
         ps->immediate_spaces_len = 0;
-        if (impl->in_indent_code) {
-            st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
-            if (st != MDF_OK) return st;
-            impl->in_indent_code = 0;
-            while (impl->prev_quote_depth > 0) {
-                st = render_emit(renderer, sink, MDF_TOKEN_BLOCKQUOTE_END, NULL, 0, 0);
-                if (st != MDF_OK) return st;
-                impl->prev_quote_depth--;
-            }
-            ps->pending_soft_space = 0;
-            ps->prefix_len = 0;
-            impl->prev_quote_depth = 0;
-            goto reset_line;
-        }
         ps->pending_soft_space = 0;
         ps->prefix_len = 0;
         if (impl->list_boundary && !impl->prev_quote_depth) {
@@ -5078,16 +5079,12 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
             return st;
         }
     }
-    /* A dedent ends code before a bare '>' can become a blank quote.
-     * Only a quote belonging to the code itself can continue it. */
-    if (impl->in_indent_code && !indented && !(impl->prev_quote_depth && quote)) {
-        st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
+    /* Only the same quote container can continue indented code.
+     * While consuming its markers the indentation is still undecided. */
+    if (impl->in_indent_code && !(quote && depth < impl->prev_quote_depth) &&
+        !(indented && depth == impl->prev_quote_depth)) {
+        st = finish_indented_code(impl, renderer, sink);
         if (st != MDF_OK) return st;
-        impl->in_indent_code = 0;
-        /* Lazy continuation belongs to paragraph text. Any explicit
-         * quote on this line has its own pending prefix. */
-        impl->prev_quote_depth = 0;
-        impl->prev_quote_line_text = 0;
     }
     if (quote && i + 1 == ps->prefix_len) return MDF_OK;
     if (depth && !quote) trim_quote_lists(impl, depth);

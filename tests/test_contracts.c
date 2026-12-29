@@ -1452,6 +1452,14 @@ static int check_nested_boundaries(mdf_options *opts)
 
             a = marks[i];
             b = marks[j];
+            /* Different marker types keep the wildcard separate from
+             * the opening run, even at the start of the first word. */
+            if (b[0] == '_') {
+                sprintf(input, "%sUse %s*.c%s, please%s now", a, b, b, a);
+                if (check_line_boundary(opts, input, "Use *.c, please now\n")) return 1;
+                sprintf(input, "%sUse %sfile *.c%s, please%s now", a, b, b, a);
+                if (check_line_boundary(opts, input, "Use file *.c, please now\n")) return 1;
+            }
             for (k = 0; k < sizeof(words) / sizeof(words[0]); k++) {
                 sprintf(input, "%sSee %sfiles %s%s today%s plain", a, b, words[k], b, a);
                 sprintf(expected, "See files %s today plain\n", words[k]);
@@ -1473,6 +1481,34 @@ static int check_nested_boundaries(mdf_options *opts)
                 if (check_line_boundary(opts, input, "a b($5) end f\n")) return 1;
                 sprintf(input, "%sa %sb(%s`c`%s)%s end%s f", a, b, c, c, b, a);
                 if (check_line_boundary(opts, input, "a b(c) end f\n")) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int check_indented_quote_boundaries(mdf_options *opts)
+{
+    static const char *const prefixes[] = {"", "> ", "> > ", "> > > "};
+    static const size_t count = sizeof(prefixes) / sizeof(prefixes[0]);
+    size_t i;
+    size_t j;
+    size_t k;
+    int pad;
+    char input[96];
+    char expected[96];
+
+    for (i = 0; i < count; i++) {
+        for (j = 1; j < count; j++) {
+            for (k = 1; k < count; k++) {
+                int n;
+
+                n = (int)strlen(prefixes[j]) - 1;
+                sprintf(expected, "%sfoo\n\n%.*s\n%send\n", prefixes[i], n, prefixes[j], prefixes[k]);
+                for (pad = 0; pad <= 1; pad++) {
+                    sprintf(input, "%s    foo\n%.*s\n%send\n", prefixes[i], n + pad, prefixes[j], prefixes[k]);
+                    if (check_line_boundary(opts, input, expected)) return 1;
+                }
             }
         }
     }
@@ -1682,6 +1718,8 @@ static int test_line_boundaries(void)
                 if (check_line_boundary(&opts, input, "- a\n  - b\n    > q\n\nend\n\nmore\n")) return 1;
             }
             if (check_nested_boundaries(&opts) || check_list_block_boundaries(&opts) ||
+                check_indented_quote_boundaries(&opts) ||
+                check_line_boundary(&opts, "*Use _*. next", "Use _. next\n") ||
                 check_line_boundary(&opts, "*foo _bar（*€5*）_* f", "foo bar（€5） f\n") ||
                 check_line_boundary(&opts, "*foo _bar(*<https://a.com>*)_* f", "foo bar(https://a.com) f\n")) return 1;
             if (check_line_boundary(&opts, "**See *docs/*.** next", "See docs/. next\n") ||
@@ -12005,6 +12043,18 @@ static int test_html_inline_boundaries(void)
         fails += expect_contains(cap.out, "font-weight:700;\">a `b def</span>"
                                  "<span style=\"color:rgb(220,220,220);\"> end</span>",
                                  "unmatched code preserves the enclosing style until its closer");
+        capture_free(&cap);
+        fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, ">     foo\n> >\n> end\n",
+                                                   fragments[i], &cap) == MDF_OK, "quoted code and nested blank render");
+        fails += expect(count_text(cap.out, "&gt;") == 4 && count_text(cap.out, "class=\"mdf-line\"") == 3 &&
+                        strstr(cap.out, ">foo</span></span></span>\n\n") && strstr(cap.out, ">end</span>"),
+                        "quote depth follows the explicit markers on each line");
+        capture_free(&cap);
+        fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, "__Use _*.c_, please__",
+                                                   fragments[i], &cap) == MDF_OK, "leading wildcard renders");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">*.c</span>"
+                                 "<span style=\"color:rgb(229,229,229);font-weight:700;\">, please</span>",
+                                 "unmatched child marker preserves its enclosing styles");
         capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, "    code\n>\n> b",
                                                    fragments[i], &cap) == MDF_OK, "quoted blank after code renders");

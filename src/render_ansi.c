@@ -8519,10 +8519,11 @@ static int ansi_inline_flush_unmatched_nested_emphasis(mdf_impl *impl, mdf_sink 
     }
     mdf_word_clear(&impl->emph_word);
     impl->inline_emph_streaming = 2;
-    /* A rejected marker attached to an emitted prefix (e.g. the star
-     * after src/) belongs to that same styled word. An unmatched run
-     * starting a new word still recovers in the outer span. */
-    if (impl->word.emitted && impl->inline_emph_parent_count && !impl->inline_emph_nested_committed) {
+    /* A matching parent closer or a prefix already emitted in that
+     * style establishes ownership. At an unmatched block end there
+     * may be no evidence that the parent ever owned this word. */
+    if (impl->inline_emph_parent_count && !impl->inline_emph_nested_committed &&
+        (impl->ansi_emph_marker_pending == impl->inline_emph_parent_delim || impl->word.emitted)) {
         ansi_leave_nested_style(impl, 0);
         return ansi_resume_outer_style(impl, NULL);
     }
@@ -8748,8 +8749,8 @@ static int ansi_nested_opener_context(mdf_impl *impl)
 
 static int ansi_nested_identifier_candidate(const mdf_impl *impl)
 {
-    return impl->inline_emph_delim == '_' && impl->inline_emph_nested_delim == '*' &&
-           impl->inline_emph_nested_count > 0;
+    return impl->inline_emph_nested_delim == '*' && impl->inline_emph_nested_count > 0 &&
+           (impl->inline_emph_parent_count ? impl->inline_emph_parent_delim : impl->inline_emph_delim) == '_';
 }
 
 static int ansi_emphasis_run_after_opener(mdf_impl *impl)
@@ -8881,11 +8882,13 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
 
     marker = impl->ansi_emph_marker_pending;
     if (marker == '.') {
-        /* An extension keeps the star literal. A sentence period
-         * belongs to the enclosing style after the directory name. */
+        /* A period can start a file extension or follow a closer.
+         * At an empty opener the extension supplies the first payload.
+         * After a path prefix it keeps the pending star literal. */
         impl->ansi_emph_marker_pending = 0;
-        if (!inline_identifier_char(next)) {
-            if (ansi_resolve_nested_run(impl, sink, '.') != 0) return -1;
+        if (!inline_identifier_char(next)) next = '.';
+        if (impl->inline_emph_close_count || next == '.') {
+            if (ansi_resolve_nested_run(impl, sink, next) != 0) return -1;
             if (impl->inline_mode != ANSI_EMPHASIS) return ansi_write_visible_char(impl, sink, '.');
         }
         return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '.');
@@ -8911,6 +8914,17 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
                 ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
         }
         return ansi_process_text(impl, sink, "***", stars, 0);
+    }
+    /* An uncommitted child may hide the middle span's exact closer.
+     * Settle that run against the immediate parent before considering
+     * the outermost style, whose marker and length can both differ. */
+    if (marker == '_' && impl->inline_emph_parent_count && ansi_nested_identifier_candidate(impl) &&
+        !impl->inline_emph_nested_committed && !inline_identifier_char(next) &&
+        impl->inline_emph_close_count + 1 == impl->inline_emph_parent_count) {
+        if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
+        impl->ansi_emph_marker_pending = 0;
+        impl->inline_emph_close_count = 0;
+        return ansi_close_nested_emphasis(impl, sink, 0);
     }
     /* An attached strong span can also be the middle of an identifier.
      * Only its uncommitted first word can still include the two pairs.
@@ -10162,8 +10176,10 @@ reprocess_inline_char:
                     impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
                     break;
                 }
-                if (c == '.' && impl->inline_emph_nested_delim == '*' && impl->inline_emph_nested_close_count == 1 &&
-                    ansi_inline_previous(impl) == '/') {
+                if (c == '.' && ((impl->inline_emph_nested_delim == '*' && impl->inline_emph_nested_close_count == 1 &&
+                                  ansi_inline_previous(impl) == '/') ||
+                                 (!impl->inline_emph_nested_count && impl->inline_emph_delim == '*' &&
+                                  impl->inline_emph_close_count == 1 && impl->inline_emph_count == 1))) {
                     impl->ansi_emph_marker_pending = '.';
                     break;
                 }
