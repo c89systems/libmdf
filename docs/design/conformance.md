@@ -23,12 +23,10 @@ Check these independently.
 - Trace format, size, bytes and order.
 - State after failure and reset.
 
-The [decision goldens](../../testdata/goldens/streaming/)
-describe the terminal contract.
-The [contract suite](../../tests/test_contracts.c)
-drives the renderer through actual callbacks.
-The [word storage suite](../../tests/test_word_storage.c)
-checks clipping, file-backed views and cleanup.
+In the source tree, `testdata/goldens/streaming/` describes the terminal
+contract. The suite in `tests/test_contracts.c` drives the renderer
+through actual callbacks. The tests in `tests/test_word_storage.c`
+check clipping, file-backed views and cleanup.
 
 ## Mixed stream
 

@@ -3,6 +3,7 @@ project(libmdf_artifact_checks NONE)
 enable_testing()
 include("${CMAKE_CURRENT_LIST_DIR}/../StableInputs.cmake")
 libmdf_stable_input(CMakeCache.txt check_configuration)
+libmdf_stable_input(CTestTestfile.cmake verification_command)
 get_filename_component(default_source "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(LIBMDF_SOURCE_DIR "${default_source}" CACHE PATH "Owning source checkout")
 set(LIBMDF_DIST_DIR "${LIBMDF_SOURCE_DIR}/dist" CACHE PATH "Artifact directory")
@@ -22,8 +23,15 @@ if(LIBMDF_ARTIFACT_SCOPE STREQUAL "lua")
     "${LIBMDF_DIST_DIR}/libmdf-${version}-1.src.rock" "${LIBMDF_DIST_DIR}/libmdf-${version}-x86_64-linux-gnu.tar.gz"
     "${LIBMDF_SOURCE_DIR}/build/debug/lua-runtime/bin/lua")
 else()
-  set(LIBMDF_TEST_DARWIN_MINIMUM "$ENV{MACOSX_DEPLOYMENT_TARGET}" CACHE STRING "Expected macOS deployment target" FORCE)
-  list(APPEND environment "MACOSX_DEPLOYMENT_TARGET=${LIBMDF_TEST_DARWIN_MINIMUM}")
+  # Capture the actual command in the verification prerequisites. An
+  # explicit empty SDK override is invalid, unlike an absent override.
+  foreach(variable MACOSX_DEPLOYMENT_TARGET OSXCROSS_SDKROOT)
+    if(DEFINED ENV{${variable}})
+      list(APPEND environment "${variable}=$ENV{${variable}}")
+    else()
+      list(APPEND environment "--unset=${variable}")
+    endif()
+  endforeach()
   execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${environment}
     "${LIBMDF_SOURCE_DIR}/scripts/release_artifacts.sh" "${LIBMDF_ARTIFACT_SCOPE}"
     RESULT_VARIABLE result OUTPUT_VARIABLE names OUTPUT_STRIP_TRAILING_WHITESPACE)
@@ -86,7 +94,7 @@ add_custom_command(OUTPUT "${stamp}"
   COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${CMAKE_CURRENT_BINARY_DIR}"
     --output-on-failure --stop-on-failure --no-tests=error -j1
   COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"
-  DEPENDS ${artifacts} ${scripts} "${check_configuration}"
+  DEPENDS ${artifacts} ${scripts} "${check_configuration}" "${verification_command}"
     "${CMAKE_CURRENT_LIST_FILE}"
   VERBATIM USES_TERMINAL)
 add_custom_target(verify DEPENDS "${stamp}")

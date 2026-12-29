@@ -12,12 +12,14 @@ set(outputs "${LIBMDF_DIST_DIR}/libmdf-lua-${version}.tar.gz"
   "${LIBMDF_DIST_DIR}/libmdf-${version}-1.src.rock")
 execute_process(COMMAND "${source}/scripts/require_build_path.sh" --artifact --outside "${CMAKE_CURRENT_BINARY_DIR}" ${outputs}
   COMMAND_ERROR_IS_FATAL ANY)
-file(GLOB documentation CONFIGURE_DEPENDS "${source}/docs/*.md")
+file(GLOB_RECURSE documentation CONFIGURE_DEPENDS "${source}/docs/*.md")
+# A removed guide must invalidate a warm archive too.
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/guides.txt" CONTENT "${documentation}\n")
 add_custom_command(OUTPUT ${outputs}
   COMMAND bash "${source}/scripts/package_lua_sources.sh"
     "${version}" "${LIBMDF_DIST_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
   DEPENDS "${source}/LICENSE" "${source}/README.md"
-    ${documentation}
+    ${documentation} "${CMAKE_CURRENT_BINARY_DIR}/guides.txt"
     "${source}/libmdf-scm-1.rockspec.in"
     "${source}/lua/libmdf.lua" "${source}/lua/libmdf_core.c"
     "${source}/scripts/package_lua_sources.sh" "${source}/scripts/stage_lua_rock_sources.sh"

@@ -8,7 +8,12 @@ rm -rf -- "$stage"
 dest="$stage/libmdf-lua-$version"
 mkdir -p "$dest/lua" "$dest/docs"
 cp "$root/LICENSE" "$root/README.md" "$root/libmdf-scm-1.rockspec.in" "$dest/"
-cp "$root"/docs/*.md "$dest/docs/"
+shopt -s globstar dotglob
+for guide in "$root"/docs/**/*.md; do
+  relative=${guide#"$root"/}
+  mkdir -p "$dest/${relative%/*}"
+  cp "$guide" "$dest/$relative"
+done
 cp "$root/lua/libmdf.lua" "$root/lua/libmdf_core.c" "$dest/lua/"
 printf '%s\n' "$version" > "$dest/VERSION"
 (cd "$dest" && find . -type f ! -name RELEASE_MANIFEST | sed 's#^./##' | sort > RELEASE_MANIFEST)
