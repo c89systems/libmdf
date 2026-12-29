@@ -387,13 +387,11 @@ typedef struct mdf_parser_impl {
     char fence_marker;
     size_t fence_ticks;
     FILE *fence_tail;
-    char fence_info[64];
-    size_t fence_info_len;
     int chart_kind;
     int fence_quote_depth;
-    char *chart_buf;
-    size_t chart_len;
-    size_t chart_cap;
+    char *fence_buf;
+    size_t fence_len;
+    size_t fence_cap;
     int incremental_limits;
     int retention_limit_exceeded;
     void *stream_state;

@@ -2571,6 +2571,15 @@ int main(int argc, char **argv)
         size_t f;
 
         for (item = 0; item < sizeof(markers) / sizeof(markers[0]); item++) {
+            char inline_source[512];
+
+            sprintf(inline_source, "%s```%0300d``` text\n\n---\n# Next\n", markers[item], 1);
+            out = NULL;
+            st = inst->render_cstr(inst, inline_source, &out);
+            fails += expect(st == MDF_OK && out && count_substrings(out, "<section class=\"mdf-slide") == 2 &&
+                            strstr(out, "00001") && strstr(out, " text") && !strstr(out, "```"),
+                            "a backtick in a long info string selects inline code on the same slide");
+            inst->string_free(inst, out);
             for (f = 0; f < sizeof(fences) / sizeof(fences[0]); f++) {
                 char source[192];
                 int width;

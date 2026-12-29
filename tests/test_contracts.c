@@ -2207,6 +2207,10 @@ static int test_line_boundaries(void)
                                     "> 9. a\n> 10. b\n>       continued\n> 11. c\n") ||
                 check_line_boundary(&opts, "> > 9. a\n> > 1. b  \n> >      continued\n> > 1. c",
                                     "> > 9. a\n> > 10. b\n> >       continued\n> > 11. c\n")) return 1;
+            if (check_line_boundary(&opts, "- ```abc``` more text\n- **second**", "- abc more text\n- second\n") ||
+                check_line_boundary(&opts, "10. ````a``b```` more\n1. **second**", "10. a``b more\n11. second\n") ||
+                check_line_boundary(&opts, "> - ```a b``` next", "> - a b next\n") ||
+                check_line_boundary(&opts, "```abc``` more text\n\n**next**", "abc more text\n\nnext\n")) return 1;
             if (check_line_boundary(&opts, "10. ```sh\n    echo **hi**\n    second\n    ```\n11. next\n",
                                     "10. echo **hi**\n    second\n\n11. next\n") ||
                 check_line_boundary(&opts, "1.   ```sh\n     a\n     b\n     ```\n", "1. a\n   b\n") ||
@@ -15247,6 +15251,15 @@ static int test_inline_token_splits(void)
         {"***abc**（def）* rest", "abc（def） rest\n"},
         {"***abc**{def}* rest", "abc{def} rest\n"},
         {"***abc**[def]* rest", "abc[def] rest\n"},
+        {"*a[0]*2* next", "a[0]*2 next\n"},
+        {"***a[0]*2*** next", "a[0]*2 next\n"},
+        {"**a[0]*2** next", "a[0]*2 next\n"},
+        {"**a[i]*2** next", "a[i]*2 next\n"},
+        {"**(2)*3** next", "(2)*3 next\n"},
+        {"**2*3** next", "2*3 next\n"},
+        {"**a[0]** next", "a[0] next\n"},
+        {"*a[0]* next", "a[0] next\n"},
+        {"**a[0]*bold* tail** next", "a[0]bold tail next\n"},
         {"***See (note:**), then here* end", "See (note:), then here end\n"},
         {"***See (note:*), then here** end", "See (note:), then here end\n"},
         {"___See \\[note:__], then here_ end", "See [note:], then here end\n"},

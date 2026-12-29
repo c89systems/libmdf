@@ -4091,9 +4091,14 @@ static char ansi_star_left(mdf_impl *impl)
     return prev;
 }
 
+static int ansi_operand_end(unsigned long cp)
+{
+    return (cp >= '0' && cp <= '9') || cp == ']' || cp == ')';
+}
+
 static int ansi_literal_star(unsigned long left, unsigned long right)
 {
-    return (left >= '0' && left <= '9' && right >= '0' && right <= '9') ||
+    return (ansi_operand_end(left) && right >= '0' && right <= '9') ||
            (ansi_file_pattern_prefix(left) && right == '.');
 }
 
@@ -8726,7 +8731,7 @@ static int ansi_possible_literal_star(mdf_impl *impl)
     char prev;
 
     prev = ansi_star_left(impl);
-    return ansi_file_pattern_prefix((unsigned char)prev) || ascii_is_digit_char(prev);
+    return ansi_file_pattern_prefix((unsigned char)prev) || ansi_operand_end((unsigned char)prev);
 }
 
 /* A pair inside single emphasis can open strong text. For the first
@@ -8782,6 +8787,8 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
     }
     if (!impl->inline_emph_close_count && !impl->inline_emph_nested_delim) {
         if (next != marker) {
+            if (marker == '*' && next >= '0' && next <= '9' && ansi_operand_end((unsigned char)ansi_star_left(impl)))
+                return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
             /* A word can open after punctuation (_Note:_important_).
              * A bracket also permits a symbol, as in (_$10_). A backslash
              * starts an escape and supplies no visible symbol yet. */
@@ -10364,6 +10371,14 @@ reprocess_emphasis:
                 goto reprocess_emphasis;
             }
 ansi_case5_content:
+            /* A single star after a numeric or indexed operand may be
+             * multiplication. A second star remains a strong closer. */
+            if (impl->inline_emph_close_count == 1 && impl->inline_emph_delim == '*' &&
+                !impl->inline_emph_nested_delim && ascii_is_digit_char(c) &&
+                ansi_operand_end((unsigned char)ansi_star_left(impl))) {
+                impl->inline_emph_close_count = 0;
+                if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '*') != 0) return -1;
+            }
             /* After identifier text a lone underscore cannot open
              * emphasis. Only a second underscore can close strong.
              * Triple emphasis also permits a partial closer. */

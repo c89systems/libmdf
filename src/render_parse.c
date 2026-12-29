@@ -27,6 +27,7 @@ struct parse_state {
     size_t fence_tail_len;
     size_t fence_tail_records;
     char fence_tail_byte;
+    int fence_info_overflow;
     int fence_close_padding;
     int fence_quotes;
     int fence_quote_space;
@@ -324,40 +325,13 @@ static int chart_info_kind(const char *src, size_t len)
     return kind | flags;
 }
 
-static int chart_append(mdf_parser_impl *impl, const char *src, size_t len)
+/* An opening line and a chart body never coexist. Release a long
+ * opening line as soon as its last possible interpretation settles. */
+static void release_fence_buffer(mdf_parser_impl *impl)
 {
-    char *next;
-    size_t need;
-    size_t cap;
-
-    if (len == 0) {
-        return 0;
-    }
-    if (impl->incremental_limits &&
-        len > MDF_MAX_RETAINED_CONSTRUCT_BYTES - impl->chart_len) {
-        impl->retention_limit_exceeded = 1;
-        return -1;
-    }
-    if (impl->chart_len + len + 1 < impl->chart_len) {
-        return -1;
-    }
-    need = impl->chart_len + len + 1;
-    if (need > impl->chart_cap) {
-        cap = impl->chart_cap == 0 ? 256 : impl->chart_cap;
-        while (cap < need) {
-            cap *= 2;
-        }
-        next = (char *)mdf_realloc_mem(&impl->allocator, impl->chart_buf, impl->chart_cap, cap);
-        if (next == NULL) {
-            return -1;
-        }
-        impl->chart_buf = next;
-        impl->chart_cap = cap;
-    }
-    memcpy(impl->chart_buf + impl->chart_len, src, len);
-    impl->chart_len += len;
-    impl->chart_buf[impl->chart_len] = '\0';
-    return 0;
+    mdf_free_mem(&impl->allocator, impl->fence_buf, impl->fence_cap);
+    impl->fence_buf = NULL;
+    impl->fence_len = impl->fence_cap = 0;
 }
 
 static int fm_append(frontmatter_filter *fm, const char *src, size_t len)
@@ -531,7 +505,7 @@ static void table_filter_destroy(table_filter *tf)
     memset(tf, 0, sizeof(*tf));
 }
 
-static int table_buf_append(mdf_allocator *allocator, char **buf, size_t *len, size_t *cap, const char *src, size_t n)
+static int parser_buf_append(mdf_allocator *allocator, char **buf, size_t *len, size_t *cap, const char *src, size_t n)
 {
     char *next;
     size_t new_cap;
@@ -559,13 +533,23 @@ static int table_buf_append(mdf_allocator *allocator, char **buf, size_t *len, s
     return 0;
 }
 
+static int fence_append(mdf_parser_impl *impl, const char *src, size_t len)
+{
+    if (impl->in_chart_block && impl->incremental_limits &&
+        len > MDF_MAX_RETAINED_CONSTRUCT_BYTES - impl->fence_len) {
+        impl->retention_limit_exceeded = 1;
+        return -1;
+    }
+    return parser_buf_append(&impl->allocator, &impl->fence_buf, &impl->fence_len, &impl->fence_cap, src, len);
+}
+
 static int table_filter_append_line(table_filter *tf, const char *src, size_t n)
 {
     if (n > MDF_MAX_RETAINED_CONSTRUCT_BYTES - tf->retained_bytes) {
         tf->retention_limit_exceeded = 1;
         return -1;
     }
-    if (table_buf_append(tf->allocator, &tf->line, &tf->line_len, &tf->line_cap, src, n) != 0) {
+    if (parser_buf_append(tf->allocator, &tf->line, &tf->line_len, &tf->line_cap, src, n) != 0) {
         return -1;
     }
     tf->retained_bytes += n;
@@ -1437,7 +1421,7 @@ static int table_copy_cell_markdown(mdf_allocator *allocator, const char *src, s
                        table_has_closing_backtick_run(src + i + ticks, len - i - ticks, ticks)) {
                 code_ticks = ticks;
             }
-            if (table_buf_append(allocator, &buf, &dst_len, &cap, src + i, ticks) != 0) {
+            if (parser_buf_append(allocator, &buf, &dst_len, &cap, src + i, ticks) != 0) {
                 mdf_free_mem(allocator, buf, cap);
                 return -1;
             }
@@ -1455,14 +1439,14 @@ static int table_copy_cell_markdown(mdf_allocator *allocator, const char *src, s
         }
         ent_len = table_nbsp_entity_len(src + i, len - i);
         if (ent_len > 0) {
-            if (table_buf_append(allocator, &buf, &dst_len, &cap, nbsp, 2) != 0) {
+            if (parser_buf_append(allocator, &buf, &dst_len, &cap, nbsp, 2) != 0) {
                 mdf_free_mem(allocator, buf, cap);
                 return -1;
             }
             i += (size_t)ent_len;
             continue;
         }
-        if (table_buf_append(allocator, &buf, &dst_len, &cap, src + i, 1) != 0) {
+        if (parser_buf_append(allocator, &buf, &dst_len, &cap, src + i, 1) != 0) {
             mdf_free_mem(allocator, buf, cap);
             return -1;
         }
@@ -1737,7 +1721,7 @@ static int table_parse_styled_cell(mdf_allocator *allocator, table_rendered_cell
                 if (style != NULL) {
                     style[0] = '\0';
                 }
-            } else if (table_buf_append(allocator, &style, &style_len, &style_cap, cell->buf + i, seq_len) != 0) {
+            } else if (parser_buf_append(allocator, &style, &style_len, &style_cap, cell->buf + i, seq_len) != 0) {
                 mdf_free_mem(allocator, style, style_cap);
                 return -1;
             }
@@ -1771,7 +1755,7 @@ static int table_parse_styled_cell(mdf_allocator *allocator, table_rendered_cell
                         return -1;
                     }
                 }
-                if (table_buf_append(allocator, &style, &style_len, &style_cap, cell->buf + i, seq_len) != 0) {
+                if (parser_buf_append(allocator, &style, &style_len, &style_cap, cell->buf + i, seq_len) != 0) {
                     mdf_free_mem(allocator, style, style_cap);
                     return -1;
                 }
@@ -1958,7 +1942,7 @@ static int table_normalize_ansi_lines(mdf_allocator *allocator, char **buf, size
                 break;
             }
             seq_len = seq_end - i + 1;
-            if (table_buf_append(allocator, &out, &out_len, &out_cap, *buf + i, seq_len) != 0) {
+            if (parser_buf_append(allocator, &out, &out_len, &out_cap, *buf + i, seq_len) != 0) {
                 goto nomem;
             }
             if ((*buf)[seq_end] == 'm') {
@@ -1967,7 +1951,7 @@ static int table_normalize_ansi_lines(mdf_allocator *allocator, char **buf, size
                     if (active != NULL) {
                         active[0] = '\0';
                     }
-                } else if (table_buf_append(allocator, &active, &active_len, &active_cap, *buf + i, seq_len) != 0) {
+                } else if (parser_buf_append(allocator, &active, &active_len, &active_cap, *buf + i, seq_len) != 0) {
                     goto nomem;
                 }
             }
@@ -1975,19 +1959,19 @@ static int table_normalize_ansi_lines(mdf_allocator *allocator, char **buf, size
             continue;
         }
         if ((*buf)[i] == '\n') {
-            if (active_len > 0 && table_buf_append(allocator, &out, &out_len, &out_cap, "\033[0m", 4) != 0) {
+            if (active_len > 0 && parser_buf_append(allocator, &out, &out_len, &out_cap, "\033[0m", 4) != 0) {
                 goto nomem;
             }
-            if (table_buf_append(allocator, &out, &out_len, &out_cap, *buf + i, 1) != 0) {
+            if (parser_buf_append(allocator, &out, &out_len, &out_cap, *buf + i, 1) != 0) {
                 goto nomem;
             }
-            if (active_len > 0 && table_buf_append(allocator, &out, &out_len, &out_cap, active, active_len) != 0) {
+            if (active_len > 0 && parser_buf_append(allocator, &out, &out_len, &out_cap, active, active_len) != 0) {
                 goto nomem;
             }
             i++;
             continue;
         }
-        if (table_buf_append(allocator, &out, &out_len, &out_cap, *buf + i, 1) != 0) {
+        if (parser_buf_append(allocator, &out, &out_len, &out_cap, *buf + i, 1) != 0) {
             goto nomem;
         }
         i++;
@@ -2586,7 +2570,7 @@ static int table_render_border(mdf_impl *impl, mdf_sink *sink, const table_filte
     buf = NULL;
     len = 0;
     cap = 0;
-    if (table_buf_append(&impl->allocator, &buf, &len, &cap, left, strlen(left)) != 0) {
+    if (parser_buf_append(&impl->allocator, &buf, &len, &cap, left, strlen(left)) != 0) {
         mdf_free_mem(&impl->allocator, buf, cap);
         return -1;
     }
@@ -2596,12 +2580,12 @@ static int table_render_border(mdf_impl *impl, mdf_sink *sink, const table_filte
 
         edge = i + 1 == tf->cols ? right : mid;
         for (j = 0; j < tf->row_widths[i] + 2; j++) {
-            if (table_buf_append(&impl->allocator, &buf, &len, &cap, horizontal, strlen(horizontal)) != 0) {
+            if (parser_buf_append(&impl->allocator, &buf, &len, &cap, horizontal, strlen(horizontal)) != 0) {
                 mdf_free_mem(&impl->allocator, buf, cap);
                 return -1;
             }
         }
-        if (table_buf_append(&impl->allocator, &buf, &len, &cap, edge, strlen(edge)) != 0) {
+        if (parser_buf_append(&impl->allocator, &buf, &len, &cap, edge, strlen(edge)) != 0) {
             mdf_free_mem(&impl->allocator, buf, cap);
             return -1;
         }
@@ -3671,7 +3655,7 @@ static mdf_status emit_fence_text(mdf_parser_impl *impl, mdf_renderer *renderer,
                                   mdf_sink *sink, const char *text, size_t len)
 {
     if (impl->in_chart_block) {
-        return chart_append(impl, text, len) == 0 ? MDF_OK : MDF_ERROR_NOMEM;
+        return fence_append(impl, text, len) == 0 ? MDF_OK : MDF_ERROR_NOMEM;
     }
     return render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, text, len, 0);
 }
@@ -4515,10 +4499,10 @@ static mdf_status emit_chart_block(parse_state *ps, mdf_parser_impl *impl, mdf_r
 {
     mdf_status st;
 
-    st = render_emit(renderer, sink, MDF_TOKEN_CHART_BLOCK, impl->chart_buf, impl->chart_len, kind);
-    impl->chart_len = 0;
-    if (impl->chart_buf != NULL) {
-        impl->chart_buf[0] = '\0';
+    st = render_emit(renderer, sink, MDF_TOKEN_CHART_BLOCK, impl->fence_buf, impl->fence_len, kind);
+    impl->fence_len = 0;
+    if (impl->fence_buf != NULL) {
+        impl->fence_buf[0] = '\0';
     }
     if (st != MDF_OK) return st;
     return close_fence_quotes(ps, impl, renderer, sink);
@@ -4698,15 +4682,14 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
 
     if (ps->mode == 7) {
         impl->fence_quote_depth = ps->quote_depth;
-        impl->chart_kind = chart_info_kind(impl->fence_info, impl->fence_info_len);
-        impl->fence_info_len = 0;
-        impl->fence_info[0] = '\0';
+        impl->chart_kind = chart_info_kind(ps->prefix, ps->prefix_len);
+        if (impl->fence_len) release_fence_buffer(impl);
         if (!impl->chart_kind) {
             impl->in_code_block = 1;
             st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
         } else {
-            impl->chart_len = 0;
-            if (impl->chart_buf) impl->chart_buf[0] = '\0';
+            impl->fence_len = 0;
+            if (impl->fence_buf) impl->fence_buf[0] = '\0';
             impl->in_chart_block = newline;
             st = newline ? MDF_OK : emit_chart_block(ps, impl, renderer, sink, impl->chart_kind);
         }
@@ -4730,7 +4713,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         }
         st = emit_fenced_line_prefix(ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
-        if (chart_append(impl, "\n", 1) != 0) {
+        if (fence_append(impl, "\n", 1) != 0) {
             return MDF_ERROR_NOMEM;
         }
         st = MDF_OK;
@@ -5000,8 +4983,6 @@ static mdf_status start_fence(parse_state *ps, mdf_parser_impl *impl, mdf_render
     /* A hard break belongs to the text before this block. */
     if (in_list) impl->list_boundary = LIST_BLOCK_BREAK;
     impl->fence_ticks = 3;
-    impl->fence_info_len = 0;
-    impl->fence_info[0] = '\0';
     return MDF_OK;
 }
 
@@ -5377,6 +5358,35 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     return st;
 }
 
+/* A backtick after the opening run rules out a fence immediately.
+ * The inline parser owns the run and its payload from that byte on.
+ * No part of this candidate has reached the sink. */
+static mdf_status reject_fence(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
+{
+    mdf_status st;
+    size_t n;
+
+    if (ps->fence_info_overflow) {
+        strcpy(impl->error, "inline code exceeds the 1 MiB retention limit");
+        return MDF_ERROR_PARSE;
+    }
+    ps->mode = ps->list_marker_len ? 4 : 0;
+    while (impl->fence_ticks) {
+        n = impl->fence_ticks < 3 ? impl->fence_ticks : 3;
+        st = render_emit(renderer, sink, MDF_TOKEN_TEXT, "```", n, 0);
+        if (st != MDF_OK) return st;
+        impl->fence_ticks -= n;
+    }
+    st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->prefix, ps->prefix_len, 0);
+    ps->prefix_len = 0;
+    if (impl->fence_len) {
+        if (st == MDF_OK) st = render_emit(renderer, sink, MDF_TOKEN_TEXT, impl->fence_buf, impl->fence_len, 0);
+        release_fence_buffer(impl);
+    }
+    if (st != MDF_OK) return st;
+    return render_emit(renderer, sink, MDF_TOKEN_TEXT, "`", 1, 0);
+}
+
 static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, char c)
 {
     mdf_status st;
@@ -5386,23 +5396,31 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
     }
     if (ps->mode == 7) {
         if (c == '\n') return end_line(ps, impl, renderer, sink, 1);
-        if (impl->fence_info_len == 0 && c == impl->fence_marker) {
+        if (!ps->prefix_len && c == impl->fence_marker) {
             impl->fence_ticks++;
-        } else if (impl->fence_info_len + 1 < sizeof(impl->fence_info)) {
-            impl->fence_info[impl->fence_info_len++] = c;
-            impl->fence_info[impl->fence_info_len] = '\0';
+        } else if (impl->fence_marker == '`' && c == '`') {
+            return reject_fence(ps, impl, renderer, sink);
+        } else if (ps->prefix_len < sizeof(ps->prefix)) {
+            ps->prefix[ps->prefix_len++] = c;
+        } else if (impl->fence_marker == '`' && !ps->fence_info_overflow) {
+            /* Longer metadata still permits a fence, but can no longer
+             * become an inline span once its syntax budget is full. */
+            if (ps->prefix_len + impl->fence_len == MDF_ANSI_SYNTAX_MAX_BYTES) {
+                ps->fence_info_overflow = 1;
+                release_fence_buffer(impl);
+            } else if (fence_append(impl, &c, 1) != 0) return MDF_ERROR_NOMEM;
         }
         return MDF_OK;
     }
     if (ps->mode == 8) {
         if (c == '\n') {
-            if (chart_append(impl, "\n", 1) != 0) {
+            if (fence_append(impl, "\n", 1) != 0) {
                 return MDF_ERROR_NOMEM;
             }
             parse_reset_line(ps, impl);
             return MDF_OK;
         }
-        if (chart_append(impl, &c, 1) != 0) {
+        if (fence_append(impl, &c, 1) != 0) {
             return MDF_ERROR_NOMEM;
         }
         return MDF_OK;
@@ -5497,7 +5515,7 @@ void mdf_parser_release_stream(mdf_parser *self)
         mdf_free_mem(&impl->allocator, state, sizeof(*state));
         impl->stream_state = NULL;
     }
-    mdf_free_mem(&impl->allocator, impl->chart_buf, impl->chart_cap);
+    release_fence_buffer(impl);
     close_fence_tail(impl);
     memset(&impl->plain_input, 0, sizeof(impl->plain_input));
     memset(impl->error, 0,
