@@ -1577,6 +1577,11 @@ static int test_line_boundaries(void)
             if (check_line_boundary(&opts, "**See *docs/*.** next", "See docs/. next\n") ||
                 check_line_boundary(&opts, "**See *docs/*. end** next", "See docs/. end next\n") ||
                 check_line_boundary(&opts, "**See *docs/*.c* end** next", "See docs/*.c end next\n") ||
+                check_line_boundary(&opts, "*See **files src/*.c** today* plain", "See files src/*.c today plain\n") ||
+                check_line_boundary(&opts, "**See ***files src/*.界*** today** plain", "See files src/*.界 today plain\n") ||
+                check_line_boundary(&opts, "*See __files src/*.c__ today* plain", "See files src/*.c today plain\n") ||
+                check_line_boundary(&opts, "*See __files 2*3=6__ today* plain", "See files 2*3=6 today plain\n") ||
+                check_line_boundary(&opts, "*one**two docs/*. plain", "onetwo docs/. plain\n") ||
                 check_line_boundary(&opts, "__*src/*.界*__ next", "src/*.界 next\n")) return 1;
             if (check_line_boundary(&opts, "**Use <https://a.com>_** tail", "Use https://a.com_ tail\n") ||
                 check_line_boundary(&opts, "**Use `code`_** tail", "Use code_ tail\n") ||
@@ -11899,7 +11904,7 @@ static int test_html_inline_boundaries(void)
         capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
                         "**_foo___bar_** next\n\n__*2*3=6*__ next\n\n__*src/*.c*__ next\n\n"
-                        "**See *docs/*.** next\n\n> a\n> \n>\n> b\n>\n\n> c",
+                        "*See **files src/*.c** today* plain\n\n**See *docs/*.** next\n\n> a\n> \n>\n> b\n>\n\n> c",
                         fragments[i], &cap) == MDF_OK, "nested literal markers render");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">foo___bar</span>",
                                  "identifier remains in both styles across a long underscore run");
@@ -11907,6 +11912,9 @@ static int test_html_inline_boundaries(void)
                                  "operator remains in both styles");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">src/*.c</span>",
                                  "file glob remains in both styles");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">files src/*.c</span>"
+                                 "<span style=\"color:rgb(59,156,255);font-style:italic;\"> today</span>",
+                                 "file glob in a later word preserves both enclosing styles");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">docs/</span>"
                                  "<span style=\"color:rgb(229,229,229);font-weight:700;\">.</span>"
                                  "<span style=\"color:rgb(220,220,220);\"> next</span>",

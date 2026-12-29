@@ -8757,6 +8757,14 @@ static int ansi_emphasis_run_after_opener(mdf_impl *impl)
     return impl->inline_emph_streaming >= 2 && ansi_emphasis_left_context(impl) == ANSI_EMPH_LEFT_SPACE;
 }
 
+static int ansi_possible_literal_star(mdf_impl *impl)
+{
+    char prev;
+
+    prev = ansi_inline_previous(impl);
+    return prev == '/' || ascii_is_digit_char(prev);
+}
+
 /* A pair inside single emphasis can open strong text. For the first
  * word the second marker already commits its prefix. In later words
  * the pair may still be a surplus closer (*hello world**), so leave
@@ -8781,9 +8789,18 @@ static int ansi_resolve_matching_marker(mdf_impl *impl, mdf_sink *sink, unsigned
     /* An underscore inside *foo_bar* is identifier text even when the
      * enclosing style uses underscores. Only abandon the inner span
      * once the right neighbour rules out that identifier. */
-    if (ansi_nested_identifier_candidate(impl)) {
-        if (inline_identifier_char(next) || next == '*' ||
-            impl->inline_emph_close_count >= impl->inline_emph_count) {
+    if (ansi_nested_identifier_candidate(impl) ||
+        (marker == '*' && impl->inline_emph_nested_delim == '_' && impl->inline_emph_nested_count)) {
+        int literal;
+
+        /* An outer star cannot close the inner underscore. Keep a
+         * path wildcard or numeric operator inside that style. */
+        if (marker == '*')
+            literal = ansi_inline_previous(impl) == '/' ? next == '.' : next >= '0' && next <= '9';
+        else
+            literal = inline_identifier_char(next) || next == '*' ||
+                      impl->inline_emph_close_count >= impl->inline_emph_count;
+        if (literal) {
             if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
             return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
         }
@@ -8875,7 +8892,10 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
         /* An extension keeps the star literal. A sentence period
          * belongs to the enclosing style after the directory name. */
         impl->ansi_emph_marker_pending = 0;
-        if (!inline_identifier_char(next) && ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
+        if (!inline_identifier_char(next)) {
+            if (ansi_resolve_nested_run(impl, sink, '.') != 0) return -1;
+            if (impl->inline_mode != ANSI_EMPHASIS) return ansi_write_visible_char(impl, sink, '.');
+        }
         return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '.');
     }
     if (impl->ansi_emph_following_stars) {
@@ -9128,8 +9148,7 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
             impl->inline_emph_nested_close_count++;
             if (impl->inline_emph_nested_close_count == 1 &&
                 ((c == '_' && (impl->word.len || impl->ansi_prev_char)) ||
-                 (c == '*' && impl->inline_emph_nested_count == 1 &&
-                  (ansi_inline_previous(impl) == '/' || ascii_is_digit_char(ansi_inline_previous(impl)))))) return 0;
+                 (c == '*' && impl->inline_emph_nested_count == 1 && ansi_possible_literal_star(impl)))) return 0;
             if (impl->inline_emph_nested_close_count >= impl->inline_emph_nested_count)
                 return ansi_close_nested_emphasis(impl, sink, 1);
             return 0;
@@ -10133,7 +10152,7 @@ reprocess_inline_char:
                     impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
                     break;
                 }
-                if (c == '.' && impl->inline_emph_nested_delim == '*' && impl->inline_emph_nested_count == 1 &&
+                if (c == '.' && impl->inline_emph_nested_delim == '*' && impl->inline_emph_nested_close_count == 1 &&
                     ansi_inline_previous(impl) == '/') {
                     impl->ansi_emph_marker_pending = '.';
                     break;
@@ -10379,7 +10398,8 @@ ansi_case5_content:
                     }
                     break;
                 } else if (c == impl->inline_emph_delim) {
-                    if (c == '_' && inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) {
+                    if ((c == '_' && inline_identifier_char(ansi_emphasis_previous_codepoint(impl))) ||
+                        (c == '*' && ansi_possible_literal_star(impl))) {
                         impl->ansi_emph_marker_pending = c;
                         break;
                     }
