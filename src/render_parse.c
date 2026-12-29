@@ -27,7 +27,6 @@ struct parse_state {
     size_t fence_tail_len;
     size_t fence_tail_records;
     char fence_tail_byte;
-    size_t fence_info_len;
     int fence_info_overflow;
     int fence_close_padding;
     int fence_quotes;
@@ -4683,7 +4682,9 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
     int blank_depth;
 
     if (ps->mode == 7) {
-        impl->chart_kind = chart_info_kind(ps->prefix + ps->prefix_len, ps->fence_info_len);
+        /* Inline recovery and chart recognition consume the same
+         * complete info string, independent of prefix indentation. */
+        impl->chart_kind = impl->fence_len ? chart_info_kind(impl->fence_buf, impl->fence_len) : 0;
         if (impl->fence_len) release_fence_buffer(impl);
         /* A marker on this line already establishes its list item.
          * Otherwise the confirmed block selects its owning container. */
@@ -4699,8 +4700,6 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
             impl->in_code_block = 1;
             st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
         } else {
-            impl->fence_len = 0;
-            if (impl->fence_buf) impl->fence_buf[0] = '\0';
             impl->in_chart_block = newline;
             st = newline ? MDF_OK : emit_chart_block(ps, impl, renderer, sink, impl->chart_kind);
         }
@@ -5376,13 +5375,11 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
 static mdf_status reject_fence(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
 {
     mdf_status st;
-    size_t n;
 
     if (ps->fence_info_overflow) {
         strcpy(impl->error, "inline code exceeds the 1 MiB retention limit");
         return MDF_ERROR_PARSE;
     }
-    n = ps->prefix_len;
     ps->mode = ps->list_marker_len ? 4 : 0;
     if (ps->list_marker_len) st = flush_prefix(ps, renderer, sink);
     else if (ps->quote_depth && impl->list_boundary) st = flush_quoted_item_text(ps, impl, renderer, sink);
@@ -5398,11 +5395,8 @@ static mdf_status reject_fence(parse_state *ps, mdf_parser_impl *impl, mdf_rende
         if (st != MDF_OK) return st;
         impl->fence_ticks -= ticks;
     }
-    st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->prefix + n, ps->fence_info_len, 0);
-    if (impl->fence_len) {
-        if (st == MDF_OK) st = render_emit(renderer, sink, MDF_TOKEN_TEXT, impl->fence_buf, impl->fence_len, 0);
-        release_fence_buffer(impl);
-    }
+    st = render_emit(renderer, sink, MDF_TOKEN_TEXT, impl->fence_buf, impl->fence_len, 0);
+    release_fence_buffer(impl);
     if (st != MDF_OK) return st;
     return render_emit(renderer, sink, MDF_TOKEN_TEXT, "`", 1, 0);
 }
@@ -5416,16 +5410,14 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
     }
     if (ps->mode == 7) {
         if (c == '\n') return end_line(ps, impl, renderer, sink, 1);
-        if (!ps->fence_info_len && !impl->fence_len && c == impl->fence_marker) {
+        if (!impl->fence_len && !ps->fence_info_overflow && c == impl->fence_marker) {
             impl->fence_ticks++;
         } else if (impl->fence_marker == '`' && c == '`') {
             return reject_fence(ps, impl, renderer, sink);
-        } else if (ps->prefix_len + ps->fence_info_len < sizeof(ps->prefix)) {
-            ps->prefix[ps->prefix_len + ps->fence_info_len++] = c;
-        } else if (impl->fence_marker == '`' && !ps->fence_info_overflow) {
-            /* Longer metadata still permits a fence, but can no longer
-             * become an inline span once its syntax budget is full. */
-            if (ps->fence_info_len + impl->fence_len == MDF_ANSI_SYNTAX_MAX_BYTES) {
+        } else if (!ps->fence_info_overflow) {
+            /* Beyond the syntax limit only an ordinary code block
+             * remains possible. A later backtick reports overflow. */
+            if (impl->fence_len == MDF_ANSI_SYNTAX_MAX_BYTES) {
                 ps->fence_info_overflow = 1;
                 release_fence_buffer(impl);
             } else if (fence_append(impl, &c, 1) != 0) return MDF_ERROR_NOMEM;

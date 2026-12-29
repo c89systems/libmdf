@@ -7983,6 +7983,28 @@ static int test_chart_trace_contract(void)
     opts.margin_right = 3;
     opts.boring = 0;
     {
+        static const char *const options[] = {",colored-bars=off", ",unknown=off"};
+        char source[640];
+        size_t i;
+        int pad;
+
+        for (i = 0; i < sizeof(options) / sizeof(options[0]); i++) {
+            sprintf(source, "```mdf-bar-chart%s\nBuild,40\nTest,20\n```\n", options[i]);
+            fails += expect(render_capture(MDF_FORMAT_ANSI, &opts, source, 4096, &cap) == MDF_OK, source);
+            fails += expect_contains(cap.out, i ? "Build,40" : "66.7%", source);
+            for (pad = 220; pad <= 260; pad++) {
+                capture fed;
+
+                sprintf(source, "```mdf-bar-chart%*s%s\nBuild,40\nTest,20\n```\n", pad, "", options[i]);
+                fails += expect(incremental_capture(&opts, source, 1, &fed) == MDF_OK, source);
+                fails += expect_capture_writes_equal(&fed, &cap, source);
+                fails += expect_trace_matches_writes(&fed, source);
+                capture_free(&fed);
+            }
+            capture_free(&cap);
+        }
+    }
+    {
         static const char *const charts[][2] = {
             {"> ```mdf-bar-chart\n> Build,40\n> Test,25\n> ```\n", "> ```mdf-bar-chart\n>Build,40\n> Test,25\n>```\n"},
             {"> > ```mdf-bar-chart\n> > Build,40\n> > Test,25\n> > ```\n", "> > ```mdf-bar-chart\n>>Build,40\n> >Test,25\n>>```\n"},
