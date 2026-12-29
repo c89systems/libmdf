@@ -961,81 +961,40 @@ static size_t deck_line_content_len(const char *line, size_t len)
     return len;
 }
 
-static int deck_line_is_fence_open(const char *line, size_t len, char *marker_out, size_t *marker_len_out)
+/* A separator is slide content until a matching fence closes.
+ * Keep the opening list's source indent fixed throughout the block. */
+static int deck_line_is_fence(const char *line, size_t len, size_t start, char *marker, size_t *run)
 {
     size_t i;
-    size_t count;
-    char marker;
+    char c;
 
-    i = 0;
-    while (i < len && line[i] == ' ' && i < 3) {
-        i++;
+    if (start == len) return 0;
+    c = line[start];
+    if (*run ? c != *marker : (c != '`' && c != '~')) return 0;
+    i = start;
+    while (i < len && line[i] == c) i++;
+    if (!*run) {
+        if (i - start < 3) return 0;
+        *marker = c;
+        *run = i - start;
+        return 1;
     }
-    if (i >= len || (line[i] != '`' && line[i] != '~')) {
-        return 0;
-    }
-    marker = line[i];
-    count = 0;
-    while (i < len && line[i] == marker) {
-        count++;
-        i++;
-    }
-    if (count < 3) {
-        return 0;
-    }
-    *marker_out = marker;
-    *marker_len_out = count;
+    if (i - start < *run) return 0;
+    while (i < len && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) i++;
+    if (i != len) return 0;
+    *run = 0;
     return 1;
 }
 
-static int deck_line_is_fence_close(const char *line, size_t len, char marker, size_t marker_len)
+static void deck_note_list_indent(const char *line, size_t len, size_t i, size_t *continuation_indent)
 {
-    size_t i;
-    size_t count;
-
-    i = 0;
-    while (i < len && line[i] == ' ' && i < 3) {
-        i++;
-    }
-    count = 0;
-    while (i < len && line[i] == marker) {
-        count++;
-        i++;
-    }
-    if (count < marker_len) {
-        return 0;
-    }
-    while (i < len && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) {
-        i++;
-    }
-    return i == len;
-}
-
-static size_t deck_line_leading_spaces(const char *line, size_t len)
-{
-    size_t i;
-
-    i = 0;
-    while (i < len && line[i] == ' ') {
-        i++;
-    }
-    return i;
-}
-
-static int deck_line_opens_list_item(const char *line, size_t len, size_t *continuation_indent)
-{
-    size_t i;
     size_t digits;
 
-    i = deck_line_leading_spaces(line, len);
-    if (i >= 4 || i >= len) {
-        return 0;
-    }
     if ((line[i] == '-' || line[i] == '+' || line[i] == '*') &&
         i + 1 < len &&
         (line[i + 1] == ' ' || line[i + 1] == '\t')) {
         *continuation_indent = i + 2;
-        return 1;
+        return;
     }
     digits = 0;
     while (i + digits < len && line[i + digits] >= '0' && line[i + digits] <= '9') {
@@ -1047,33 +1006,15 @@ static int deck_line_opens_list_item(const char *line, size_t len, size_t *conti
         (line[i + digits] == '.' || line[i + digits] == ')') &&
         (line[i + digits + 1] == ' ' || line[i + digits + 1] == '\t')) {
         *continuation_indent = i + digits + 2;
-        return 1;
     }
-    return 0;
 }
 
-static int deck_line_is_separator(const char *line, size_t len, int in_list_context, size_t list_indent)
+static int deck_line_is_separator(const char *line, size_t len, size_t i)
 {
-    size_t i;
     size_t count;
     char marker;
 
-    if (len > 0 && line[len - 1] == '\r') {
-        len--;
-    }
-    if (len == 0) {
-        return 0;
-    }
-    if (line[0] == '\t' || line[0] == '>') {
-        return 0;
-    }
-    i = deck_line_leading_spaces(line, len);
-    if (i >= 4 || i >= len) {
-        return 0;
-    }
-    if (in_list_context && i >= list_indent) {
-        return 0;
-    }
+    if (i >= 4 || i >= len) return 0;
     marker = line[i];
     if (marker != '-' && marker != '*' && marker != '_') {
         return 0;
@@ -1847,8 +1788,6 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
     int pending_front_matter;
     int in_front_matter;
     int front_matter_has_key;
-    int in_fence;
-    int in_list_context;
     int blockquote_lazy_active;
     int shell_open;
     size_t list_indent;
@@ -1882,8 +1821,6 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
     pending_front_matter = 0;
     in_front_matter = 0;
     front_matter_has_key = 0;
-    in_fence = 0;
-    in_list_context = 0;
     blockquote_lazy_active = 0;
     shell_open = 0;
     list_indent = 0;
@@ -1893,6 +1830,8 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
     for (;;) {
         int rc;
         size_t content_len;
+        size_t start;
+        size_t columns;
 
         rc = deck_reader_line(&reader, &line);
         if (rc < 0) {
@@ -1998,41 +1937,16 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
                 front_matter_has_key = 0;
             }
         }
-        if (in_fence) {
-            if (deck_line_is_fence_close(line.buf, content_len, fence_marker, fence_len)) {
-                in_fence = 0;
-                fence_len = 0;
-            }
-        } else {
-            char marker;
-            size_t marker_len;
-            size_t opened_list_indent;
-            size_t leading_spaces;
-            int line_is_blank;
-            int line_starts_blockquote;
-
-            marker = '\0';
-            marker_len = 0;
-            opened_list_indent = 0;
-            leading_spaces = deck_line_leading_spaces(line.buf, content_len);
-            line_is_blank = leading_spaces >= content_len;
-            line_starts_blockquote = leading_spaces < content_len && line.buf[leading_spaces] == '>';
-            if (line_is_blank) {
+        start = mdf_indent_bytes(line.buf, content_len, (size_t)-1, &columns);
+        if (!fence_len && start < content_len && columns < list_indent) list_indent = 0;
+        if (mdf_fence_indent_allowed(columns, list_indent) &&
+            deck_line_is_fence(line.buf, content_len, start, &fence_marker, &fence_len)) {
+            blockquote_lazy_active = 0;
+        } else if (!fence_len) {
+            if (start == content_len) {
                 blockquote_lazy_active = 0;
-            }
-            if (content_len > 0 &&
-                in_list_context &&
-                leading_spaces < list_indent &&
-                !deck_line_opens_list_item(line.buf, content_len, &opened_list_indent)) {
-                in_list_context = 0;
-                list_indent = 0;
-            }
-            if (deck_line_is_fence_open(line.buf, content_len, &marker, &marker_len)) {
-                in_fence = 1;
-                fence_marker = marker;
-                fence_len = marker_len;
-            } else if (!blockquote_lazy_active &&
-                       deck_line_is_separator(line.buf, content_len, in_list_context, list_indent)) {
+            } else if (!blockquote_lazy_active && !list_indent && columns < 4 &&
+                       deck_line_is_separator(line.buf, content_len, start)) {
                 if (deck_render_write_slide(self,
                                             &html_renderer,
                                             &html_opts,
@@ -2043,16 +1957,10 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
                     status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
                     goto done;
                 }
-                in_list_context = 0;
-                list_indent = 0;
                 continue;
-            } else if (opened_list_indent > 0 ||
-                       deck_line_opens_list_item(line.buf, content_len, &opened_list_indent)) {
-                in_list_context = 1;
-                list_indent = opened_list_indent;
-            }
-            if (!line_is_blank && (line_starts_blockquote || blockquote_lazy_active)) {
-                blockquote_lazy_active = 1;
+            } else if (columns < 4) {
+                deck_note_list_indent(line.buf, content_len, start, &list_indent);
+                if (line.buf[start] == '>') blockquote_lazy_active = 1;
             }
         }
         if (deck_string_append(&slide_markdown, line.buf, line.len) != 0) {

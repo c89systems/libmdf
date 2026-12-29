@@ -1472,6 +1472,14 @@ static int check_nested_boundaries(mdf_options *opts)
 
             a = marks[i];
             b = marks[j];
+            if (j == 0 && a[0] == '_') {
+                sprintf(input, "%ssrc/*.test_js files%s next", a, a);
+                if (check_line_boundary(opts, input, "src/*.test_js files next\n")) return 1;
+                sprintf(input, "%s2*3_total is six%s next", a, a);
+                if (check_line_boundary(opts, input, "2*3_total is six next\n")) return 1;
+                sprintf(input, "%sSee src/*.test_js and 2*3_total%s", a, a);
+                if (check_line_boundary(opts, input, "See src/*.test_js and 2*3_total\n")) return 1;
+            }
             if (j == 0) {
                 sprintf(input, "%sFiles (*test.go) here%s end", a, a);
                 if (check_line_boundary(opts, input, "Files (*test.go) here end\n")) return 1;
@@ -1576,6 +1584,14 @@ static int check_list_block_boundaries(mdf_options *opts)
     char input[320];
     char expected[96];
 
+    for (i = 0; i <= 3; i++) {
+        const char *separator;
+
+        separator = i & 1 ? " " : "";
+        sprintf(input, "1. foo\n   > quote\n%s>%s\n1. end", i < 2 ? "" : "   ", separator);
+        sprintf(expected, "1. foo\n   > quote\n\n%d. end\n", i < 2 ? 1 : 2);
+        if (check_line_boundary(opts, input, expected)) return 1;
+    }
     /* The marker fits the line prefix. Its task or extra separator
      * can take the content past column 255 without changing ownership. */
     for (i = 248; i <= 253; i++) {
@@ -12169,6 +12185,7 @@ static int test_html_inline_boundaries(void)
                         "each quoted code line has one structural marker");
         capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                        "_src/*.test_js files_ next\n\n__2*3_total is six__ next\n\n"
                         "Name: ____ ID: ***** Code: ________\n\n"
                         "*Files **images (*test.go)** here* end\n\n"
                         "*Files **logs_*.txt** here* end\n\n*Files **images (*.png)** here* end\n\n"
@@ -12176,6 +12193,10 @@ static int test_html_inline_boundaries(void)
                         "**_foo___bar_** next\n\n__*2*3=6*__ next\n\n__*src/*.c*__ next\n\n"
                         "*See **files src/*.c** today* plain\n\n**See *docs/*.** next\n\n> a\n> \n>\n> b\n>\n\n> c",
                         fragments[i], &cap) == MDF_OK, "nested literal markers render");
+        fails += expect_contains(cap.out, "font-style:italic;\">src/*.test_js files</span>",
+                                 "file glob remains literal inside italics");
+        fails += expect_contains(cap.out, "font-weight:700;\">2*3_total is six</span>",
+                                 "multiplication sign remains literal inside strong text");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">foo___bar</span>",
                                  "identifier remains in both styles across a long underscore run");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">logs_*.txt</span>",

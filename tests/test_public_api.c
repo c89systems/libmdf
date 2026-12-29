@@ -2432,6 +2432,31 @@ int main(int argc, char **argv)
                     strstr(out, "<div class=\"mdf-chart-block\"") != NULL,
                     "html deck splits thematic separators including indentation but not fenced quoted list indented-code or chart-fence content");
     inst->string_free(inst, out);
+    {
+        static const char *const items[] = {"- item", "1. item", "100. item"};
+        static const int indents[] = {2, 3, 5};
+        size_t item;
+        int pad;
+
+        for (item = 0; item < sizeof(items) / sizeof(items[0]); item++) {
+            for (pad = 0; pad <= 5; pad++) {
+                char source[192];
+
+                if (pad == 5) {
+                    sprintf(source, "%s\n%*s~~~text\n---\n\t ~~~\n---\n# Next\n", items[item], indents[item], "");
+                } else {
+                    sprintf(source, "%s\n%*s```text\n---\n%*s```\n---\n# Next\n",
+                            items[item], indents[item], "", indents[item] + pad, "");
+                }
+                out = NULL;
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out &&
+                                count_substrings(out, "<section class=\"mdf-slide") == (pad == 4 ? 1u : 2u),
+                                "only a list-relative closing fence releases the next slide");
+                inst->string_free(inst, out);
+            }
+        }
+    }
     out = NULL;
     inst->destroy(inst);
     inst = NULL;

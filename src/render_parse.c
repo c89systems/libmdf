@@ -3584,7 +3584,7 @@ static void table_filter_reset_candidate(table_filter *tf)
 
 /* Use the same tab stops to recognize both delimiters and to strip
  * structural indentation. Return the number of source bytes consumed. */
-static size_t indent_bytes(const char *s, size_t len, size_t limit, size_t *cols)
+size_t mdf_indent_bytes(const char *s, size_t len, size_t limit, size_t *cols)
 {
     size_t i;
     size_t width;
@@ -3601,7 +3601,7 @@ static size_t indent_bytes(const char *s, size_t len, size_t limit, size_t *cols
 
 /* Opening and closing ticks allow at most three extra spaces.
  * A list continuation contributes its indent at just one quote depth. */
-static int fence_indent_allowed(size_t spaces, size_t list_indent)
+int mdf_fence_indent_allowed(size_t spaces, size_t list_indent)
 {
     return spaces < 4 || (spaces >= list_indent && spaces - list_indent < 4);
 }
@@ -3611,13 +3611,13 @@ static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *o
     size_t i;
     size_t spaces;
 
-    i = indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, &spaces);
+    i = mdf_indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, &spaces);
     if (spaces >= 4) {
         size_t indent;
 
         indent = list_container(impl, ps->fence_quotes, SIZE_MAX)->content;
         if (spaces < indent && i == ps->prefix_len) return 0;
-        if (!fence_indent_allowed(spaces, indent)) return -1;
+        if (!mdf_fence_indent_allowed(spaces, indent)) return -1;
     }
     if (i == ps->prefix_len) return 0;
     /* Code and chart fences consume the same markers, one at a time.
@@ -3740,7 +3740,7 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
     /* Source indentation selects the owner. Its printed ordinal can
      * have a different width. Keep only the excess as literal code. */
     if (impl->in_code_block && ps->fence_quotes == list->quote_depth)
-        start = indent_bytes(ps->prefix, ps->prefix_len, list->content, NULL);
+        start = mdf_indent_bytes(ps->prefix, ps->prefix_len, list->content, NULL);
     /* The structural markers are counted separately from literal code.
      * Only a rejected closing fence needs them rendered. */
     if (impl->in_code_block && ps->fence_quotes) {
@@ -4409,7 +4409,7 @@ static int blank_quote_depth(parse_state *ps)
 {
     size_t i;
 
-    i = indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL);
+    i = mdf_indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL);
     if (i == ps->prefix_len) return ps->pending_quote_depth;
     return i + 1 == ps->prefix_len && ps->prefix[i] == '>' ? ps->pending_quote_depth + 1 : -1;
 }
@@ -4588,7 +4588,7 @@ static mdf_status flush_quoted_item_text(parse_state *ps, mdf_parser_impl *impl,
     size_t i;
     mdf_status st;
 
-    i = indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL);
+    i = mdf_indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL);
     /* A nested quote repeats its prefix on a fresh line. Restore all
      * its markers before applying the item's continuation indent. */
     if ((ps->pending_quote_depth > 1 || impl->prev_quote_depth > ps->pending_quote_depth) &&
@@ -4719,6 +4719,12 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         ps->pending_task_space = 0;
     }
     blank_depth = ps->decided ? -1 : blank_quote_depth(ps);
+    /* LF and EOF confirm a bare quote just like its optional space.
+     * Resolve its owner before saving a deferred blank line. */
+    if (blank_depth > ps->pending_quote_depth) {
+        st = resolve_prefix(ps, impl, renderer, sink, 1);
+        if (st != MDF_OK) return st;
+    }
     if (blank_depth >= 0) {
         if (impl->in_indent_code) {
             ps->pending_soft_space = 0;
@@ -4737,10 +4743,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         st = flush_pending_list_item_end(impl, renderer, sink);
         if (st != MDF_OK) return st;
         ps->pending_soft_space = 0;
-        /* A bare > reaches the newline before resolve_prefix sees its
-         * optional separator. Save the list owner, not a cursor position. */
-        impl->pending_quote_blank_padding = list_container(impl, 0,
-            ps->pending_quote_depth ? SIZE_MAX : ps->prefix_len - 1)->padding;
+        impl->pending_quote_blank_padding = list_container(impl, 0, SIZE_MAX)->padding;
         impl->pending_quote_blank_depth = blank_depth;
         st = MDF_OK;
     } else if (!ps->decided && ps->thematic_count >= 3) {
@@ -4971,7 +4974,7 @@ static mdf_status start_indented_code(parse_state *ps, mdf_parser_impl *impl,
         st = emit_fence_run(impl, renderer, sink, ' ', padding);
         if (st != MDF_OK) return st;
     }
-    start = indent_bytes(ps->prefix, ps->prefix_len, 4u + list->content, NULL);
+    start = mdf_indent_bytes(ps->prefix, ps->prefix_len, 4u + list->content, NULL);
     st = render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, ps->prefix + start, ps->prefix_len - start, 0);
     ps->prefix_len = 0;
     return st;
@@ -5091,7 +5094,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     mdf_status st;
 
     c = ps->prefix[ps->prefix_len - 1];
-    i = indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, &marker_visual_indent);
+    i = mdf_indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, &marker_visual_indent);
     if (i == ps->prefix_len && !ps->quote_padding_pending) return MDF_OK;
     depth = prefix_quote_depth(ps);
     list = list_container(impl, depth, i == ps->prefix_len ? SIZE_MAX : marker_visual_indent);
@@ -5119,7 +5122,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
         st = finish_indented_code(impl, renderer, sink);
         if (st != MDF_OK) return st;
     }
-    if (quote && i + 1 == ps->prefix_len) return MDF_OK;
+    if (quote && !final && i + 1 == ps->prefix_len) return MDF_OK;
     if (depth && !quote) trim_quote_lists(impl, depth);
     if (impl->pending_quote_blank_depth) {
         st = flush_pending_quote_blank(ps, impl, renderer, sink, quote);
