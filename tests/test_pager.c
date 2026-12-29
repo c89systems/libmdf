@@ -199,7 +199,7 @@ static int read_pty_chunk(int fd, capture *out, long milliseconds)
     ready = select(fd + 1, &reads, NULL, NULL, &timeout);
     if (ready <= 0) return ready == 0 || errno == EINTR ? 0 : -1;
     n = read(fd, bytes, sizeof(bytes));
-    if (n < 0 && errno != EINTR && errno != EIO) return -1;
+    if (n < 0 && errno != EINTR && errno != EIO && errno != EAGAIN && errno != EWOULDBLOCK) return -1;
     if (n > 0 && capture_append(out, bytes, (size_t)n) != 0) return -1;
     return 0;
 }
@@ -324,6 +324,32 @@ static int write_all(int fd, const char *src, size_t len)
         len -= (size_t)n;
     }
     return 0;
+}
+
+/* Pasting a query can fill the PTY input queue while live search fills
+ * the output queue. Read redraws whenever the input write has to wait. */
+static int write_pty_input(int fd, capture *out, const char *src, size_t len)
+{
+    struct timespec started, now;
+    int flags;
+
+    flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || clock_gettime(CLOCK_MONOTONIC, &started) != 0 ||
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) return -1;
+    while (len > 0) {
+        ssize_t n;
+
+        n = write(fd, src, len);
+        if (n > 0) {
+            src += (size_t)n;
+            len -= (size_t)n;
+            if (len == 0) break;
+        } else if (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) break;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 || elapsed_milliseconds(&started, &now) >= 5000 ||
+            read_pty_chunk(fd, out, 20) != 0) break;
+    }
+    if (fcntl(fd, F_SETFL, flags) != 0) return -1;
+    return len == 0 ? 0 : -1;
 }
 
 static int ignored_trace_emit(void *userdata, mdf_format format, const char *src, size_t len)
@@ -4917,7 +4943,10 @@ static int check_long_query_seams(int compact, mdf_pager_format format)
                         "\033[Hentry\033" : "ID00") != 0) goto done;
     stage = "a query longer than the viewport keeps its global count visible";
     clear_capture(&out);
-    if (write_all(master, "/", 1) != 0 || write_all(master, query, query_length) != 0 || write_all(master, "\r", 1) != 0 ||
+    record[0] = '/';
+    memcpy(record + 1, query, query_length);
+    record[query_length + 1] = '\r';
+    if (write_pty_input(master, &out, record, query_length + 2) != 0 ||
         wait_for_redraw(master, &out, "  1/?") != 0 || require_contains(&out, "ID00") != 0) goto done;
     for (hit = 1; hit < 18; hit++) {
         clear_capture(&out);
