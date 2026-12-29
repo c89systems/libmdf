@@ -243,7 +243,9 @@ typedef struct mdf_impl {
     int ansi_line_has_space;
     char ansi_prev_char;
     unsigned char ansi_literal_punct_prefix;
-    int ansi_punct_pending;
+    unsigned char ansi_punct_pending;
+    unsigned char ansi_punct_len;
+    char ansi_punct_utf8[3];
     int ansi_escape_pending;
     int ansi_construct_overflow;
     char ansi_emph_marker_pending;

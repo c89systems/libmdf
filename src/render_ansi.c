@@ -25,16 +25,6 @@ static int ansi_scheme_pending(const mdf_impl *impl)
            impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_SLASH;
 }
 
-static const char *ansi_punct_prefix(int pending)
-{
-    switch (pending) {
-    case 0xc2: return "\302";
-    case 0xe2: return "\342";
-    case 0xe280: return "\342\200";
-    default: return NULL;
-    }
-}
-
 static int ansi_source_byte(mdf_impl *impl, mdf_text_view text, size_t offset)
 {
     if (offset < text.parts[0].len && text.parts[0].data != NULL)
@@ -1852,180 +1842,75 @@ size_t utf8_decode_codepoint(const char *s, size_t len, unsigned long *cp)
     return 1;
 }
 
+/* A partial UTF-8 character denotes a range. Use the same classification
+ * for layout and for the earliest byte that rules out a following mark. */
+static int unicode_combining_in(unsigned long first, unsigned long last)
+{
+    static const unsigned short ranges[][2] = {
+        {0x0300, 0x036f}, {0x0483, 0x0489}, {0x0591, 0x05bd}, {0x05bf, 0x05bf},
+        {0x05c1, 0x05c2}, {0x05c4, 0x05c5}, {0x05c7, 0x05c7}, {0x0610, 0x061a},
+        {0x064b, 0x065f}, {0x0670, 0x0670}, {0x06d6, 0x06dc}, {0x06df, 0x06e4},
+        {0x06e7, 0x06e8}, {0x06ea, 0x06ed}, {0x0711, 0x0711}, {0x0730, 0x074a},
+        {0x07a6, 0x07b0}, {0x07eb, 0x07f3}, {0x0816, 0x0819}, {0x081b, 0x0823},
+        {0x0825, 0x0827}, {0x0829, 0x082d}, {0x0859, 0x085b}, {0x08d3, 0x0902},
+        {0x093a, 0x093a}, {0x093c, 0x093c}, {0x0941, 0x0948}, {0x094d, 0x094d},
+        {0x0951, 0x0957}, {0x0962, 0x0963}, {0x0981, 0x0981}, {0x09bc, 0x09bc},
+        {0x09c1, 0x09c1}, {0x09c2, 0x09c2}, {0x09cd, 0x09cd}, {0x09e2, 0x09e3},
+        {0x0a01, 0x0a01}, {0x0a02, 0x0a02}, {0x0a3c, 0x0a3c}, {0x0a41, 0x0a41},
+        {0x0a42, 0x0a42}, {0x0a47, 0x0a47}, {0x0a48, 0x0a48}, {0x0a4b, 0x0a4b},
+        {0x0a4c, 0x0a4c}, {0x0a4d, 0x0a4d}, {0x0a51, 0x0a51}, {0x0a70, 0x0a70},
+        {0x0a71, 0x0a71}, {0x0a75, 0x0a75}, {0x0a81, 0x0a81}, {0x0abc, 0x0abc},
+        {0x0ac1, 0x0ac5}, {0x0ac7, 0x0ac8}, {0x0acd, 0x0acd}, {0x0ae2, 0x0ae3},
+        {0x0b01, 0x0b01}, {0x0b3c, 0x0b3c}, {0x0b3f, 0x0b3f}, {0x0b41, 0x0b44},
+        {0x0b4d, 0x0b4d}, {0x0b56, 0x0b56}, {0x0b62, 0x0b63}, {0x0b82, 0x0b82},
+        {0x0bc0, 0x0bc0}, {0x0bcd, 0x0bcd}, {0x0c00, 0x0c00}, {0x0c04, 0x0c04},
+        {0x0c3e, 0x0c40}, {0x0c46, 0x0c48}, {0x0c4a, 0x0c4d}, {0x0c55, 0x0c56},
+        {0x0c62, 0x0c63}, {0x0c81, 0x0c81}, {0x0cbc, 0x0cbc}, {0x0cbf, 0x0cbf},
+        {0x0cc6, 0x0cc6}, {0x0ccc, 0x0ccc}, {0x0ccd, 0x0ccd}, {0x0ce2, 0x0ce3},
+        {0x0d00, 0x0d00}, {0x0d01, 0x0d01}, {0x0d3b, 0x0d3c}, {0x0d41, 0x0d41},
+        {0x0d42, 0x0d42}, {0x0d4d, 0x0d4d}, {0x0d62, 0x0d63}, {0x0dca, 0x0dca},
+        {0x0dd2, 0x0dd4}, {0x0dd6, 0x0dd6}, {0x0e31, 0x0e31}, {0x0e34, 0x0e3a},
+        {0x0e47, 0x0e4e}, {0x0eb1, 0x0eb1}, {0x0eb4, 0x0ebc}, {0x0ec8, 0x0ecd},
+        {0x0f18, 0x0f18}, {0x0f19, 0x0f19}, {0x0f35, 0x0f35}, {0x0f37, 0x0f37},
+        {0x0f39, 0x0f39}, {0x0f71, 0x0f7e}, {0x0f80, 0x0f84}, {0x0f86, 0x0f87},
+        {0x0f8d, 0x0f97}, {0x0f99, 0x0fbc}, {0x0fc6, 0x0fc6}, {0x102d, 0x1030},
+        {0x1032, 0x1037}, {0x1039, 0x103a}, {0x103d, 0x103e}, {0x1058, 0x1059},
+        {0x105e, 0x1060}, {0x1071, 0x1074}, {0x1082, 0x1082}, {0x1085, 0x1086},
+        {0x108d, 0x108d}, {0x109d, 0x109d}, {0x135d, 0x135f}, {0x1712, 0x1714},
+        {0x1732, 0x1734}, {0x1752, 0x1753}, {0x1772, 0x1773}, {0x17b4, 0x17b5},
+        {0x17b7, 0x17bd}, {0x17c6, 0x17c6}, {0x17c9, 0x17d3}, {0x17dd, 0x17dd},
+        {0x180b, 0x180f}, {0x1885, 0x1885}, {0x1886, 0x1886}, {0x18a9, 0x18a9},
+        {0x1920, 0x1922}, {0x1927, 0x1928}, {0x1932, 0x1932}, {0x1939, 0x193b},
+        {0x1a17, 0x1a18}, {0x1a1b, 0x1a1b}, {0x1a56, 0x1a56}, {0x1a58, 0x1a5e},
+        {0x1a60, 0x1a60}, {0x1a62, 0x1a62}, {0x1a65, 0x1a6c}, {0x1a73, 0x1a7c},
+        {0x1a7f, 0x1a7f}, {0x1ab0, 0x1ace}, {0x1b00, 0x1b03}, {0x1b34, 0x1b34},
+        {0x1b36, 0x1b3a}, {0x1b3c, 0x1b3c}, {0x1b42, 0x1b42}, {0x1b6b, 0x1b73},
+        {0x1b80, 0x1b81}, {0x1ba2, 0x1ba5}, {0x1ba8, 0x1ba9}, {0x1bab, 0x1bad},
+        {0x1be6, 0x1be6}, {0x1be8, 0x1be9}, {0x1bed, 0x1bed}, {0x1bef, 0x1bf1},
+        {0x1c2c, 0x1c33}, {0x1c36, 0x1c37}, {0x1cd0, 0x1cd2}, {0x1cd4, 0x1ce0},
+        {0x1ce2, 0x1ce8}, {0x1ced, 0x1ced}, {0x1cf4, 0x1cf4}, {0x1cf8, 0x1cf8},
+        {0x1cf9, 0x1cf9}, {0x1dc0, 0x1dff}, {0x20d0, 0x20ff}, {0xfe20, 0xfe2f},
+    };
+    size_t lo;
+    size_t hi;
+
+    if (last < 0x0300 || first > 0xfe2f) return 0;
+    lo = 0;
+    hi = sizeof(ranges) / sizeof(ranges[0]);
+    while (lo < hi) {
+        size_t mid;
+
+        mid = (lo + hi) / 2;
+        if (ranges[mid][1] < first) lo = mid + 1;
+        else if (ranges[mid][0] > last) hi = mid;
+        else return 1;
+    }
+    return 0;
+}
+
 static int unicode_is_combining(unsigned long cp)
 {
-    return (cp >= 0x0300 && cp <= 0x036f) ||
-           (cp >= 0x0483 && cp <= 0x0489) ||
-           (cp >= 0x0591 && cp <= 0x05bd) ||
-           cp == 0x05bf ||
-           (cp >= 0x05c1 && cp <= 0x05c2) ||
-           (cp >= 0x05c4 && cp <= 0x05c5) ||
-           cp == 0x05c7 ||
-           (cp >= 0x0610 && cp <= 0x061a) ||
-           (cp >= 0x064b && cp <= 0x065f) ||
-           cp == 0x0670 ||
-           (cp >= 0x06d6 && cp <= 0x06dc) ||
-           (cp >= 0x06df && cp <= 0x06e4) ||
-           (cp >= 0x06e7 && cp <= 0x06e8) ||
-           (cp >= 0x06ea && cp <= 0x06ed) ||
-           (cp >= 0x0711 && cp <= 0x0711) ||
-           (cp >= 0x0730 && cp <= 0x074a) ||
-           (cp >= 0x07a6 && cp <= 0x07b0) ||
-           (cp >= 0x07eb && cp <= 0x07f3) ||
-           (cp >= 0x0816 && cp <= 0x0819) ||
-           (cp >= 0x081b && cp <= 0x0823) ||
-           (cp >= 0x0825 && cp <= 0x0827) ||
-           (cp >= 0x0829 && cp <= 0x082d) ||
-           (cp >= 0x0859 && cp <= 0x085b) ||
-           (cp >= 0x08d3 && cp <= 0x0902) ||
-           cp == 0x093a ||
-           cp == 0x093c ||
-           (cp >= 0x0941 && cp <= 0x0948) ||
-           cp == 0x094d ||
-           (cp >= 0x0951 && cp <= 0x0957) ||
-           (cp >= 0x0962 && cp <= 0x0963) ||
-           cp == 0x0981 ||
-           cp == 0x09bc ||
-           cp == 0x09c1 ||
-           cp == 0x09c2 ||
-           cp == 0x09cd ||
-           (cp >= 0x09e2 && cp <= 0x09e3) ||
-           cp == 0x0a01 ||
-           cp == 0x0a02 ||
-           cp == 0x0a3c ||
-           cp == 0x0a41 ||
-           cp == 0x0a42 ||
-           cp == 0x0a47 ||
-           cp == 0x0a48 ||
-           cp == 0x0a4b ||
-           cp == 0x0a4c ||
-           cp == 0x0a4d ||
-           (cp >= 0x0a51 && cp <= 0x0a51) ||
-           cp == 0x0a70 ||
-           cp == 0x0a71 ||
-           cp == 0x0a75 ||
-           cp == 0x0a81 ||
-           cp == 0x0abc ||
-           (cp >= 0x0ac1 && cp <= 0x0ac5) ||
-           (cp >= 0x0ac7 && cp <= 0x0ac8) ||
-           cp == 0x0acd ||
-           (cp >= 0x0ae2 && cp <= 0x0ae3) ||
-           cp == 0x0b01 ||
-           cp == 0x0b3c ||
-           cp == 0x0b3f ||
-           (cp >= 0x0b41 && cp <= 0x0b44) ||
-           cp == 0x0b4d ||
-           cp == 0x0b56 ||
-           (cp >= 0x0b62 && cp <= 0x0b63) ||
-           cp == 0x0b82 ||
-           cp == 0x0bc0 ||
-           cp == 0x0bcd ||
-           cp == 0x0c00 ||
-           cp == 0x0c04 ||
-           (cp >= 0x0c3e && cp <= 0x0c40) ||
-           (cp >= 0x0c46 && cp <= 0x0c48) ||
-           (cp >= 0x0c4a && cp <= 0x0c4d) ||
-           (cp >= 0x0c55 && cp <= 0x0c56) ||
-           (cp >= 0x0c62 && cp <= 0x0c63) ||
-           cp == 0x0c81 ||
-           cp == 0x0cbc ||
-           cp == 0x0cbf ||
-           cp == 0x0cc6 ||
-           cp == 0x0ccc ||
-           cp == 0x0ccd ||
-           (cp >= 0x0ce2 && cp <= 0x0ce3) ||
-           cp == 0x0d00 ||
-           cp == 0x0d01 ||
-           (cp >= 0x0d3b && cp <= 0x0d3c) ||
-           cp == 0x0d41 ||
-           cp == 0x0d42 ||
-           cp == 0x0d4d ||
-           (cp >= 0x0d62 && cp <= 0x0d63) ||
-           cp == 0x0dca ||
-           (cp >= 0x0dd2 && cp <= 0x0dd4) ||
-           cp == 0x0dd6 ||
-           cp == 0x0e31 ||
-           (cp >= 0x0e34 && cp <= 0x0e3a) ||
-           (cp >= 0x0e47 && cp <= 0x0e4e) ||
-           cp == 0x0eb1 ||
-           (cp >= 0x0eb4 && cp <= 0x0ebc) ||
-           (cp >= 0x0ec8 && cp <= 0x0ecd) ||
-           cp == 0x0f18 ||
-           cp == 0x0f19 ||
-           cp == 0x0f35 ||
-           cp == 0x0f37 ||
-           cp == 0x0f39 ||
-           (cp >= 0x0f71 && cp <= 0x0f7e) ||
-           (cp >= 0x0f80 && cp <= 0x0f84) ||
-           (cp >= 0x0f86 && cp <= 0x0f87) ||
-           (cp >= 0x0f8d && cp <= 0x0f97) ||
-           (cp >= 0x0f99 && cp <= 0x0fbc) ||
-           cp == 0x0fc6 ||
-           (cp >= 0x102d && cp <= 0x1030) ||
-           (cp >= 0x1032 && cp <= 0x1037) ||
-           (cp >= 0x1039 && cp <= 0x103a) ||
-           (cp >= 0x103d && cp <= 0x103e) ||
-           (cp >= 0x1058 && cp <= 0x1059) ||
-           (cp >= 0x105e && cp <= 0x1060) ||
-           (cp >= 0x1071 && cp <= 0x1074) ||
-           cp == 0x1082 ||
-           (cp >= 0x1085 && cp <= 0x1086) ||
-           cp == 0x108d ||
-           cp == 0x109d ||
-           (cp >= 0x135d && cp <= 0x135f) ||
-           (cp >= 0x1712 && cp <= 0x1714) ||
-           (cp >= 0x1732 && cp <= 0x1734) ||
-           (cp >= 0x1752 && cp <= 0x1753) ||
-           (cp >= 0x1772 && cp <= 0x1773) ||
-           (cp >= 0x17b4 && cp <= 0x17b5) ||
-           (cp >= 0x17b7 && cp <= 0x17bd) ||
-           cp == 0x17c6 ||
-           (cp >= 0x17c9 && cp <= 0x17d3) ||
-           cp == 0x17dd ||
-           (cp >= 0x180b && cp <= 0x180f) ||
-           cp == 0x1885 ||
-           cp == 0x1886 ||
-           (cp >= 0x18a9 && cp <= 0x18a9) ||
-           (cp >= 0x1920 && cp <= 0x1922) ||
-           (cp >= 0x1927 && cp <= 0x1928) ||
-           cp == 0x1932 ||
-           (cp >= 0x1939 && cp <= 0x193b) ||
-           (cp >= 0x1a17 && cp <= 0x1a18) ||
-           cp == 0x1a1b ||
-           cp == 0x1a56 ||
-           (cp >= 0x1a58 && cp <= 0x1a5e) ||
-           cp == 0x1a60 ||
-           cp == 0x1a62 ||
-           (cp >= 0x1a65 && cp <= 0x1a6c) ||
-           (cp >= 0x1a73 && cp <= 0x1a7c) ||
-           cp == 0x1a7f ||
-           (cp >= 0x1ab0 && cp <= 0x1ace) ||
-           (cp >= 0x1b00 && cp <= 0x1b03) ||
-           cp == 0x1b34 ||
-           (cp >= 0x1b36 && cp <= 0x1b3a) ||
-           cp == 0x1b3c ||
-           cp == 0x1b42 ||
-           (cp >= 0x1b6b && cp <= 0x1b73) ||
-           (cp >= 0x1b80 && cp <= 0x1b81) ||
-           (cp >= 0x1ba2 && cp <= 0x1ba5) ||
-           (cp >= 0x1ba8 && cp <= 0x1ba9) ||
-           (cp >= 0x1bab && cp <= 0x1bad) ||
-           cp == 0x1be6 ||
-           (cp >= 0x1be8 && cp <= 0x1be9) ||
-           cp == 0x1bed ||
-           (cp >= 0x1bef && cp <= 0x1bf1) ||
-           (cp >= 0x1c2c && cp <= 0x1c33) ||
-           (cp >= 0x1c36 && cp <= 0x1c37) ||
-           (cp >= 0x1cd0 && cp <= 0x1cd2) ||
-           (cp >= 0x1cd4 && cp <= 0x1ce0) ||
-           (cp >= 0x1ce2 && cp <= 0x1ce8) ||
-           cp == 0x1ced ||
-           cp == 0x1cf4 ||
-           cp == 0x1cf8 ||
-           cp == 0x1cf9 ||
-           (cp >= 0x1dc0 && cp <= 0x1dff) ||
-           (cp >= 0x20d0 && cp <= 0x20ff) ||
-           (cp >= 0xfe20 && cp <= 0xfe2f);
+    return unicode_combining_in(cp, cp);
 }
 
 static int unicode_is_wide(unsigned long cp)
@@ -3638,7 +3523,7 @@ static int ansi_split_on_quote_line(mdf_impl *impl, size_t columns)
 
 static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trailing_reserve)
 {
-    const char *punct_prefix;
+    size_t punct_len;
     size_t word_cols;
     int wrap;
     int has_utf8;
@@ -3646,12 +3531,12 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
     int preserve_prefix_line;
     const char *final_emph_style;
 
-    punct_prefix = ansi_punct_prefix(impl->ansi_punct_pending);
-    if (punct_prefix != NULL) {
-        impl->ansi_punct_pending = ANSI_PUNCT_NONE;
+    punct_len = impl->ansi_punct_len;
+    if (punct_len) {
+        impl->ansi_punct_len = 0;
         impl->ansi_literal_punct_prefix = 0;
         if (ansi_flush_word_reserved(impl, sink, 0) != 0 ||
-            ansi_write_visible_cstr(impl, sink, punct_prefix) != 0) return -1;
+            ansi_write_visible(impl, sink, impl->ansi_punct_utf8, punct_len) != 0) return -1;
     }
     if (impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_SLASH) {
         impl->ansi_punct_pending = ANSI_PUNCT_NONE;
@@ -3884,7 +3769,7 @@ static int ansi_inline_boundary_ready(const mdf_impl *impl, int literal)
            !impl->ansi_pending_emit_valid &&
            !impl->ansi_link_tail_pending &&
            !impl->ansi_escape_pending &&
-           (ansi_punct_prefix(impl->ansi_punct_pending) == NULL ||
+           (!impl->ansi_punct_len ||
             (literal && impl->ansi_literal_punct_prefix)) &&
            !ansi_scheme_pending(impl);
 }
@@ -5520,7 +5405,7 @@ static int ansi_settle_punctuation(mdf_impl *impl, mdf_sink *sink, unsigned long
     int pending;
 
     pending = impl->ansi_punct_pending;
-    if (!pending) return 0;
+    if (!pending || (cp >= 0x0300 && unicode_is_combining(cp))) return 0;
     impl->ansi_punct_pending = ANSI_PUNCT_NONE;
     if (ansi_is_quote_codepoint(cp) || cp == 0xa0 ||
         (pending == ANSI_PUNCT_SENTENCE && (cp == '!' || cp == '?'))) return 0;
@@ -8143,10 +8028,23 @@ static int ansi_start_styled_word(mdf_impl *impl, mdf_sink *sink, size_t columns
     return 0;
 }
 
-static int ansi_flush_attached_emphasis_prefix(mdf_impl *impl, mdf_sink *sink, size_t suffix_cols)
+static int ansi_flush_attached_emphasis_prefix(mdf_impl *impl, mdf_sink *sink,
+                                                mdf_text_view *suffix, size_t suffix_cols)
 {
     impl->ansi_pending_attached_style = NULL;
     if (ansi_flush_word_reserved(impl, sink, suffix_cols) != 0) return -1;
+    /* A style boundary can separate words for layout, but leading
+     * marks still belong to the last base on the current line. */
+    if (suffix && suffix->len && ansi_source_byte(impl, *suffix, 0) >= 0xcc) {
+        unsigned long cp;
+        size_t len;
+
+        len = ansi_source_marked_rune(impl, *suffix, 0, &cp);
+        if (len && unicode_is_combining(cp)) {
+            if (ansi_emit_text(impl, sink, mdf_text_slice(*suffix, 0, len), NULL, 0) != 0) return -1;
+            *suffix = mdf_text_slice(*suffix, len, suffix->len - len);
+        }
+    }
     impl->inline_emph_after_word = 0;
     /* A separator still pending after the prefix belongs to the next word. */
     return impl->ansi_pending_space ? 0 : ansi_start_styled_word(impl, sink, suffix_cols);
@@ -8236,7 +8134,7 @@ static int ansi_inline_emit_pending_emphasis(mdf_impl *impl, mdf_sink *sink, siz
         first_word_cols += 2;
     }
     if (impl->inline_emph_after_word &&
-        ansi_flush_attached_emphasis_prefix(impl, sink, first_word_cols) != 0) return -1;
+        ansi_flush_attached_emphasis_prefix(impl, sink, &text, first_word_cols) != 0) return -1;
     if (single_word &&
         ansi_terminal_link_wrap(impl) && ansi_source_is_url_like(impl, text)) {
         if (ansi_flush_space_before_url(impl, sink, attached_word_cols, text, mdf_text_word(&impl->word)) != 0)
@@ -8434,6 +8332,7 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
 {
     const char *prefix;
     const char *active_prefix;
+    mdf_text_view text;
     size_t word_cols;
     size_t reserve;
     char heading_style_buf[160];
@@ -8460,17 +8359,17 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
         }
         return 0;
     }
-    word_cols = ansi_source_columns(impl, mdf_text_word(&impl->emph_word)) + reserve;
+    text = mdf_text_word(&impl->emph_word);
+    word_cols = ansi_source_columns(impl, text) + reserve;
     prefix = ansi_inline_emphasis_prefix(impl, closing ? 1 : 0, heading_style_buf, sizeof(heading_style_buf));
     active_prefix = ansi_inline_emphasis_prefix(impl, 1, NULL, 0);
     if (impl->inline_emph_after_word &&
         impl->word.len > 0 &&
         impl->emph_word.len > 0 &&
-        !ansi_source_contains_space(impl, mdf_text_word(&impl->emph_word))) {
+        !ansi_source_contains_space(impl, text)) {
         int emitted;
 
-        emitted = ansi_try_attached_word(impl, sink, prefix, mdf_text_word(&impl->emph_word),
-                                         word_cols);
+        emitted = ansi_try_attached_word(impl, sink, prefix, text, word_cols);
         if (emitted < 0) return -1;
         if (emitted) {
             if (MDF_ANSI_STYLED(impl)) impl->ansi_active_inline_style = active_prefix;
@@ -8479,9 +8378,9 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
         }
     }
     if (impl->inline_emph_after_word) {
-        if (ansi_flush_attached_emphasis_prefix(impl, sink, word_cols) != 0) return -1;
+        if (ansi_flush_attached_emphasis_prefix(impl, sink, &text, word_cols) != 0) return -1;
     } else if (ansi_start_styled_word(impl, sink, word_cols) != 0) return -1;
-    if (ansi_write_styled_source_words(impl, sink, mdf_text_word(&impl->emph_word), prefix, 1, 0) != 0) {
+    if (ansi_write_styled_source_words(impl, sink, text, prefix, 1, 0) != 0) {
         return -1;
     }
     if (MDF_ANSI_STYLED(impl)) {
@@ -8762,7 +8661,7 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
     /* In abcd****x the outer span has no payload yet. Commit abcd
      * before the inner span takes over word storage. A recovered marker
      * can then only follow the prefix and shares its remaining budget. */
-    if (impl->inline_emph_after_word && ansi_flush_attached_emphasis_prefix(impl, sink, 0) != 0) return -1;
+    if (impl->inline_emph_after_word && ansi_flush_attached_emphasis_prefix(impl, sink, NULL, 0) != 0) return -1;
     /* The opener decides the style, but only the nested word decides
      * whether its preceding separator fits. Keep it outside the style. */
     if (impl->ansi_pending_space) impl->ansi_pending_space_plain = 1;
@@ -9825,9 +9724,26 @@ static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
     return rc;
 }
 
+/* Only NBSP, curly quotes and combining marks can attach here. All
+ * fit in three bytes. Reject other prefixes without waiting for a rune. */
+static int ansi_punct_may_attach(unsigned char lead, unsigned char second)
+{
+    unsigned long first;
+
+    if (lead == 0xc2 || (lead == 0xe2 && (!second || second == 0x80))) return 1;
+    if (lead < 0xcc || lead > 0xef) return 0;
+    if (lead < 0xe0) first = (lead & 31u) << 6;
+    else {
+        first = (lead & 15u) << 12;
+        if (!second) return unicode_combining_in(first, first + 4095);
+        first += (second & 63u) << 6;
+    }
+    return unicode_combining_in(first, first + 63);
+}
+
 static int ansi_resolve_pending_punctuation(mdf_impl *impl, mdf_sink *sink, char c, int literal)
 {
-    const char *prefix;
+    size_t len;
     unsigned long cp;
     int pending;
 
@@ -9851,28 +9767,31 @@ static int ansi_resolve_pending_punctuation(mdf_impl *impl, mdf_sink *sink, char
         return 0;
     }
     cp = (unsigned char)c;
-    prefix = ansi_punct_prefix(pending);
-    if (!prefix) {
+    len = impl->ansi_punct_len;
+    if (!len) {
         if (!literal && (impl->ansi_escape_pending || impl->inline_mode == ANSI_ENTITY ||
                          c == '\\' || c == '&')) return 0;
         if (pending == ANSI_PUNCT_SENTENCE) {
             if (!literal && (c == '*' || c == '_')) return 0;
             if (c == '?' || c == '!') return ansi_write_visible_char(impl, sink, c) == 0 ? 1 : -1;
         }
-        if (cp != 0xe2 && cp != 0xc2) return ansi_settle_punctuation(impl, sink, cp);
-        impl->ansi_punct_pending = (int)cp;
-    } else if (pending == 0xe2 && cp == 0x80) {
-        impl->ansi_punct_pending = 0xe280;
+        if (!ansi_punct_may_attach((unsigned char)c, 0)) return ansi_settle_punctuation(impl, sink, cp);
     } else {
-        /* Only these prefixes can still form a quote or NBSP. Keep
-         * their bytes in order even if the UTF-8 is incomplete. */
-        impl->ansi_literal_punct_prefix = 0;
-        if (pending == 0xe280 && cp >= 0x80 && cp <= 0xbf) cp += 0x2000 - 0x80;
-        else if (pending != 0xc2 || cp != 0xa0) cp = 0;
-        if (ansi_settle_punctuation(impl, sink, cp) != 0 ||
-            ansi_write_visible_cstr(impl, sink, prefix) != 0) return -1;
-        return 0;
+        unsigned char lead;
+
+        lead = (unsigned char)impl->ansi_punct_utf8[0];
+        if (!utf8_continuation_byte(c) || len + 1 == utf8_expected_len(lead) ||
+            !ansi_punct_may_attach(lead, (unsigned char)c)) {
+            impl->ansi_punct_len = 0;
+            impl->ansi_literal_punct_prefix = 0;
+            impl->ansi_punct_utf8[len] = c;
+            if (utf8_decode_codepoint(impl->ansi_punct_utf8, len + 1, &cp) != len + 1) cp = 0;
+            if (ansi_settle_punctuation(impl, sink, cp) != 0 ||
+                ansi_write_visible(impl, sink, impl->ansi_punct_utf8, len) != 0) return -1;
+            return 0;
+        }
     }
+    impl->ansi_punct_utf8[impl->ansi_punct_len++] = c;
     impl->ansi_literal_punct_prefix = literal;
     return 1;
 }

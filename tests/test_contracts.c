@@ -3555,6 +3555,42 @@ static int test_wrap_progress(void)
     return 0;
 }
 
+static int test_combining_boundaries(void)
+{
+    static const char *const marks[] = {"\314\201", "\342\203\220", "\314\201\314\210\342\203\220"};
+    static const char *const styles[] = {"*", "**", "***"};
+    mdf_options opts;
+    char input[96];
+    char expected[96];
+    size_t i;
+    size_t j;
+    int styled;
+    int width;
+
+    mdf_options_init(&opts);
+    opts.osc8 = 0;
+    for (styled = 0; styled <= 1; styled++) {
+        opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+        for (width = 4; width <= 6; width++) {
+            opts.width = width;
+            for (i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
+                sprintf(input, "ab!%sdef", marks[i]);
+                sprintf(expected, "ab!%s%sdef\n", marks[i], width < 6 ? "\n" : "");
+                if (check_line_boundary(&opts, input, expected)) return 1;
+                for (j = 0; j < sizeof(styles) / sizeof(styles[0]); j++) {
+                    sprintf(input, "abc%s%sdef%s", styles[j], marks[i], styles[j]);
+                    sprintf(expected, "abc%s%sdef\n", marks[i], width < 6 ? "\n" : "");
+                    if (check_line_boundary(&opts, input, expected)) return 1;
+                    sprintf(input, "abc%s%sdef gh%s", styles[j], marks[i], styles[j]);
+                    sprintf(expected, "abc%s%sdef\ngh\n", marks[i], width < 6 ? "\n" : "");
+                    if (check_line_boundary(&opts, input, expected)) return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int test_punctuation_display_columns(void)
 {
     static const struct {
@@ -15825,6 +15861,7 @@ int main(int argc, char **argv)
         fails += test_truncated_word_decisions();
         fails += test_spooled_url_wrapping();
         fails += test_one_column_continuations();
+        fails += test_combining_boundaries();
         fails += test_punctuation_display_columns();
         fails += test_punctuation_and_attached_wrapping();
         fails += test_adjacent_style_boundaries();
@@ -15883,6 +15920,7 @@ int main(int argc, char **argv)
     fails += test_truncated_word_decisions();
     fails += test_spooled_url_wrapping();
     fails += test_one_column_continuations();
+    fails += test_combining_boundaries();
     fails += test_punctuation_display_columns();
     fails += test_punctuation_and_attached_wrapping();
     fails += test_punctuation_token_boundaries();

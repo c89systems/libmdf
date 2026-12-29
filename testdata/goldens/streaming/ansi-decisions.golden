@@ -1,5 +1,12 @@
 /* Markdown, width, ANSI, nonspooling limit (0 = default), resize to 6 after byte,
  * one-based deciding byte per sink write (omitted = EOF), exact write payloads. */
+{"a!\314\201defg ", 4, 0, 0, 0, {5, 9, 9}, {"a!\314\201", "\n", "defg", "\n"}},
+{"a?\314\201\342\203\220defg ", 4, 0, 0, 0, {8, 12, 12}, {"a?\314\201\342\203\220", "\n", "defg", "\n"}},
+{"a!文 ", 4, 0, 0, 0, {3, 6}, {"a!", "文", "\n"}},
+{"a!€ ", 4, 0, 0, 0, {4, 6}, {"a!", "€", "\n"}},
+{"abc**\314\201def** ", 4, 0, 0, 0, {13, 13, 13, 13}, {"abc", "\314\201", "\n", "def", "\n"}},
+{"abc**\314\201def** ", 4, 1, 0, 0, {13, 13, 13, 13},
+ {"abc", "\314\201", "\n", "\033[1m\033[1;37mdef", "\033[0m", "\n"}},
 {"abc:&quot;xyz end", 80, 0, 0, 0, {14}, {"abc:\"xyz", " ", "end", "\n"}},
 {"abc:\\\"xyz end", 80, 0, 0, 0, {10}, {"abc:\"xyz", " ", "end", "\n"}},
 {"a:&amp; next", 80, 0, 0, 0, {4, 8}, {"a:", "&", " ", "next", "\n"}},
