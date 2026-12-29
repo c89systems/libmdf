@@ -3374,6 +3374,53 @@ fail:
     return -1;
 }
 
+/* At 15 columns the second word wraps first, then its tab straddles
+ * two rows. At 23 columns the same tab produces only two spaces. */
+static int check_tab_viewport_resize(void)
+{
+    static const char data[] = "aaaaaaaaaaaaa bbbbbbbb\tX\nA\nB\nC\nD\n";
+    static const size_t chunks[] = {1, 7, 512};
+    static const unsigned short widths[] = {15, 23, 15, 23};
+    struct winsize size;
+    capture out;
+    int master;
+    pid_t pid;
+    size_t i;
+    size_t w;
+
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_row = 4;
+    for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
+        master = -1;
+        size.ws_col = widths[0];
+        pid = start_resize_passage(&master, &size, data, sizeof(data) - 1, chunks[i], MDF_PAGER_FORMAT_TEXT, 65536);
+        if (pid < 0 || wait_for_redraw(master, &out, "bbbbbbbb") != 0) goto fail;
+        clear_capture(&out);
+        if (write_all(master, "jj", 2) != 0 || wait_for_redraw(master, &out, "\033[H X") != 0) goto fail;
+        for (w = 1; w < sizeof(widths) / sizeof(widths[0]); w++) {
+            size.ws_col = widths[w];
+            clear_capture(&out);
+            if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||
+                wait_for_redraw(master, &out, "B") != 0 || require_contains(&out, "\033[H X") != 0) goto fail;
+        }
+        if (write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto fail;
+        pid = -1;
+        if (!terminal_is_cooked(master)) goto fail;
+        close(master);
+        clear_capture(&out);
+    }
+    free(out.data);
+    return 0;
+fail:
+    fprintf(stderr, "tab viewport resize chunk %lu at width %u\n", (unsigned long)chunks[i], (unsigned)size.ws_col);
+    if (out.len) fwrite(out.data, 1, out.len, stderr);
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    if (master >= 0) close(master);
+    free(out.data);
+    return -1;
+}
+
 static int check_repeated_resize(int compact)
 {
     static const struct resize_passage {
@@ -3405,7 +3452,7 @@ static int check_repeated_resize(int compact)
     pid_t pid;
     const char *stage;
 
-    if (check_tab_match_resize() != 0 || check_cr_resize() != 0) return -1;
+    if (check_tab_viewport_resize() != 0 || check_tab_match_resize() != 0 || check_cr_resize() != 0) return -1;
     memset(&out, 0, sizeof(out));
     memset(&size, 0, sizeof(size));
     path[0] = '\0';

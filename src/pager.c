@@ -1558,6 +1558,13 @@ static int mdf_pager_reflow_chunk(mdf_pager_reflow_state *reflow, const char *sr
             while (spaces-- > 0) {
                 if (col >= width) {
                     if (mdf_pager_reflow_append_wrap(reflow) != 0) return -1;
+                    /* A row starting inside a literal tab belongs to the
+                     * next source byte. Its leading spaces can disappear
+                     * on resize, so do not anchor to their old offset. */
+                    if (!styled) {
+                        view->input_offset = source_start + i + 1;
+                        view->input_text_offset = view->text_count;
+                    }
                     col = 0;
                 }
                 if (mdf_pager_buffer_append_byte(&view->bytes, ' ') != 0) return -1;

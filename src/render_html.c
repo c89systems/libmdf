@@ -1942,6 +1942,9 @@ static int html_line_stream_kind(const html_state *state, int *heading_level)
         return 0;
     }
     if (first == '#') {
+        /* A linked hash or separator belongs to the label. Start its
+         * anchor before any of those bytes reach the sink. */
+        if (state->link_len) return 1;
         i = 0;
         while (i < state->line_plain_len && i < 6 && state->line_plain[i] == '#') {
             i++;
