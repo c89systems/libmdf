@@ -4720,6 +4720,7 @@ int mdf_deck_separator(mdf_deck_blocks *blocks, const char *line, size_t len)
     size_t columns;
     size_t level;
     size_t width;
+    int block_start;
     prefix_cursor cursor;
 
     memset(&cursor, 0, sizeof(cursor));
@@ -4729,16 +4730,15 @@ int mdf_deck_separator(mdf_deck_blocks *blocks, const char *line, size_t len)
             columns += line[i] == ' ' ? 1 : 4 - columns % 4;
             advance_prefix(&cursor, line[i++]);
         }
-        if (i == len) {
-            if (!blocks->fence_len) blocks->lazy_quote = quotes != 0;
-            return 0;
-        }
+        /* A blank preserves the list at this depth. Each explicit '>'
+         * has already selected its owner at the preceding depth. */
         indent = 0;
         while (level < blocks->depth && blocks->lists[level].quotes == quotes &&
-               (blocks->fence_len || blocks->lists[level].indent <= columns)) {
+               (blocks->fence_len || i == len || blocks->lists[level].indent <= columns)) {
             indent = blocks->lists[level++].indent;
         }
-        if (!mdf_fence_indent_allowed(columns, indent)) return 0;
+        block_start = i < len && mdf_fence_indent_allowed(columns, indent);
+        if (!block_start) break;
         if (blocks->fence_len) {
             if (quotes == blocks->fence_quotes) break;
             if (line[i] != '>') return 0;
@@ -4748,7 +4748,11 @@ int mdf_deck_separator(mdf_deck_blocks *blocks, const char *line, size_t len)
         columns = cursor.extra;
         quotes++;
     }
-    if (!blocks->fence_len) blocks->depth = level;
+    if (!blocks->fence_len) {
+        blocks->depth = level;
+        if (i == len) blocks->lazy_quote = 0;
+    }
+    if (!block_start) return 0;
     if (deck_line_is_fence(line, len, i, &blocks->fence_marker, &blocks->fence_len)) {
         blocks->fence_quotes = quotes;
         blocks->lazy_quote = 0;

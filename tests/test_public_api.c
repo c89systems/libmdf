@@ -2433,6 +2433,47 @@ int main(int argc, char **argv)
                     "html deck splits thematic separators including indentation but not fenced quoted list indented-code or chart-fence content");
     inst->string_free(inst, out);
     {
+        static const struct {
+            const char *line;
+            int indent;
+        } boundaries[] = {
+            {"", 4}, {"   ", 4}, {"\t", 4}, {">", 0}, {"> ", 0}, {"> >", 0}, {" >\t", 0},
+            {"  >", 2}, {"  > ", 2}, {"  > >", 2}, {"    >", 4}, {"\t> ", 4}
+        };
+        size_t i;
+        int pad;
+        int blank;
+
+        /* The blank line keeps both items. Each explicit quote belongs
+         * to the deepest item reached by its source indentation. */
+        for (i = 0; i < sizeof(boundaries) / sizeof(boundaries[0]); i++) {
+            for (blank = 0; blank <= 1; blank++) {
+                for (pad = 0; pad <= 4; pad++) {
+                    char source[128];
+                    int splits;
+
+                    /* Only a child can own a fence at column six. A
+                     * separator at two or three belongs to either item. */
+                    if (pad == 4) {
+                        splits = boundaries[i].indent != 4;
+                        sprintf(source, "- outer\n  - child\n%s\n%s      ```\n\n---\n# Next\n",
+                                boundaries[i].line, blank ? "\n" : "");
+                    } else {
+                        splits = !boundaries[i].indent || pad < 2;
+                        sprintf(source, "- outer\n  - child\n%s\n%s%*s---\n# Next\n",
+                                boundaries[i].line, blank ? "\n" : "", pad, "");
+                    }
+                    out = NULL;
+                    st = inst->render_cstr(inst, source, &out);
+                    fails += expect(st == MDF_OK && out &&
+                                    count_substrings(out, "<section class=\"mdf-slide") == (splits ? 2u : 1u),
+                                    "an empty quote selects its list owner before a slide separator");
+                    inst->string_free(inst, out);
+                }
+            }
+        }
+    }
+    {
         static const char *const quotes[] = {
             "> ", "> > ", "- parent\n\n  > ", "- parent\n\n  > > ", "> - parent\n>\n>   "
         };
