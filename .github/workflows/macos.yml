@@ -28,10 +28,17 @@ jobs:
         run: |
           test "$(uname -m)" = "$MACOS_ARCH"
           xcodebuild -version
-          brew install bash cmake coreutils grep ninja pkgconf
-          printf '%s\n' "$(brew --prefix bash)/bin" \
-            "$(brew --prefix coreutils)/libexec/gnubin" \
-            "$(brew --prefix grep)/libexec/gnubin" >> "$GITHUB_PATH"
+          command -v cmake ninja pkg-config
+          mkdir -p build
+          installer="$PWD/build/MacPorts-2.12.7-15-Sequoia.pkg"
+          curl --fail --location --silent --show-error --retry 2 --max-time 120 \
+            --output "$installer" \
+            https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
+          printf '%s  %s\n' 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63 "$installer" |
+            shasum -a 256 --check
+          sudo -n /usr/sbin/installer -pkg "$installer" -target /
+          sudo -n /opt/local/bin/port -N -b install bash coreutils grep
+          printf '%s\n' /opt/local/bin /opt/local/libexec/gnubin >> "$GITHUB_PATH"
 
       - name: Build, test and verify SDK consumers
         shell: bash
