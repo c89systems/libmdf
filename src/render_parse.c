@@ -4310,6 +4310,15 @@ static mdf_status flush_pending_list_item_end(mdf_parser_impl *impl, mdf_rendere
     return render_emit(renderer, sink, MDF_TOKEN_LIST_ITEM_END, NULL, 0, 0);
 }
 
+/* A blank line or a confirmed child ends the item's inline paragraph.
+ * Finish it before emitting structural newlines, which an open emphasis
+ * span could otherwise consume as soft breaks. Keep the list itself. */
+static mdf_status finish_list_paragraph(mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
+{
+    if (impl->list_boundary != LIST_SOFT_BREAK && impl->list_boundary != LIST_HARD_BREAK) return MDF_OK;
+    return render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
+}
+
 static mdf_status flush_pending_list_blank_breaks(mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
 {
     mdf_status st;
@@ -4732,8 +4741,9 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         ps->pending_soft_space = 0;
         ps->prefix_len = 0;
         if (impl->list_boundary && !impl->prev_quote_depth) {
+            st = finish_list_paragraph(impl, renderer, sink);
+            if (st != MDF_OK) return st;
             impl->list_boundary = LIST_BLANK_PENDING;
-            st = MDF_OK;
             goto reset_line;
         }
         st = flush_pending_list_item_end(impl, renderer, sink);
@@ -4754,8 +4764,7 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         st = !ps->decided && ps->prefix_len ? resolve_prefix(ps, impl, renderer, sink, 1) :
              flush_prefix(ps, renderer, sink);
         if (st != MDF_OK) return st;
-        if (newline && !ps->hard_break && !impl->in_code_block && !ps->quote_depth &&
-            (ps->mode == 0 || ps->mode == 4)) {
+        if (newline && !ps->hard_break && !impl->in_code_block && !ps->quote_depth && ps->mode == 0) {
             st = settle_ansi_word(renderer, sink, '\n');
             if (st != MDF_OK) return st;
         }
@@ -4885,6 +4894,8 @@ static mdf_status start_list_item(parse_state *ps, mdf_parser_impl *impl, mdf_re
     memcpy(ps->list_marker + level.visual, marker, (size_t)length);
     ps->list_marker_len = level.visual + (size_t)length;
     if (child) {
+        st = finish_list_paragraph(impl, renderer, sink);
+        if (st != MDF_OK) return st;
         st = impl->list_boundary == LIST_SOFT_BREAK ?
             render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0) : MDF_OK;
         impl->list_boundary = LIST_CLOSED;

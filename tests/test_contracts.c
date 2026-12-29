@@ -1550,6 +1550,18 @@ static int check_list_block_boundaries(mdf_options *opts)
 
         item = items[i];
         pad = (int)strlen(item);
+        sprintf(input, "%s**Note:**foo\n\n%*s- nested", item, pad, "");
+        sprintf(expected, "%sNote:foo\n\n%*s- nested\n", item, pad, "");
+        if (check_line_boundary(opts, input, expected)) return 1;
+        sprintf(input, "%s*open\n%*s- nested", item, pad, "");
+        sprintf(expected, "%sopen\n%s%*s- nested\n", item, i ? "\n" : "", pad, "");
+        if (check_line_boundary(opts, input, expected)) return 1;
+        sprintf(input, "%s*open\n\n%*snext", item, pad, "");
+        sprintf(expected, "%sopen\n\n%*snext\n", item, pad, "");
+        if (check_line_boundary(opts, input, expected)) return 1;
+        sprintf(input, "%s*open\n%*sstill* end", item, pad, "");
+        sprintf(expected, "%sopen still end\n", item);
+        if (check_line_boundary(opts, input, expected)) return 1;
         for (j = 0; j < sizeof(quotes) / sizeof(quotes[0]); j++) {
             const char *q;
             int n;
@@ -12061,6 +12073,12 @@ static int test_html_inline_boundaries(void)
     mdf_options_init(&opts);
     opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
     for (i = 0; i < sizeof(fragments) / sizeof(fragments[0]); i++) {
+        fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, "- **Note:**foo\n\n  - nested",
+                                                   fragments[i], &cap) == MDF_OK, "HTML list paragraphs render");
+        fails += expect(count_text(cap.out, "class=\"mdf-line\"") == 2 &&
+                        strstr(cap.out, ">foo</span></span></span>\n\n") && strstr(cap.out, ">nested</span>"),
+                        "the child list starts outside the preceding inline paragraph");
+        capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, "> **a `b\n> def** end",
                                                    fragments[i], &cap) == MDF_OK, "quoted unmatched code renders");
         fails += expect_contains(cap.out, "font-weight:700;\">a `b def</span>"

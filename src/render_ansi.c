@@ -12198,7 +12198,9 @@ int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink)
     case MDF_TOKEN_NEWLINE:
         if (ansi_flush_pending_list_marker_if_any(impl, sink) != 0) return -1;
         if (token->level < 0 && impl->list_item_open && !impl->in_pre) {
-            return 0;
+            /* A soft list newline settles the word for both ANSI and
+             * the HTML bridge. A quoted line settles at its quote end. */
+            return !impl->quote_open && ansi_emit_space_boundary_word(impl, sink) < 0 ? -1 : 0;
         }
         /* Only a span with content can continue across a newline. A
          * dangling opening run must precede the line break literally. */
