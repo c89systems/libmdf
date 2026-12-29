@@ -228,6 +228,10 @@ The border style contributes independent overhead.
 
 Choose widths after reserving left and right margins,
 container padding, quote markers and borders.
+Keep quote markers and omit optional list padding
+when it would leave no column for content.
+Each row and border uses the current geometry.
+A wider resize can restore the original padding.
 A narrow terminal may require a compact border.
 When minimum widths still cannot fit,
 preserve content and make progress through the row.

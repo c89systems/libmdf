@@ -13376,6 +13376,84 @@ static int test_runtime_geometry_quoted_list_contract(void)
     return fails;
 }
 
+/* The second source marker still occupies three columns, but 10.
+ * needs four. At exactly four available columns omit that indent and
+ * give the entire width to the cells. With five columns keep it. */
+static int check_list_table_padding(int quoted, int margin, int width, int m)
+{
+    static const char *const start[] = {
+        "9. x\n1. y\n   | aaa |\n   |---|\n   | bbb |\n",
+        "> 9. x\n> 1. y\n>    | aaa |\n>    |---|\n>    | bbb |\n"
+    };
+    static const char *const last[] = {"   | ccc |\n", ">    | ccc |\n"};
+    static const mdf_table_buffer_mode modes[] = {MDF_TABLE_BUFFER_FULL, MDF_TABLE_BUFFER_ROW};
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *inst;
+    capture cap;
+    size_t committed;
+    int extra;
+    int resized;
+    char expected[96];
+    char prefix[8];
+    int fails;
+
+    fails = 0;
+    memset(&cap, 0, sizeof(cap));
+    mdf_options_init(&opts);
+    extra = 2 * (margin + quoted);
+    opts.width = width + extra;
+    opts.margin_left = opts.margin_right = margin;
+    opts.ansi_mode = MDF_ANSI_OFF;
+    opts.table_wire_mode = MDF_TABLE_WIRE_SPACE;
+    opts.table_buffer_mode = modes[m];
+    opts.write_trace.userdata = &cap;
+    opts.write_trace.emit = capture_trace;
+    sink.userdata = &cap;
+    sink.write = capture_write;
+    if (mdf_create(MDF_FORMAT_ANSI, &opts, &inst) != MDF_OK) return fails + 1;
+    fails += feed_bytewise(inst, &sink, &cap, start[quoted]);
+    committed = cap.out_len;
+    fails += expect(cap.out && (strchr(cap.out, 'b') != NULL) == (modes[m] == MDF_TABLE_BUFFER_ROW),
+                    "row mode alone emits the first body row at its newline");
+    resized = width <= 4 ? 7 : 4;
+    fails += expect(mdf_set_geometry(inst, resized + extra, margin, margin) == MDF_OK &&
+                    cap.out_len == committed, "resize does not emit a table prefix");
+    fails += feed_bytewise(inst, &sink, &cap, last[quoted]);
+    fails += expect(mdf_finish_document(inst, &sink) == MDF_OK, "numbered list table finishes");
+    sprintf(prefix, "%s%s", margin ? " " : "", quoted ? "> " : "");
+    sprintf(expected, "\n%s%sccc\n", prefix, resized > 4 ? "    " : "");
+    fails += expect_contains(cap.out, expected, "resized row uses the current hanging indent");
+    if (modes[m] == MDF_TABLE_BUFFER_FULL || width <= 4 || width == 7) {
+        sprintf(expected, "\n%s%sbbb\n", prefix,
+                (modes[m] == MDF_TABLE_BUFFER_ROW ? width : resized) > 4 ? "    " : "");
+    } else if (width == 5) {
+        sprintf(expected, "\n%s    b\n%s    b\n%s    b\n", prefix, prefix, prefix);
+    } else {
+        sprintf(expected, "\n%s    bb\n%s    b \n", prefix, prefix);
+    }
+    fails += expect_contains(cap.out, expected, "first row uses its emission width");
+    fails += expect_trace_matches_writes(&cap, "numbered list table trace matches sink");
+    inst->destroy(inst);
+    capture_free(&cap);
+    return fails;
+}
+
+static int test_list_table_padding(void)
+{
+    int quoted;
+    int margin;
+    int width;
+    int m;
+
+    for (quoted = 0; quoted <= 1; quoted++)
+        for (margin = 0; margin <= 1; margin++)
+            for (width = 3; width <= 7; width++)
+                for (m = 0; m < 2; m++)
+                    if (check_list_table_padding(quoted, margin, width, m)) return 1;
+    return 0;
+}
+
 static int test_quoted_table_resize(void)
 {
     static const char first[] = "> 1. a\n>    > | h |\n>    > |---|\n>    > | b |\n";
@@ -15514,6 +15592,7 @@ int main(int argc, char **argv)
     fails += test_runtime_geometry_row_table_word_width_contract();
     fails += test_runtime_geometry_row_table_wide_glyph_contract();
     fails += test_runtime_geometry_full_table_contract();
+    fails += test_list_table_padding();
     fails += test_quoted_table_resize();
     fails += test_runtime_geometry_headerless_row_table_contract();
     fails += test_runtime_geometry_next_document_contract();

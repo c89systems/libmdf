@@ -2518,23 +2518,52 @@ static table_wire_chars table_wire_chars_for(mdf_table_wire_mode wire)
     return chars;
 }
 
-static int table_render_prefix(mdf_impl *impl, mdf_sink *sink, size_t indent_prefix, size_t quote_content_indent, int quote_prefix)
+typedef struct table_line_layout {
+    size_t before_quotes;
+    size_t after_quotes;
+    int available;
+} table_line_layout;
+
+/* Keep the header's list ownership across resizes. Measure and print
+ * the same optional padding, reserving a column after the markers. */
+static table_line_layout table_plan_line(const mdf_impl *impl, const table_filter *tf)
 {
+    table_line_layout line;
+    int room;
+
+    line.before_quotes = tf->indent_prefix;
+    line.after_quotes = tf->quote_content_indent;
+    line.available = impl->opts.width;
+    if (line.available <= 0) return line;
+    room = line.available - impl->opts.margin_left - 2 * tf->quote_prefix - mdf_quote_gap_columns(impl);
+    if (room < 1) room = 1;
+    if (line.before_quotes >= (size_t)room) line.before_quotes = 0;
+    room -= (int)line.before_quotes;
+    if (line.after_quotes >= (size_t)room) line.after_quotes = 0;
+    line.available = room - (int)line.after_quotes;
+    return line;
+}
+
+static int table_render_prefix(mdf_impl *impl, mdf_sink *sink, const table_filter *tf)
+{
+    table_line_layout line;
     int depth;
 
     if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
-    if (table_write_repeat(impl, sink, " ", indent_prefix) != 0) return -1;
-    for (depth = 0; depth < quote_prefix; depth++) {
+    if (!tf->indent_prefix && !tf->quote_prefix) return 0;
+    line = table_plan_line(impl, tf);
+    if (table_write_repeat(impl, sink, " ", line.before_quotes) != 0) return -1;
+    for (depth = 0; depth < tf->quote_prefix; depth++) {
         if (table_write_repeat(impl, sink, " ", mdf_quote_gap(impl, depth)) != 0) return -1;
         if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, mdf_theme_quote(impl)) != 0) return -1;
         if (mdf_emit_cstr(impl, sink, ">") != 0) return -1;
         if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
         if (mdf_emit_cstr(impl, sink, " ") != 0) return -1;
     }
-    return table_write_repeat(impl, sink, " ", quote_content_indent);
+    return table_write_repeat(impl, sink, " ", line.after_quotes);
 }
 
-static int table_render_border(mdf_impl *impl, mdf_allocator *allocator, mdf_sink *sink, const size_t *widths, size_t cols, int kind, size_t indent_prefix, size_t quote_content_indent, int quote_prefix)
+static int table_render_border(mdf_impl *impl, mdf_sink *sink, const table_filter *tf, int kind)
 {
     size_t i;
     const char *left;
@@ -2554,34 +2583,36 @@ static int table_render_border(mdf_impl *impl, mdf_allocator *allocator, mdf_sin
     mid = kind == 0 ? chars.top_mid : kind == 1 ? chars.mid_mid : chars.bottom_mid;
     right = kind == 0 ? chars.top_right : kind == 1 ? chars.mid_right : chars.bottom_right;
     horizontal = chars.horizontal;
-    if (table_render_prefix(impl, sink, indent_prefix, quote_content_indent, quote_prefix) != 0) return -1;
+    if (table_render_prefix(impl, sink, tf) != 0) return -1;
     if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, mdf_theme_table_wire(impl)) != 0) return -1;
     buf = NULL;
     len = 0;
     cap = 0;
-    if (table_buf_append(allocator, &buf, &len, &cap, left, strlen(left)) != 0) {
-        mdf_free_mem(allocator, buf, cap);
+    if (table_buf_append(&impl->allocator, &buf, &len, &cap, left, strlen(left)) != 0) {
+        mdf_free_mem(&impl->allocator, buf, cap);
         return -1;
     }
-    for (i = 0; i < cols; i++) {
+    for (i = 0; i < tf->cols; i++) {
         size_t j;
+        const char *edge;
 
-        for (j = 0; j < widths[i] + 2; j++) {
-            if (table_buf_append(allocator, &buf, &len, &cap, horizontal, strlen(horizontal)) != 0) {
-                mdf_free_mem(allocator, buf, cap);
+        edge = i + 1 == tf->cols ? right : mid;
+        for (j = 0; j < tf->row_widths[i] + 2; j++) {
+            if (table_buf_append(&impl->allocator, &buf, &len, &cap, horizontal, strlen(horizontal)) != 0) {
+                mdf_free_mem(&impl->allocator, buf, cap);
                 return -1;
             }
         }
-        if (table_buf_append(allocator, &buf, &len, &cap, i + 1 == cols ? right : mid, strlen(i + 1 == cols ? right : mid)) != 0) {
-            mdf_free_mem(allocator, buf, cap);
+        if (table_buf_append(&impl->allocator, &buf, &len, &cap, edge, strlen(edge)) != 0) {
+            mdf_free_mem(&impl->allocator, buf, cap);
             return -1;
         }
     }
     if (mdf_emit_all(impl, sink, buf, len) != 0) {
-        mdf_free_mem(allocator, buf, cap);
+        mdf_free_mem(&impl->allocator, buf, cap);
         return -1;
     }
-    mdf_free_mem(allocator, buf, cap);
+    mdf_free_mem(&impl->allocator, buf, cap);
     if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
     if (mdf_emit_cstr(impl, sink, "\n") != 0) return -1;
     ansi_reset_line_output_state(impl);
@@ -2790,7 +2821,8 @@ static int table_piece_is_link_fallback_delim(mdf_impl *impl, const table_render
     return 0;
 }
 
-static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, table_rendered_cell *cells, const size_t *widths, const int *align, size_t cols, int header, size_t line_idx, size_t indent_prefix, size_t quote_content_indent, int quote_prefix)
+static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, const table_filter *tf,
+                                 table_rendered_cell *cells, int header, size_t line_idx)
 {
     size_t i;
     size_t w;
@@ -2810,10 +2842,10 @@ static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, table_rendered_
     char combo_styles[2][128];
     int combo_style_idx;
 
-    if (table_render_prefix(impl, sink, indent_prefix, quote_content_indent, quote_prefix) != 0) return -1;
+    if (table_render_prefix(impl, sink, tf) != 0) return -1;
     wire_style = mdf_theme_table_wire(impl);
     header_style = mdf_theme_table_header(impl);
-    quote_text_style = (MDF_ANSI_STYLED(impl) && quote_prefix) ? mdf_theme_quote_text(impl) : "";
+    quote_text_style = (MDF_ANSI_STYLED(impl) && tf->quote_prefix) ? mdf_theme_quote_text(impl) : "";
     wire_style_len = strlen(wire_style);
     header_style_len = strlen(header_style);
     quote_text_style_len = strlen(quote_text_style);
@@ -2822,7 +2854,7 @@ static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, table_rendered_
     current_style = NULL;
     current_len = 0;
     combo_style_idx = 0;
-    for (i = 0; i < cols; i++) {
+    for (i = 0; i < tf->cols; i++) {
         table_text_line *line;
         size_t j;
 
@@ -2832,13 +2864,13 @@ static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, table_rendered_
             line = &cells[i].lines[line_idx];
             w = cells[i].lines[line_idx].width;
         }
-        pad = widths[i] > w ? widths[i] - w : 0;
+        pad = tf->row_widths[i] > w ? tf->row_widths[i] - w : 0;
         left = 0;
         right = pad;
-        if (align[i] == 1) {
+        if (tf->align[i] == 1) {
             left = pad;
             right = 0;
-        } else if (align[i] == 2) {
+        } else if (tf->align[i] == 2) {
             left = pad / 2;
             right = pad - left;
         }
@@ -2926,7 +2958,8 @@ static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, table_rendered_
     return 0;
 }
 
-static int table_render_row(mdf_renderer *renderer, mdf_sink *sink, const char *line, size_t len, const size_t *widths, const int *align, size_t cols, int header, int clamp_tail, size_t indent_prefix, size_t quote_content_indent, int quote_prefix)
+static int table_render_row(mdf_renderer *renderer, mdf_sink *sink, const table_filter *tf,
+                            const char *line, size_t len, int header, int clamp_tail)
 {
     mdf_impl *impl;
     table_rendered_cell cells[TABLE_MAX_COLUMNS];
@@ -2937,8 +2970,8 @@ static int table_render_row(mdf_renderer *renderer, mdf_sink *sink, const char *
     memset(cells, 0, sizeof(cells));
 
     height = 1;
-    for (i = 0; i < cols; i++) {
-        if (table_render_cell_ansi(renderer, line, len, i, widths[i], clamp_tail && i + 1 == cols, &cells[i]) != 0) {
+    for (i = 0; i < tf->cols; i++) {
+        if (table_render_cell_ansi(renderer, line, len, i, tf->row_widths[i], clamp_tail && i + 1 == tf->cols, &cells[i]) != 0) {
             size_t j;
 
             for (j = 0; j < i; j++) {
@@ -2951,34 +2984,19 @@ static int table_render_row(mdf_renderer *renderer, mdf_sink *sink, const char *
         }
     }
     for (i = 0; i < height; i++) {
-        if (table_render_row_line(impl, sink, cells, widths, align, cols, header, i, indent_prefix, quote_content_indent, quote_prefix) != 0) {
+        if (table_render_row_line(impl, sink, tf, cells, header, i) != 0) {
             size_t j;
 
-            for (j = 0; j < cols; j++) {
+            for (j = 0; j < tf->cols; j++) {
                 table_rendered_cell_destroy(&impl->allocator, &cells[j]);
             }
             return -1;
         }
     }
-    for (i = 0; i < cols; i++) {
+    for (i = 0; i < tf->cols; i++) {
         table_rendered_cell_destroy(&impl->allocator, &cells[i]);
     }
     return 0;
-}
-
-static int table_available_width(mdf_impl *impl, table_filter *tf)
-{
-    int prefix_width;
-
-    if (impl->opts.width <= 0) {
-        return impl->opts.width;
-    }
-    prefix_width = impl->opts.margin_left + (int)tf->indent_prefix;
-    prefix_width += 2 * tf->quote_prefix + mdf_quote_gap_columns(impl) + (int)tf->quote_content_indent;
-    if (prefix_width >= impl->opts.width) {
-        return 1;
-    }
-    return impl->opts.width - prefix_width;
 }
 
 static mdf_status table_compute_ansi_widths(table_filter *tf, mdf_renderer *renderer, int streaming)
@@ -3031,7 +3049,7 @@ static mdf_status table_compute_ansi_widths(table_filter *tf, mdf_renderer *rend
             preferred_mins[c] = 1;
         }
     }
-    avail_width = table_available_width(impl, tf);
+    avail_width = table_plan_line(impl, tf).available;
     if (streaming) {
         size_t stride;
 
@@ -3079,13 +3097,13 @@ static mdf_status table_render_ansi_row_open(table_filter *tf, mdf_renderer *ren
     }
     st = table_compute_ansi_widths(tf, renderer, streaming);
     if (st != MDF_OK) return st;
-    if (table_render_border(impl, &impl->allocator, sink, tf->row_widths, tf->cols, 0, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
+    if (table_render_border(impl, sink, tf, 0) != 0) return MDF_ERROR_IO;
     if (tf->has_header) {
-        if (table_render_row(renderer, sink, tf->header, tf->header_len, tf->row_widths, tf->align, tf->cols, 1, 0, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
-        if (table_render_border(impl, &impl->allocator, sink, tf->row_widths, tf->cols, 1, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
+        if (table_render_row(renderer, sink, tf, tf->header, tf->header_len, 1, 0) != 0) return MDF_ERROR_IO;
+        if (table_render_border(impl, sink, tf, 1) != 0) return MDF_ERROR_IO;
     }
     for (i = 0; i < tf->rows_len; i++) {
-        if (table_render_row(renderer, sink, tf->rows[i].data, tf->rows[i].len, tf->row_widths, tf->align, tf->cols, 0, 0, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
+        if (table_render_row(renderer, sink, tf, tf->rows[i].data, tf->rows[i].len, 0, 0) != 0) return MDF_ERROR_IO;
     }
     table_filter_clear_rows(tf);
     table_filter_clear_header(tf);
@@ -3099,7 +3117,7 @@ static void table_reflow_ansi_row_geometry(table_filter *tf, mdf_renderer *rende
     int available_width;
 
     impl = (mdf_impl *)renderer->impl;
-    available_width = table_available_width(impl, tf);
+    available_width = table_plan_line(impl, tf).available;
     if (available_width == tf->row_available_width) {
         return;
     }
@@ -3124,7 +3142,7 @@ static void table_reflow_ansi_row_geometry(table_filter *tf, mdf_renderer *rende
 static mdf_status table_render_ansi_row_continue(table_filter *tf, mdf_renderer *renderer, mdf_sink *sink, const char *row, size_t row_len)
 {
     table_reflow_ansi_row_geometry(tf, renderer);
-    if (table_render_row(renderer, sink, row, row_len, tf->row_widths, tf->align, tf->cols, 0, !tf->has_header && !tf->truncated_columns, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) {
+    if (table_render_row(renderer, sink, tf, row, row_len, 0, !tf->has_header && !tf->truncated_columns) != 0) {
         return MDF_ERROR_IO;
     }
     return MDF_OK;
@@ -3143,7 +3161,7 @@ static mdf_status table_render_ansi_row_finish(table_filter *tf, mdf_renderer *r
         st = table_render_ansi_row_open(tf, renderer, sink, 0);
         if (st != MDF_OK) return st;
     }
-    if (table_render_border(impl, &impl->allocator, sink, tf->row_widths, tf->cols, 2, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) {
+    if (table_render_border(impl, sink, tf, 2) != 0) {
         return MDF_ERROR_IO;
     }
     table_finish_ansi_state(impl);
