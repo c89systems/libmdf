@@ -11,11 +11,6 @@ function(libmdf_add_word_storage_test)
   libmdf_configure_development_runtime(test_word_storage)
   add_test(NAME word_storage COMMAND test_word_storage)
   set_tests_properties(word_storage PROPERTIES LABELS "unit;streaming;storage" TIMEOUT 30)
-  if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
-    # The full-capacity cases exercise one-byte file caches. Allow for the
-    # cost of millions of file operations on Intel macOS diagnostic runners.
-    set_tests_properties(word_storage PROPERTIES TIMEOUT 90)
-  endif()
 endfunction()
 
 if(LIBMDF_BUILD_TESTS)
