@@ -8,8 +8,7 @@ rm -rf -- "$stage"
 dest="$stage/libmdf-lua-$version"
 mkdir -p "$dest/lua" "$dest/docs"
 cp "$root/LICENSE" "$root/README.md" "$root/libmdf-scm-1.rockspec.in" "$dest/"
-shopt -s globstar dotglob
-for guide in "$root"/docs/**/*.md; do
+find "$root/docs" -type f -name '*.md' -print0 | while IFS= read -r -d '' guide; do
   relative=${guide#"$root"/}
   mkdir -p "$dest/${relative%/*}"
   cp "$guide" "$dest/$relative"
