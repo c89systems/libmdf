@@ -11,11 +11,11 @@ permissions:
 jobs:
   native:
     name: Native build and tests
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 20
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
-      MACOSX_DEPLOYMENT_TARGET: "26.0"
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
