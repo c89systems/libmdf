@@ -36,6 +36,11 @@ cached_target=$(cache_value LIBMDF_TARGET_ID)
   printf 'Configured target %s does not match selected target %s\n' "$cached_target" "$target" >&2; exit 1;
 }
 [[ -n $target ]] || target=$cached_target
+if [[ $target == arm64-apple-darwin && -v OSXCROSS_SDKROOT && -f $cache ]]; then
+  # A tool taken from the configured compiler's directory belongs to
+  # the same SDK selection as a tool named directly in this cache.
+  "$root/scripts/check_darwin_sdk.sh" "$(cache_value CMAKE_OSX_SYSROOT)"
+fi
 emit "$(cache_value "CMAKE_$upper")" && exit 0
 compiler=$(cache_value CMAKE_C_COMPILER)
 if [[ -n $compiler ]]; then
