@@ -4076,7 +4076,7 @@ static int ansi_attached_identifier_pair(const mdf_impl *impl)
 
 static int ansi_file_pattern_prefix(unsigned long cp)
 {
-    return cp == '/' || cp == '_';
+    return cp == '/' || cp == '_' || cp == ']';
 }
 
 /* Only a numeric operand or file prefix makes a star ambiguous.
@@ -8856,10 +8856,16 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
          * After a path prefix it keeps the pending star literal. */
         impl->ansi_emph_marker_pending = 0;
         if (!inline_identifier_char(next)) next = '.';
-        if (impl->inline_emph_close_count || next == '.') {
-            if (ansi_resolve_nested_run(impl, sink, next) != 0) return -1;
-            if (impl->inline_mode != ANSI_EMPHASIS) return ansi_write_visible_char(impl, sink, '.');
-        }
+        if (impl->inline_emph_nested_delim) {
+            if ((impl->inline_emph_close_count || next == '.') &&
+                ansi_resolve_nested_run(impl, sink, next) != 0) return -1;
+        } else if (next != '.') {
+            impl->inline_emph_close_count = 0;
+            if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '*') != 0) return -1;
+        } else if (impl->inline_emph_count == 1) {
+            if (ansi_inline_close_streamed_emphasis(impl, sink) != 0) return -1;
+        } else if (ansi_close_triple_part(impl, sink, 1) != 0) return -1;
+        if (impl->inline_mode != ANSI_EMPHASIS) return ansi_write_visible_char(impl, sink, '.');
         return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '.');
     }
     if (impl->ansi_emph_following_stars) {
@@ -10121,6 +10127,16 @@ reprocess_inline_char:
                     ansi_finish_emph_utf8(impl, sink) != 0) return -1;
                 break;
             }
+            /* A single star can close one layer or introduce a file
+             * extension. In strong emphasis alone it cannot close a
+             * layer, so the period already confirms a literal star. */
+            if (c == '.' && !impl->inline_emph_nested_delim && impl->inline_emph_delim == '*' &&
+                ((impl->inline_emph_count == 1 && impl->ansi_emph_marker_pending == '*') ||
+                 (impl->inline_emph_count == 3 && !impl->ansi_emph_marker_pending && impl->inline_emph_close_count == 1)) &&
+                ansi_file_pattern_prefix((unsigned char)ansi_inline_previous(impl))) {
+                impl->ansi_emph_marker_pending = '.';
+                break;
+            }
             /* An opener and an intraword underscore both depend on
              * the complete character to their right. */
             if ((impl->ansi_emph_marker_pending || ansi_empty_emphasis(impl)) &&
@@ -10371,11 +10387,10 @@ reprocess_emphasis:
                 goto reprocess_emphasis;
             }
 ansi_case5_content:
-            /* A single star after a numeric or indexed operand may be
-             * multiplication. A second star remains a strong closer. */
+            /* Use the same lexical evidence for a partial run and a
+             * nested delimiter, including after a literal label. */
             if (impl->inline_emph_close_count == 1 && impl->inline_emph_delim == '*' &&
-                !impl->inline_emph_nested_delim && ascii_is_digit_char(c) &&
-                ansi_operand_end((unsigned char)ansi_star_left(impl))) {
+                !impl->inline_emph_nested_delim && ansi_literal_star(ansi_star_left(impl), (unsigned char)c)) {
                 impl->inline_emph_close_count = 0;
                 if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '*') != 0) return -1;
             }
