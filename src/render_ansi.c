@@ -2112,7 +2112,6 @@ void ansi_reset_line_output_state(mdf_impl *impl)
     impl->ansi_pending_space_plain = 0;
     impl->ansi_line_has_space = 0;
     impl->ansi_prev_char = 0;
-    impl->ansi_literal_marker_run = 0;
 }
 
 static int ansi_emit_raw_newline(mdf_impl *impl, mdf_sink *sink)

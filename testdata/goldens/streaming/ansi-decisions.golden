@@ -1,5 +1,11 @@
 /* Markdown, width, ANSI, nonspooling limit (0 = default), resize to 6 after byte,
  * one-based deciding byte per sink write (omitted = EOF), exact write payloads. */
+{"> variable_\n> _italic_ end\n", 80, 1, 0, 0,
+ {3, 3, 12, 12, 23, 23, 27, 27},
+ {"\033[90m>", "\033[0m", " ", "variable_", " ", "\033[3m\033[34mitalic", "\033[0m ", "end", "\n"}},
+{"> variable__\n__strong__ end\n", 80, 1, 0, 0,
+ {3, 3, 13, 13, 24, 24, 28, 28},
+ {"\033[90m>", "\033[0m", " ", "variable__", " ", "\033[1m\033[1;37mstrong", "\033[0m ", "end", "\n"}},
 {"> - Outer\n>   ## `cmdf`\n\nNormal body\n", 80, 1, 0, 0,
  {3, 3, 5, 5, 5, 5, 10, 17, 17, 17, 17, 17, 17, 17, 24, 24, 24, 32, 37, 37},
  {"\033[90m>", "\033[0m", " ", "\033[36m-", "\033[0m", " ", "Outer", "\n",

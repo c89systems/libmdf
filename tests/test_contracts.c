@@ -1940,7 +1940,11 @@ static int test_line_boundaries(void)
                 check_line_boundary(&opts, "- fill in\n  __\n  then continue", "- fill in __ then continue\n") ||
                 check_line_boundary(&opts, "fill in _ and __ here", "fill in _ and __ here\n") ||
                 check_line_boundary(&opts, "two * three ** four", "two * three ** four\n")) return 1;
-            if (check_line_boundary(&opts, "> **one [ref]\n> three** end", "> one [ref] three end\n") ||
+            if (check_line_boundary(&opts, "> variable_\n> _italic_ end", "> variable_ italic end\n") ||
+                check_line_boundary(&opts, "> variable__\n__strong__ end", "> variable__ strong end\n") ||
+                check_line_boundary(&opts, "> - name_\n>   _value_ end", "> - name_ value end\n") ||
+                check_line_boundary(&opts, "> **a variable_\n> _italic_ end** ok", "> a variable_ italic end ok\n") ||
+                check_line_boundary(&opts, "> **one [ref]\n> three** end", "> one [ref] three end\n") ||
                 check_line_boundary(&opts, "> **one [ref] \n> three** end", "> one [ref] three end\n") ||
                 check_line_boundary(&opts, "> **[ref]\n> three** end", "> [ref] three end\n") ||
                 check_line_boundary(&opts, "> *one [ref\n> three* end", "> one [ref three end\n") ||
@@ -12442,6 +12446,11 @@ static int test_html_blockquote_nested_emphasis_contract(void)
     fails += expect(st == MDF_OK && cap.out && count_text(cap.out, "class=\"mdf-content\"") == 4 &&
                     strstr(cap.out, ">two</span>") && strstr(cap.out, ">fresh</span>"),
                     "dedenting the quote starts a new HTML list line");
+    capture_free(&cap);
+    st = render_capture(MDF_FORMAT_HTML, &opts, "> variable_\n> _italic_ end\n\n> name__\n__strong__ end", 1, &cap);
+    fails += expect(st == MDF_OK && !cap.failed, "HTML quote markers restart after a soft break");
+    fails += expect_contains(cap.out, "font-style:italic;\">italic</span>", "explicit continuation restarts italics");
+    fails += expect_contains(cap.out, "font-weight:700;\">strong</span>", "lazy continuation restarts bold");
     capture_free(&cap);
     st = render_capture(MDF_FORMAT_HTML, &opts, "> *foo\n- *first*\n- second\n", 1, &cap);
     fails += expect(st == MDF_OK && !cap.failed, "HTML list interrupts a quote");

@@ -415,7 +415,13 @@ static int ansi_token_starts_inline_text(mdf_token_type type)
 
 int ansi_prepare_for_token(mdf_impl *impl, mdf_sink *sink, const mdf_token *token)
 {
-    if (!ansi_token_starts_inline_text(token->type)) {
+    int block;
+
+    block = !ansi_token_starts_inline_text(token->type);
+    /* A literal marker run spans consecutive Markdown text fragments.
+     * A source break ends it even when a quote stays on the same row. */
+    if (block || (token->type != MDF_TOKEN_TEXT && token->len)) impl->ansi_literal_marker_run = 0;
+    if (block) {
         if (ansi_resolve_before_block(impl, sink) != 0) return -1;
         /* A heading or list can interrupt a lazy quote without a
          * paragraph end. Finish its inline content before the new marker. */
