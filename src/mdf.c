@@ -101,17 +101,7 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     impl->ansi_link_tail_last_char = '\0';
     impl->ansi_link_tail_pending = 0;
     mdf_word_clear(&impl->emph_word);
-    MDF_ZERO_IMPL_SPAN(impl, inline_emph_delim, inline_emph_after_word);
-    impl->inline_emph_parenthesized = 0;
-    impl->inline_emph_streaming = 0;
-    impl->inline_emph_skip_spaces = 0;
-    impl->inline_emph_nested_delim = 0;
-    impl->inline_emph_parent_delim = 0;
-    impl->inline_emph_parent_count = 0;
-    impl->inline_emph_parent_committed = 0;
-    impl->inline_emph_nested_count = 0;
-    impl->inline_emph_nested_close_count = 0;
-    impl->inline_emph_nested_committed = 0;
+    MDF_ZERO_IMPL_SPAN(impl, inline_emph_delim, inline_emph_nested_parens);
     impl->inline_entity_len = 0;
     impl->inline_html_nbsp_pending = 0;
     impl->inline_html_nbsp_prev_digit = 0;

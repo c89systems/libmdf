@@ -667,6 +667,10 @@ static int ansi_write_split_source_full_width(mdf_impl *impl, mdf_sink *sink, md
     }
     if (url_like) limit = ansi_url_first_chunk_limit(impl, limit);
     remaining_cols = ansi_source_columns(impl, text);
+    /* A styled address ends before its punctuation. Include the mark
+     * when choosing a path separator, but leave its bytes for the reset. */
+    if (url_like && impl->inline_url_punct_len)
+        remaining_cols += visible_cols(impl->inline_url_punct, impl->inline_url_punct_len);
     off = 0;
     while (off < text.len) {
         size_t split;
@@ -3676,6 +3680,8 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
     }
     word_cols = ansi_pending_word_columns(impl);
     wrap = impl->ansi_col > 0 && !ansi_word_fits_here(impl, word_cols + trailing_reserve, impl->ansi_pending_space);
+    /* Unlike adjacent code, URL punctuation participates in path splitting. */
+    if (impl->inline_url_punct_len) word_cols += trailing_reserve;
     prefix_only_line = wrap && !impl->ansi_pending_space && ansi_can_preserve_prefix_line(impl);
     if (impl->ansi_pending_space) {
         int can_split_after_space;
@@ -4128,7 +4134,7 @@ static int ansi_resolve_url_delimiter(mdf_impl *impl, mdf_sink *sink, enum ansi_
     punct_cols = punct_len ? visible_cols(impl->inline_url_punct, punct_len) : 0;
     if (punct_len || boundary == ANSI_URL_ATTACHED_SUFFIX) {
         if (impl->inline_emph_pending && impl->inline_emph_after_word &&
-            ansi_inline_emit_pending_emphasis(impl, sink, ansi_terminal_link_wrap(impl) ? punct_cols : 0) != 0) return -1;
+            ansi_inline_emit_pending_emphasis(impl, sink, punct_cols) != 0) return -1;
         ansi_carry_word_charge(impl, charged);
         /* A nested or partial triple closer commits the address now.
          * Its nonbreaking suffix still belongs to the same layout word. */
@@ -5445,6 +5451,7 @@ static int ansi_feed_pre_code(mdf_impl *impl, mdf_sink *sink, const char *text, 
 
 static void ansi_clear_nested_emphasis(mdf_impl *impl)
 {
+    impl->inline_emph_nested_parens = 0;
     impl->inline_emph_nested_delim = 0;
     impl->inline_emph_nested_count = 0;
     impl->inline_emph_nested_close_count = 0;
@@ -8381,8 +8388,7 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
 
     /* Include the one trailing mark in layout before a nested style
      * closes, even though its bytes will follow the style reset. */
-    reserve = impl->inline_url_punct_len && ansi_terminal_link_wrap(impl) ?
-              visible_cols(impl->inline_url_punct, impl->inline_url_punct_len) : 0;
+    reserve = impl->inline_url_punct_len ? visible_cols(impl->inline_url_punct, impl->inline_url_punct_len) : 0;
     if (impl->inline_emph_streaming >= 2) {
         if (impl->inline_emph_nested_count && ansi_emphasis_has_content(impl))
             ansi_commit_nested_content(impl);
@@ -8435,6 +8441,7 @@ int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int 
 
 static void ansi_leave_nested_style(mdf_impl *impl, int skip_extra)
 {
+    impl->inline_emph_nested_parens = 0;
     if (impl->inline_emph_parent_count) {
         impl->inline_emph_nested_delim = impl->inline_emph_parent_delim;
         impl->inline_emph_nested_count = impl->inline_emph_parent_count;
@@ -8704,6 +8711,7 @@ static int ansi_begin_nested_style(mdf_impl *impl, mdf_sink *sink, char marker)
      * enclosing span or change text already committed to the sink. */
     if (impl->inline_emph_parent_count)
         return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
+    impl->inline_emph_nested_parens = ansi_inline_previous(impl) == '(';
     charged = ansi_word_charge(impl);
     if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
     /* In abcd****x the outer span has no payload yet. Commit abcd
@@ -8988,9 +8996,9 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
     left = ansi_nested_opener_context(impl);
     if (left != ANSI_EMPH_LEFT_TEXT) {
         impl->ansi_emph_marker_pending = 0;
-        /* In (*.png) a lone star before the extension is a wildcard.
-         * A longer run can still open emphasis at the same position. */
-        if (marker == '*' && next == '.' && !impl->inline_emph_nested_close_count)
+        /* At a word boundary a lone star before an extension is a
+         * wildcard. Parentheses provide their own closing boundary. */
+        if (left == ANSI_EMPH_LEFT_SPACE && marker == '*' && next == '.' && !impl->inline_emph_nested_close_count)
             return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
         /* In **Use *open(* to start** the space rules out an opener.
          * Only a full matching run can close the active span here. */
@@ -9215,6 +9223,16 @@ int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char
             return 0;
         }
         if (ansi_flush_nested_markers(impl, sink) != 0) return -1;
+        /* In (*test.go) the parenthesis ends the uncommitted child.
+         * Recover its opener before handling the parent's markers.
+         * In (*test()*) the inner parentheses belong to the payload. */
+        if (impl->inline_emph_nested_parens && !impl->inline_emph_nested_committed) {
+            if (c == '(') impl->inline_emph_nested_parens++;
+            if (c == ')' && --impl->inline_emph_nested_parens == 0) {
+                if (ansi_inline_flush_unmatched_nested_emphasis(impl, sink) != 0) return -1;
+                if (!impl->inline_emph_nested_count && ansi_resume_outer_style(impl, NULL) != 0) return -1;
+            }
+        }
     }
     if (impl->inline_emph_streaming < 2) {
         if (c == ' ') {

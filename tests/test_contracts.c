@@ -1452,8 +1452,18 @@ static int check_nested_boundaries(mdf_options *opts)
 
             a = marks[i];
             b = marks[j];
+            if (j == 0) {
+                sprintf(input, "%sFiles (*test.go) here%s end", a, a);
+                if (check_line_boundary(opts, input, "Files (*test.go) here end\n")) return 1;
+            }
             sprintf(input, "%sFiles %simages (*.png)%s here%s end", a, b, b, a);
             if (check_line_boundary(opts, input, "Files images (*.png) here end\n")) return 1;
+            sprintf(input, "%sFiles %simages (*test.go)%s here%s end", a, b, b, a);
+            if (check_line_boundary(opts, input, "Files images (*test.go) here end\n")) return 1;
+            sprintf(input, "%sFiles %s(*test.go*)%s here%s end", a, b, b, a);
+            if (check_line_boundary(opts, input, "Files (test.go) here end\n")) return 1;
+            sprintf(input, "%sFiles %s(*test()*)%s here%s end", a, b, b, a);
+            if (check_line_boundary(opts, input, "Files (test()) here end\n")) return 1;
             if (strcmp(b, "**") == 0) {
                 sprintf(input, "%sFiles **images data-*.csv** here%s end", a, a);
                 if (check_line_boundary(opts, input, "Files images data-*.csv here end\n")) return 1;
@@ -5478,7 +5488,25 @@ static int test_nested_url_boundary(void)
         inst->destroy(inst);
         capture_free(&cap);
     }
-    return fails + test_nested_url_markers(&opts);
+    fails += test_nested_url_markers(&opts);
+    for (i = 16; i <= 21; i++) {
+        int styled;
+        const char *expected;
+
+        opts.width = (int)i;
+        opts.margin_right = 1;
+        expected = i < 19 ? "See url\nwww.a.com. and\nend\n" : "See url www.a.com.\nand end\n";
+        for (styled = 0; styled <= 1; styled++) {
+            opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
+            fails += check_line_boundary(&opts, "See *url **www.a.com**. and* end", expected);
+            fails += check_line_boundary(&opts, "See **url _www.a.com_. and** end", expected);
+            fails += check_line_boundary(&opts, "See *url **ftp://a/t**. and* end",
+                                         i == 16 ? "See url ftp://\na/t. and end\n" :
+                                         i < 19 ? "See url ftp://a/\nt. and end\n" :
+                                         "See url ftp://a/t.\nand end\n");
+        }
+    }
+    return fails;
 }
 
 static int test_attached_url_decisions(int styled)
@@ -12121,6 +12149,7 @@ static int test_html_inline_boundaries(void)
                         "each quoted code line has one structural marker");
         capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                        "*Files **images (*test.go)** here* end\n\n"
                         "*Files **logs_*.txt** here* end\n\n*Files **images (*.png)** here* end\n\n"
                         "*Outer __See *foo__bar* now__ end* plain\n\n"
                         "**_foo___bar_** next\n\n__*2*3=6*__ next\n\n__*src/*.c*__ next\n\n"
@@ -12132,6 +12161,9 @@ static int test_html_inline_boundaries(void)
                                  "filename markers retain their source order inside both styles");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">images (*.png)</span>",
                                  "parenthesized wildcard preserves both styles");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">images (*test.go)</span>"
+                                 "<span style=\"color:rgb(59,156,255);font-style:italic;\"> here</span>",
+                                 "unpaired wildcard leaves the enclosing closers intact");
         fails += expect_contains(cap.out, "foo__bar</span>", "HTML keeps every underscore inside nested styles");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">2*3=6</span>",
                                  "operator remains in both styles");

@@ -327,6 +327,7 @@ typedef struct mdf_impl {
     int inline_emph_nested_count;
     int inline_emph_nested_close_count;
     int inline_emph_nested_committed;
+    unsigned int inline_emph_nested_parens;
     char *inline_entity;
     size_t inline_entity_len;
     size_t inline_entity_cap;
