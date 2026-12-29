@@ -119,6 +119,11 @@
  {6, 12, 12, 16, 23, 23}, {"See", " ", "src/", "*.c", " ", "next", " ", "Done", "\n"}},
 {"__See _src/*.c_, next__ Done", 80, 0, 5, 0,
  {6, 12, 12, 16, 24, 24}, {"See", " ", "src/", "*", " ", "next", " ", "Done", "\n"}},
+/* Escaped markers after a complete URL closer are literal suffixes. */
+{"*See https://x*\\* plain", 80, 1, 0, 0, {5, 18, 18},
+ {"\033[3m\033[34mSee", " ", "https://x\033[0m*", " ", "plain", "\n"}},
+{"**See https://x**\\_ plain", 80, 1, 0, 0, {6, 20, 20},
+ {"\033[1m\033[1;37mSee", " ", "https://x\033[0m_", " ", "plain", "\n"}},
 /* Unicode whitespace in a pending suffix permits another styled span. */
 {"*See https://x/a*b*c*\302\240_next_ end", 80, 1, 0, 0,
  {5, 30, 30, 30},

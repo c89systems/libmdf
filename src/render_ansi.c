@@ -9783,9 +9783,13 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
 
 /* A following path byte makes the run and its punctuation literal.
  * The same visible mark can come directly or from a Markdown escape. */
-static int ansi_hold_url_punctuation(mdf_impl *impl, char c)
+static int ansi_hold_url_punctuation(mdf_impl *impl, char c, int escaped)
 {
-    if (impl->inline_url_punct_len || !(ansi_attached_punct_char(c) || ansi_is_closing_punct_char(c))) return 0;
+    /* An escaped marker cannot extend a closing run. Treat it as one
+     * trailing mark unless the next byte continues the address. */
+    if (impl->inline_url_punct_len) return 0;
+    if (!ansi_attached_punct_char(c) && !ansi_is_closing_punct_char(c) &&
+        !(escaped && (c == '*' || c == '_'))) return 0;
     impl->inline_url_punct[0] = c;
     impl->inline_url_punct_len = 1;
     return 1;
@@ -9805,7 +9809,7 @@ static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
                                   &impl->inline_text_cap, &c, 1);
     }
     if (impl->inline_mode == ANSI_EMPHASIS && impl->inline_emph_close_count && ansi_emphasis_in_url(impl)) {
-        if (ansi_hold_url_punctuation(impl, c)) return 0;
+        if (ansi_hold_url_punctuation(impl, c, 1)) return 0;
         if (ansi_resolve_url_delimiter(impl, sink, ansi_is_quote_char(c) ?
                 ANSI_URL_ATTACHED_SUFFIX : ANSI_URL_CONTINUES) != 0) return -1;
     }
@@ -10288,7 +10292,7 @@ reprocess_emphasis:
                         impl->ansi_escape_pending = 1;
                         break;
                     }
-                    if (ansi_hold_url_punctuation(impl, c)) break;
+                    if (ansi_hold_url_punctuation(impl, c, 0)) break;
                     if (utf8_expected_len((unsigned char)c) > 1) {
                         impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
                         break;
