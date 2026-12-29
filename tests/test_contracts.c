@@ -1452,6 +1452,18 @@ static int check_nested_boundaries(mdf_options *opts)
 
             a = marks[i];
             b = marks[j];
+            sprintf(input, "%sFiles %simages (*.png)%s here%s end", a, b, b, a);
+            if (check_line_boundary(opts, input, "Files images (*.png) here end\n")) return 1;
+            if (strcmp(b, "**") == 0) {
+                sprintf(input, "%sFiles **images data-*.csv** here%s end", a, a);
+                if (check_line_boundary(opts, input, "Files images data-*.csv here end\n")) return 1;
+            }
+            if (b[0] == '*') {
+                sprintf(input, "%sFiles %slogs_*.txt%s here%s end", a, b, b, a);
+                if (check_line_boundary(opts, input, "Files logs_*.txt here end\n")) return 1;
+                sprintf(input, "%sFiles %snew logs_*.界%s here%s end", a, b, b, a);
+                if (check_line_boundary(opts, input, "Files new logs_*.界 here end\n")) return 1;
+            }
             /* Different marker types keep the wildcard separate from
              * the opening run, even at the start of the first word. */
             if (b[0] == '_') {
@@ -12109,12 +12121,17 @@ static int test_html_inline_boundaries(void)
                         "each quoted code line has one structural marker");
         capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
+                        "*Files **logs_*.txt** here* end\n\n*Files **images (*.png)** here* end\n\n"
                         "*Outer __See *foo__bar* now__ end* plain\n\n"
                         "**_foo___bar_** next\n\n__*2*3=6*__ next\n\n__*src/*.c*__ next\n\n"
                         "*See **files src/*.c** today* plain\n\n**See *docs/*.** next\n\n> a\n> \n>\n> b\n>\n\n> c",
                         fragments[i], &cap) == MDF_OK, "nested literal markers render");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">foo___bar</span>",
                                  "identifier remains in both styles across a long underscore run");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">logs_*.txt</span>",
+                                 "filename markers retain their source order inside both styles");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">images (*.png)</span>",
+                                 "parenthesized wildcard preserves both styles");
         fails += expect_contains(cap.out, "foo__bar</span>", "HTML keeps every underscore inside nested styles");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">2*3=6</span>",
                                  "operator remains in both styles");

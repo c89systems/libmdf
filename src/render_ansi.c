@@ -4222,7 +4222,10 @@ static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, unsigned long
         return boundary ? ansi_close_nested_emphasis(impl, sink, 0) : ansi_flush_nested_markers(impl, sink);
     }
     if (run > impl->inline_emph_nested_count) return 0;
-    if (impl->inline_emph_nested_delim != impl->inline_emph_delim || impl->inline_emph_parent_count ||
+    /* A separator before the nested opener rules out an adjacent
+     * split, even after its first word has reached the sink. */
+    if (impl->ansi_emph_left == ANSI_EMPH_LEFT_SPACE || impl->inline_emph_parent_count ||
+        impl->inline_emph_nested_delim != impl->inline_emph_delim ||
         impl->inline_emph_nested_count != impl->inline_emph_count + run) {
         /* Pathological delimiter combinations are unsupported. Leave
          * unmatched markers visible here, before the separator, under
@@ -8765,12 +8768,17 @@ static int ansi_emphasis_run_after_opener(mdf_impl *impl)
     return impl->inline_emph_streaming >= 2 && ansi_emphasis_left_context(impl) == ANSI_EMPH_LEFT_SPACE;
 }
 
+static int ansi_file_pattern_prefix(unsigned long cp)
+{
+    return cp == '/' || cp == '_';
+}
+
 static int ansi_possible_literal_star(mdf_impl *impl)
 {
     char prev;
 
     prev = ansi_inline_previous(impl);
-    return prev == '/' || ascii_is_digit_char(prev);
+    return ansi_file_pattern_prefix((unsigned char)prev) || ascii_is_digit_char(prev);
 }
 
 /* A pair inside single emphasis can open strong text. For the first
@@ -8909,7 +8917,9 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
         stars = impl->ansi_emph_following_stars;
         impl->ansi_emph_following_stars = 0;
         closes = stars >= (size_t)impl->inline_emph_nested_count && inline_emphasis_boundary(next);
-        if (closes) {
+        /* A lone star before an extension also keeps the underscore
+         * in the filename. Settle that byte before consuming the star. */
+        if (closes || (stars == 1 && next == '.')) {
             if (ansi_resolve_matching_marker(impl, sink, '*') != 0) return -1;
         } else {
             impl->ansi_emph_marker_pending = 0;
@@ -8978,6 +8988,10 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
     left = ansi_nested_opener_context(impl);
     if (left != ANSI_EMPH_LEFT_TEXT) {
         impl->ansi_emph_marker_pending = 0;
+        /* In (*.png) a lone star before the extension is a wildcard.
+         * A longer run can still open emphasis at the same position. */
+        if (marker == '*' && next == '.' && !impl->inline_emph_nested_close_count)
+            return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
         /* In **Use *open(* to start** the space rules out an opener.
          * Only a full matching run can close the active span here. */
         if (left == ANSI_EMPH_LEFT_PUNCT && marker == impl->inline_emph_nested_delim) {
@@ -9006,11 +9020,11 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
             return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
         return ansi_begin_nested_style(impl, sink, marker);
     }
-    /* Inside underscores a star after a slash or digit has the same
+    /* Inside underscores a wildcard or operator has the same
      * lexical meaning whether it could open or close another style. */
     if (marker == '*' && impl->inline_emph_nested_delim == '_' && impl->inline_emph_nested_count) {
         impl->ansi_emph_marker_pending = 0;
-        if (ansi_emphasis_previous_codepoint(impl) == '/' ? next == '.' : next >= '0' && next <= '9') {
+        if (ansi_file_pattern_prefix(ansi_emphasis_previous_codepoint(impl)) ? next == '.' : next >= '0' && next <= '9') {
             if (marker != impl->inline_emph_delim && MDF_ANSI_STYLED(impl)) {
                 impl->ansi_pending_style_reset = 1;
                 if (ansi_resume_outer_style(impl, NULL) != 0) return -1;
@@ -9020,7 +9034,13 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
         if (marker != impl->inline_emph_delim) return ansi_begin_nested_style(impl, sink, marker);
     }
     if (marker == impl->inline_emph_delim) return ansi_resolve_matching_marker(impl, sink, next);
-    if (impl->inline_emph_nested_delim && next == (unsigned char)impl->inline_emph_delim) return 0;
+    if (impl->inline_emph_nested_delim && next == (unsigned char)impl->inline_emph_delim) {
+        /* Only an inner closer can wait for an enclosing closer.
+         * A literal underscore in logs_* must precede the star. */
+        if (marker == impl->inline_emph_nested_delim) return 0;
+        impl->ansi_emph_marker_pending = 0;
+        return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, marker);
+    }
     impl->ansi_emph_marker_pending = 0;
     /* An attached inner span may end before the outer one. A word
      * boundary closes it, while the underscore in snake_case is data. */
@@ -10193,7 +10213,7 @@ reprocess_inline_char:
                     break;
                 }
                 if (c == '.' && ((impl->inline_emph_nested_delim == '*' && impl->inline_emph_nested_close_count == 1 &&
-                                  ansi_inline_previous(impl) == '/') ||
+                                  ansi_file_pattern_prefix((unsigned char)ansi_inline_previous(impl))) ||
                                  (!impl->inline_emph_nested_count && impl->inline_emph_delim == '*' &&
                                   impl->inline_emph_close_count == 1 && impl->inline_emph_count == 1))) {
                     impl->ansi_emph_marker_pending = '.';

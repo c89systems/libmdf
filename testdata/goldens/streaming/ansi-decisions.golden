@@ -376,6 +376,8 @@
   "\033[0m\033[1m\033[1;37m ", "now", "\033[0m ", "end", "\n"}},
 {"__See *foo_bar* now__ end", 80, 0, 3, 0,
  {6, 15, 15, 22, 22}, {"See", " ", "foo", " ", "now", " ", "end", "\n"}},
+{"*Files **logs_*.txt** here* end", 80, 0, 0, 0,
+ {7, 21, 21, 28, 28}, {"Files", " ", "logs_*.txt", " ", "here", " ", "end", "\n"}},
 {"*Outer __See *foo__bar* now__ end* plain", 80, 0, 0, 0,
  {7, 13, 13, 23, 23, 29, 29, 35, 35}, {"Outer", " ", "See", " ", "foo__bar", " ", "now", " ", "end", " ", "plain", "\n"}},
 {"*a *b __foo__bar__ d* e* f", 80, 0, 4, 0,
