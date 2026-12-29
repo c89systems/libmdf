@@ -204,6 +204,23 @@ local out = mdf.render("# Lua\n\nbody\n", { ansi_mode = "on", boring = true })
 assert(out:match("Lua"), out)
 assert(out:match("body"), out)
 
+-- Headings with no ordinary text can finish without ever using their text style.
+for _, prefix in ipairs({ "", "> ", "- Outer\n  ", "> - Outer\n>   ", "> > " }) do
+  for level = 1, 6 do
+    for _, title in ipairs({ "", "plain", "`cmdf`", "`a` `b`", "[cmdf](url)", "<https://a.com>", "*foo*", "**hello**" }) do
+      local input = prefix .. string.rep("#", level) .. " " .. title .. "\n\nNormal body\n"
+      for _, width in ipairs({ 9, 15, 32, 80 }) do
+        for _, osc8 in ipairs({ false, true }) do
+          local opts = { ansi_mode = "on", width = width, osc8 = osc8 }
+          local rendered = mdf.render(input, opts)
+          assert(rendered:match("\nNormal[ \n]"), input .. rendered)
+          assert_equal(collect_stream(input, opts, 1), rendered, input)
+        end
+      end
+    end
+  end
+end
+
 local lua_html = mdf.render("# Lua HTML\n\nbody\n", {
   format = "html",
   html_title = "Lua HTML",

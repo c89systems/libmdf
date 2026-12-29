@@ -1,5 +1,13 @@
 /* Markdown, width, ANSI, nonspooling limit (0 = default), resize to 6 after byte,
  * one-based deciding byte per sink write (omitted = EOF), exact write payloads. */
+{"> - Outer\n>   ## `cmdf`\n\nNormal body\n", 80, 1, 0, 0,
+ {3, 3, 5, 5, 5, 5, 10, 17, 17, 17, 17, 17, 17, 17, 24, 24, 24, 32, 37, 37},
+ {"\033[90m>", "\033[0m", " ", "\033[36m-", "\033[0m", " ", "Outer", "\n",
+  "\033[90m>", "\033[0m", " ", "\033[1;34m##", " ", "\033[0m", "\033[35mcmdf",
+  "\033[0m", "\n", "Normal", " ", "body", "\n"}},
+{"## `cmdf`\n\nNormal body\n", 80, 1, 0, 0,
+ {3, 3, 3, 10, 10, 10, 12, 18, 23, 23},
+ {"\033[1;34m##", " ", "\033[0m", "\033[35mcmdf", "\033[0m", "\n", "\n", "Normal", " ", "body", "\n"}},
 {"“**_abc_ end**” tail", 80, 1, 0, 0,
  {11, 20, 20}, {"“\033[1m\033[3m\033[1;35mabc", "\033[0m\033[1m\033[1;37m ", "end\033[0m”", " ", "tail", "\n"}},
 {"“**_abc more_ end**” tail", 80, 0, 0, 0,

@@ -10807,6 +10807,8 @@ int ansi_finish_heading_end(mdf_impl *impl, mdf_sink *sink)
     impl->heading_open = 0;
     impl->heading_level = 0;
     impl->heading_style_suspended = 0;
+    /* A heading made entirely of inline items may never use its text style. */
+    impl->heading_style_pending_prefix = 0;
     if (MDF_ANSI_STYLED(impl)) {
         if (mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
     }
