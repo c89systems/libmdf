@@ -11335,6 +11335,30 @@ static int test_ansi_nested_emphasis_edge_contract(void)
                                   "ansi link-label emphasis ignores delimiters inside code spans");
     capture_free(&cap);
 
+    {
+        static const char *const labels[] = {"[*a (**`b`**) c*](u)", "[_a (__`b`__) c_](u)",
+                                             "[*a (**``b``**) c*](u)", "[_a (__``b``__) c_](u)"};
+        size_t i;
+        int fragmented;
+
+        for (i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
+            for (fragmented = 0; fragmented <= 1; fragmented++) {
+                st = incremental_capture(&opts, labels[i], fragmented ? 1 : strlen(labels[i]), &cap);
+                fails += expect(st == MDF_OK, "nested link label around code renders");
+                fails += expect_output_equals(&cap, "a (b) c (u)\n", "both label styles close around code");
+                fails += expect_trace_matches_writes(&cap, "nested label with code matches trace");
+                capture_free(&cap);
+            }
+            opts.boring = 0;
+            st = render_capture(MDF_FORMAT_HTML, &opts, labels[i], 1, &cap);
+            fails += expect(st == MDF_OK && cap.out && strstr(cap.out, "<a href=\"u\">") &&
+                            strstr(cap.out, ">) c</span></a>") && !strstr(cap.out, ">*</span>"),
+                            "the HTML label closes after the enclosing emphasis");
+            capture_free(&cap);
+            opts.boring = 1;
+        }
+    }
+
     mdf_options_init(&opts);
     opts.ansi_mode = MDF_ANSI_ON;
     opts.boring = 1;

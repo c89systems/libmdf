@@ -2621,12 +2621,60 @@ int main(int argc, char **argv)
     fails += expect(st == MDF_OK && out != NULL, "html deck lazy blockquote separator render succeeds");
     fails += expect(out != NULL &&
                     count_substrings(out, "<section class=\"mdf-slide") == 2 &&
-                    strstr(out, "Quote") != NULL &&
-                    strstr(out, "After") != NULL &&
+                    strstr(out, "Quote --- After") != NULL &&
                     strstr(out, "Next") != NULL,
                     "html deck keeps lazy blockquote thematic-looking line on current slide");
     inst->string_free(inst, out);
     out = NULL;
+    {
+        static const struct {
+            const char *body;
+            int splits;
+        } cases[] = {
+            {"|a|\n|---|\n|b|", 1}, {"|a|\n|b|", 1}, {"|a|b|\n---|---\nc|d", 1},
+            {"  |a|\n  |---|\n  |b|", 0}, {"|a|\nplain", 0}, {"|a|b|\n|c|", 0}
+        };
+        size_t i;
+        int pad;
+
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            for (pad = 0; pad <= 3; pad++) {
+                char source[128];
+
+                sprintf(source, "- item\n%s\n%*s---\n# Next\n", cases[i].body, pad, "");
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out &&
+                                count_substrings(out, "<section class=\"mdf-slide") ==
+                                (pad < 2 || cases[i].splits ? 2u : 1u),
+                                "the confirmed table owner determines slide separator indentation");
+                inst->string_free(inst, out);
+                out = NULL;
+            }
+        }
+    }
+    {
+        static const char *const markers[] = {"```", "~~~~"};
+        static const char *const owners[] = {"", "> ", "> > ", "- item\n\n  > "};
+        size_t i;
+        size_t j;
+
+        for (i = 0; i < sizeof(markers) / sizeof(markers[0]); i++) {
+            for (j = 0; j < sizeof(owners) / sizeof(owners[0]); j++) {
+                char source[128];
+                const char *close;
+
+                close = strrchr(owners[j], '\n');
+                sprintf(source, "%s%stext\n**literal**\n---\n%s%s\n---\n# Next\n",
+                        owners[j], markers[i], close ? close + 1 : owners[j], markers[i]);
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out && strstr(out, "**literal**") &&
+                                count_substrings(out, "<section class=\"mdf-slide") == 2,
+                                "deck fences preserve code until the matching closer releases the next slide");
+                inst->string_free(inst, out);
+                out = NULL;
+            }
+        }
+    }
     inst->destroy(inst);
     inst = NULL;
 

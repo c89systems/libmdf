@@ -3698,7 +3698,7 @@ static mdf_status emit_fence_run(mdf_parser_impl *impl, mdf_renderer *renderer,
 static mdf_status replay_fence_tail(parse_state *ps, mdf_parser_impl *impl,
                                     mdf_renderer *renderer, mdf_sink *sink)
 {
-    static const char symbols[] = " \t`";
+    static const char padding[] = " \t";
     int record;
     mdf_status st;
 
@@ -3706,7 +3706,8 @@ static mdf_status replay_fence_tail(parse_state *ps, mdf_parser_impl *impl,
         if (fseek(impl->fence_tail, 0, SEEK_SET) != 0) return fence_tail_error(impl);
         while ((record = fgetc(impl->fence_tail)) != EOF) {
             if ((record >> 6) >= 3) return fence_tail_error(impl);
-            st = emit_fence_run(impl, renderer, sink, symbols[record >> 6], (record & 63) + 1);
+            st = emit_fence_run(impl, renderer, sink, (record >> 6) == 2 ? impl->fence_marker : padding[record >> 6],
+                                (record & 63) + 1);
             if (st != MDF_OK) return st;
         }
         if (ferror(impl->fence_tail)) return fence_tail_error(impl);
@@ -3780,12 +3781,15 @@ static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl
     return MDF_OK;
 }
 
-static int fence_prefix(const parse_state *ps, size_t start)
+static int fence_prefix(const parse_state *ps, size_t start, int deck)
 {
     size_t len;
+    const char *marker;
 
     len = ps->prefix_len - start;
-    if (!len || memcmp(ps->prefix + start, "```", len < 3 ? len : 3)) return 0;
+    if (!len) return 0;
+    marker = deck && ps->prefix[start] == '~' ? "~~~" : "```";
+    if (memcmp(ps->prefix + start, marker, len < 3 ? len : 3)) return 0;
     return len < 3 ? -1 : 1;
 }
 
@@ -4639,49 +4643,6 @@ static int list_task_prefix(const char *s, size_t len)
            (len < 3 || s[2] == ']') && (len < 4 || s[3] == ' ');
 }
 
-/* The deck already has the source line. Measure the same marker and
- * bounded padding that start_list_item and feed_decided consume. */
-static size_t mdf_list_prefix_width(const char *s, size_t len)
-{
-    int separator;
-    size_t content;
-    size_t extra;
-
-    separator = list_marker_prefix(s, len, 0);
-    if (separator <= 0) return 0;
-    content = (size_t)separator + 1;
-    if (content > 2) return content;
-    if (len - content >= 4 && list_task_prefix(s + content, 4)) return content + 4;
-    extra = 0;
-    while (extra < 4 && content + extra < len && s[content + extra] == ' ') extra++;
-    return content + extra;
-}
-
-/* A separator is slide content until a matching fence closes.
- * Keep the opening list's source indent fixed throughout the block. */
-static int deck_line_is_fence(const char *line, size_t len, size_t start, char *marker, size_t *run)
-{
-    size_t i;
-    char c;
-
-    if (start == len) return 0;
-    c = line[start];
-    if (*run ? c != *marker : (c != '`' && c != '~')) return 0;
-    i = start;
-    while (i < len && line[i] == c) i++;
-    if (!*run) {
-        if (i - start < 3) return 0;
-        *marker = c;
-        *run = i - start;
-        return 1;
-    }
-    if (i - start < *run) return 0;
-    while (i < len && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) i++;
-    if (i != len) return 0;
-    *run = 0;
-    return 1;
-}
-
 static int deck_thematic_break(const char *line, size_t len, size_t i)
 {
     size_t count;
@@ -4720,91 +4681,23 @@ static int heading_prefix(const char *s, size_t len, size_t i)
     return s[i] == ' ' ? (int)(i - start) : 0;
 }
 
-/* Deck separators also allow spaced thematic breaks and tilde fences.
- * Inspect just the source prefix. The active fence owns its exact quote
- * depth and list ancestry until a matching close, even on lines that
- * omit those prefixes. No slide body or rendered output is rescanned. */
-int mdf_deck_separator(mdf_deck_blocks *blocks, const char *line, size_t len)
+/* The HTML parser has consumed every preceding line. Its block state
+ * is authoritative, including list ownership changed by a table. */
+int mdf_deck_separator(const mdf *slide, const char *line, size_t len)
 {
+    const mdf_parser *parser;
+    mdf_parser_impl *impl;
     size_t i;
-    size_t quotes;
-    size_t indent;
-    size_t columns;
-    size_t level;
-    size_t width;
-    int block_start;
-    prefix_cursor cursor;
 
-    memset(&cursor, 0, sizeof(cursor));
-    i = quotes = columns = level = 0;
-    for (;;) {
-        while (i < len && (line[i] == ' ' || line[i] == '\t')) {
-            columns += line[i] == ' ' ? 1 : 4 - columns % 4;
-            advance_prefix(&cursor, line[i++]);
-        }
-        /* A blank preserves the list at this depth. Each explicit '>'
-         * has already selected its owner at the preceding depth. */
-        indent = 0;
-        while (level < blocks->depth && blocks->lists[level].quotes == quotes &&
-               (blocks->fence_len || i == len || blocks->lists[level].indent <= columns)) {
-            indent = blocks->lists[level++].indent;
-        }
-        block_start = i < len && mdf_fence_indent_allowed(columns, indent);
-        if (!block_start) break;
-        if (blocks->fence_len) {
-            if (quotes == blocks->fence_quotes) break;
-            if (line[i] != '>') return 0;
-        } else if (line[i] != '>' || (i + 1 < len && line[i + 1] != ' ' && line[i + 1] != '\t')) break;
-        advance_prefix(&cursor, line[i++]);
-        if (i < len && (line[i] == ' ' || line[i] == '\t')) advance_prefix(&cursor, line[i++]);
-        columns = cursor.extra;
-        quotes++;
-    }
-    if (!block_start) {
-        if (!blocks->fence_len) {
-            blocks->depth = level;
-            blocks->paragraph = DECK_BLOCK;
-        }
-        return 0;
-    }
-    if (deck_line_is_fence(line, len, i, &blocks->fence_marker, &blocks->fence_len)) {
-        blocks->depth = level;
-        blocks->fence_quotes = quotes;
-        blocks->paragraph = DECK_BLOCK;
-        return 0;
-    }
-    if (blocks->fence_len) return 0;
-    if (!quotes && !level && blocks->paragraph != DECK_QUOTED_TEXT && deck_thematic_break(line, len, i)) {
-        blocks->depth = 0;
-        blocks->paragraph = DECK_BLOCK;
-        return 1;
-    }
-    if ((quotes || !level) && heading_prefix(line, len, i) > 0) {
-        blocks->depth = level;
-        blocks->paragraph = DECK_BLOCK;
-        return 0;
-    }
-    width = mdf_list_prefix_width(line + i, len - i);
-    /* Only plain text inherits the current paragraph's list. A blank
-     * or a block opener selects its owner by indentation instead. */
-    if (!width && blocks->paragraph != DECK_BLOCK && level < blocks->depth) {
-        if (quotes) {
-            /* An explicit quote cannot skip a dedented parent list. */
-            if (blocks->lists[level].quotes == quotes) level = blocks->depth;
-        } else if (!level || !blocks->lists[blocks->depth - 1].quotes) {
-            /* Hanging text outside a quote resumes its outer item. */
-            level = blocks->depth;
-        }
-    }
-    blocks->depth = level;
-    if (quotes) blocks->paragraph = DECK_QUOTED_TEXT;
-    else if (width || columns || blocks->paragraph != DECK_QUOTED_TEXT) blocks->paragraph = DECK_TEXT;
-    if (width && level < MDF_MAX_LIST_DEPTH) {
-        blocks->lists[level].quotes = quotes;
-        blocks->lists[level].indent = columns + width;
-        blocks->depth++;
-    }
-    return 0;
+    i = 0;
+    while (i < len && i < 4 && line[i] == ' ') i++;
+    if (!deck_thematic_break(line, len, i)) return 0;
+    parser = slide ? ((mdf_impl *)slide->impl)->incremental_parser : NULL;
+    if (!parser) return 1;
+    impl = (mdf_parser_impl *)parser->impl;
+    if (impl->in_code_block || impl->in_chart_block ||
+        (impl->prev_quote_depth && !impl->pending_quote_blank_depth && !impl->in_indent_code)) return 0;
+    return !list_container(impl, 0, i)->content;
 }
 
 static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int final);
@@ -5184,7 +5077,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
         }
     }
     if (ps->fence_close_ticks > 0) {
-        if (!ps->fence_close_padding && c == '`') {
+        if (!ps->fence_close_padding && c == impl->fence_marker) {
             ps->fence_close_ticks++;
         } else if (ps->fence_close_ticks >= impl->fence_ticks && (c == ' ' || c == '\t')) {
             ps->fence_close_padding = 1;
@@ -5233,7 +5126,7 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
             }
             return MDF_OK;
         }
-        if (content > 0 && ps->prefix[content_start] == '`') {
+        if (content > 0 && ps->prefix[content_start] == impl->fence_marker) {
             ps->fence_close_ticks = 1;
             return MDF_OK;
         }
@@ -5333,7 +5226,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     /* Plain hanging text continues the item. In an explicit quote a
      * heading owns its line, while the list still owns its numbering. */
     hashes = final || indented || (!depth && list->content) ? 0 : heading_prefix(ps->prefix, ps->prefix_len, i);
-    opens_fence = final || indented ? 0 : fence_prefix(ps, i);
+    opens_fence = final || indented ? 0 : fence_prefix(ps, i, impl->deck_slide);
     /* After a blank quoted item the hanging indent belongs to text,
      * but a new list marker supplies its own. Keep the prefix together
      * until the marker probe has settled that choice. */
@@ -5371,6 +5264,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
      * markers. Only a block-level rule can interrupt a lazy quote.
      * Count the whole retained run, including a possible first bullet. */
     if (!final && !ps->quote_depth && marker_visual_indent < 4 &&
+        !(impl->deck_slide && impl->prev_quote_depth) &&
         (c == '-' || c == '*' || c == '_') && c == ps->prefix[i] &&
         !list_container(impl, 0, marker_visual_indent)->content) {
         ps->thematic_count = ps->prefix_len - i;
@@ -5393,6 +5287,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     if (opens_fence) {
         st = finish_block_paragraph(ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
+        impl->fence_marker = ps->prefix[i];
         ps->prefix_len = 0;
         ps->decided = 1;
         ps->mode = 7;
@@ -5461,7 +5356,7 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
     }
     if (ps->mode == 7) {
         if (c == '\n') return end_line(ps, impl, renderer, sink, 1);
-        if (impl->fence_info_len == 0 && c == '`') {
+        if (impl->fence_info_len == 0 && c == impl->fence_marker) {
             impl->fence_ticks++;
         } else if (impl->fence_info_len + 1 < sizeof(impl->fence_info)) {
             impl->fence_info[impl->fence_info_len++] = c;

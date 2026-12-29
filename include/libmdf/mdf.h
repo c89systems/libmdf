@@ -881,7 +881,8 @@ mdf_status mdf_finish(mdf *renderer, mdf_sink *sink);
 /**
  * Stream source to an explicit sink without materializing the full input. The
  * sink is borrowed only for this call and does not change a receiver binding.
- * HTML decks buffer one slide's Markdown and rendered body at a time.
+ * HTML decks buffer one source line and the current slide's rendered body
+ * after title and front matter detection.
  *
  * @param renderer Live receiver, owned by the caller.
  * @param source Borrowed input callbacks and context, valid until return.

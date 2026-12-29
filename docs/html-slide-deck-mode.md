@@ -91,10 +91,11 @@ Use the synchronous source-to-sink `render` API or materialized `render_cstr`.
 Decks reject manual tokens and incremental `feed`/`flush`/`finish_document`;
 `cmdf --incremental --deck` is also rejected.
 
-The renderer buffers one slide's Markdown and rendered body at a time. It then
-writes the slide, frees the rendered body and reuses the Markdown workspace.
-It does not collect the complete Markdown source. Slide-number placeholders
-are completed by the browser from the final slide count, without a source prepass.
+After title and front matter detection, the renderer feeds each source line
+to the slide’s HTML parser. A separator inside a list, a continuing quote,
+or a backtick or tilde fence stays on that slide. The renderer buffers the
+current slide’s HTML for heading placement, then writes and frees it.
+The browser fills slide-number placeholders from the final slide count.
 
 ## Viewing and navigation
 

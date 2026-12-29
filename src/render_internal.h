@@ -93,19 +93,7 @@ typedef struct html_bridge_sink {
     int boring;
 } html_bridge_sink;
 
-typedef struct mdf_deck_blocks {
-    struct {
-        size_t quotes;
-        size_t indent;
-    } lists[MDF_MAX_LIST_DEPTH];
-    size_t depth;
-    size_t fence_quotes;
-    size_t fence_len;
-    char fence_marker;
-    enum { DECK_BLOCK, DECK_TEXT, DECK_QUOTED_TEXT } paragraph;
-} mdf_deck_blocks;
-
-int mdf_deck_separator(mdf_deck_blocks *blocks, const char *line, size_t len);
+int mdf_deck_separator(const mdf *slide, const char *line, size_t len);
 int render_token_is_text(mdf_token_type t);
 mdf_status render_emit(mdf_renderer *renderer, mdf_sink *sink, mdf_token_type type, const char *text, size_t len, int level);
 mdf_status mdf_renderer_fail_session(mdf_renderer *self, mdf_status st, const char *msg);

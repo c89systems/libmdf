@@ -6922,7 +6922,9 @@ static int inline_emphasis_span_at(mdf_impl *impl, const char *text, size_t text
                    inline_emphasis_can_open(text, text_len, i, run_len);
         can_close = !inline_delimiter_is_escaped(text, i) &&
                     inline_emphasis_can_close(text, text_len, i, run_len);
-        if (run_len > delim_len && can_open && !can_close &&
+        /* A longer run between a parenthesis and inline code can
+         * flank both ways. Prefer a complete inner pair. */
+        if (run_len > delim_len && can_open && (!can_close || run_len <= 3) &&
             nesting < ANSI_LINK_LABEL_MAX_NESTING) {
             const char *nested_inner;
             const char *nested_rest;
@@ -6937,7 +6939,7 @@ static int inline_emphasis_span_at(mdf_impl *impl, const char *text, size_t text
                                         &nested_rest, &nested_rest_len,
                                         &nested_style, &nested_literal_prefix_len,
                                         &nested_no_closer,
-                                        nesting + 1)) {
+                                        nesting + 1) && (!can_close || !nested_literal_prefix_len)) {
                 i = (size_t)(nested_rest - text);
                 continue;
             }

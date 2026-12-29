@@ -342,21 +342,10 @@ typedef struct deck_string {
 typedef struct deck_slide {
     char *html;
     size_t html_len;
-    size_t html_cap;
 } deck_slide;
 
-typedef struct deck_slice {
-    const char *src;
-    size_t len;
-} deck_slice;
-
-typedef struct deck_slice_source {
-    const char *src;
-    size_t len;
-    size_t off;
-} deck_slice_source;
-
 typedef struct deck_slide_sink {
+    mdf *renderer;
     deck_string html;
     int oom;
 } deck_slide_sink;
@@ -418,25 +407,6 @@ static void deck_string_dispose(deck_string *s)
     s->buf = NULL;
     s->len = 0;
     s->cap = 0;
-}
-
-static size_t deck_slice_source_read(void *userdata, char *dst, size_t cap, int *err)
-{
-    deck_slice_source *src;
-    size_t n;
-
-    (void)err;
-    src = (deck_slice_source *)userdata;
-    if (src->off >= src->len) {
-        return 0;
-    }
-    n = src->len - src->off;
-    if (n > cap) {
-        n = cap;
-    }
-    memcpy(dst, src->src + src->off, n);
-    src->off += n;
-    return n;
 }
 
 static int deck_slide_sink_write(void *userdata, const char *src, size_t len)
@@ -1145,55 +1115,6 @@ static int deck_extract_front_matter_options(mdf_allocator *allocator,
     return 0;
 }
 
-static int deck_render_write_slide(mdf_renderer *self,
-                                   mdf **html_io,
-                                   const mdf_options *opts,
-                                   mdf_sink *sink,
-                                   deck_string *markdown,
-                                   int *shell_open,
-                                   size_t *slide_index);
-
-static int deck_replay_pending_front_matter(mdf_renderer *self,
-                                            deck_string *pending,
-                                            deck_string *markdown)
-{
-    if (pending->len > 0 &&
-        deck_string_append(markdown, pending->buf, pending->len) != 0) {
-        mdf_set_error(self, "out of memory");
-        return -1;
-    }
-    pending->len = 0;
-    if (pending->buf != NULL) {
-        pending->buf[0] = '\0';
-    }
-    return 0;
-}
-
-static int deck_replay_pending_front_matter_body(mdf_renderer *self,
-                                                 deck_string *pending,
-                                                 deck_string *markdown)
-{
-    size_t off;
-
-    off = 0;
-    while (off < pending->len && pending->buf[off] != '\n') {
-        off++;
-    }
-    if (off < pending->len) {
-        off++;
-    }
-    if (off < pending->len &&
-        deck_string_append(markdown, pending->buf + off, pending->len - off) != 0) {
-        mdf_set_error(self, "out of memory");
-        return -1;
-    }
-    pending->len = 0;
-    if (pending->buf != NULL) {
-        pending->buf[0] = '\0';
-    }
-    return 0;
-}
-
 static const char *deck_transition_name(mdf_deck_transition transition)
 {
     switch (transition) {
@@ -1213,109 +1134,78 @@ static int deck_write_shell_start(mdf_renderer *self,
                                   mdf_sink *sink);
 static int deck_write_slide(mdf_renderer *self, const mdf_options *opts, mdf_sink *sink, const deck_slide *slide, size_t index);
 
-static int deck_render_slide(mdf_renderer *self,
-                             mdf **html_io,
-                             const mdf_options *opts,
-                             const deck_slice *slice,
-                             deck_slide *slide)
+/* Feed each source line to the same parser that renders the slide.
+ * Only rendered HTML needs random access for header extraction. */
+static mdf_status deck_slide_input(mdf_renderer *self, deck_slide_sink *slide,
+                                    const mdf_options *opts, const char *data, size_t len)
 {
-    mdf *html;
-    mdf_options html_opts;
-    mdf_status st;
-    mdf_allocator *allocator;
-    deck_slice_source src_data;
-    mdf_source src;
-    deck_slide_sink sink_data;
     mdf_sink sink;
+    mdf_status st;
+    const char *err;
 
-    allocator = &((mdf_impl *)self->impl)->allocator;
-    html = *html_io;
-    if (html == NULL) {
+    if (!slide->renderer) {
+        mdf_options html_opts;
+        mdf_impl *impl;
+
         html_opts = *opts;
         html_opts.html_dump_font = 0;
         html_opts.html_dump_font_force = 0;
-        st = mdf_create(MDF_FORMAT_HTML, &html_opts, &html);
+        st = mdf_create(MDF_FORMAT_HTML, &html_opts, &slide->renderer);
         if (st != MDF_OK) {
             mdf_set_error(self, st == MDF_ERROR_NOMEM ? "out of memory" : "deck slide HTML renderer creation failed");
-            return -1;
+            return st;
         }
-        ((mdf_impl *)html->impl)->html_links_blank = 1;
-        ((mdf_impl *)html->impl)->html_fragment = 1;
-        st = mdf_set_html_title(html, "mdf");
+        impl = (mdf_impl *)slide->renderer->impl;
+        impl->html_links_blank = 1;
+        impl->html_fragment = 1;
+        st = mdf_set_html_title(slide->renderer, "mdf");
         if (st != MDF_OK) {
-            html->destroy(html);
-            mdf_set_error(self, st == MDF_ERROR_NOMEM ? "out of memory" : "deck slide HTML title setup failed");
-            return -1;
+            mdf_set_error(self, "deck slide HTML title setup failed");
+            return st;
         }
-        *html_io = html;
     }
-    memset(&src_data, 0, sizeof(src_data));
-    src_data.src = slice->src;
-    src_data.len = slice->len;
-    src.userdata = &src_data;
-    src.read = deck_slice_source_read;
-    memset(&sink_data, 0, sizeof(sink_data));
-    sink_data.html.allocator = allocator;
-    sink.userdata = &sink_data;
+    sink.userdata = slide;
     sink.write = deck_slide_sink_write;
-    st = mdf_render(html, &src, &sink);
-    if (st != MDF_OK) {
-        const char *err;
-
-        err = html->error(html);
-        deck_string_dispose(&sink_data.html);
-        if (sink_data.oom) {
-            mdf_set_error(self, "out of memory");
-            return -1;
-        }
-        mdf_set_error(self, err != NULL && err[0] != '\0' ? err : "deck slide HTML render failed");
-        return -1;
+    st = data ? mdf_feed(slide->renderer, data, len, &sink) : mdf_finish_document(slide->renderer, &sink);
+    if (st == MDF_OK) return st;
+    err = slide->renderer->error(slide->renderer);
+    if (slide->oom || st == MDF_ERROR_NOMEM) {
+        mdf_set_error(self, "out of memory");
+        return MDF_ERROR_NOMEM;
     }
-    slide->html = sink_data.html.buf;
-    slide->html_len = sink_data.html.len;
-    slide->html_cap = sink_data.html.cap;
-    return 0;
+    mdf_set_error(self, err && *err ? err : "deck slide HTML render failed");
+    return st;
 }
 
-static int deck_render_write_slide(mdf_renderer *self,
-                                   mdf **html_io,
-                                   const mdf_options *opts,
-                                   mdf_sink *sink,
-                                   deck_string *markdown,
-                                   int *shell_open,
-                                   size_t *slide_index)
+static mdf_status deck_render_write_slide(mdf_renderer *self, deck_slide_sink *input,
+                                           const mdf_options *opts, mdf_sink *sink, size_t *slide_index)
 {
-    mdf_impl *impl;
     deck_slide slide;
-    deck_slice slice;
+    mdf_status st;
 
-    impl = (mdf_impl *)self->impl;
-    memset(&slide, 0, sizeof(slide));
-    slice.src = markdown->buf != NULL ? markdown->buf : "";
-    slice.len = markdown->len;
-    if (deck_render_slide(self, html_io, opts, &slice, &slide) != 0) {
-        return -1;
-    }
-    if (!*shell_open) {
-        if (deck_write_shell_start(self, *html_io, opts, sink) != 0) {
-            mdf_free_mem(&impl->allocator, slide.html, slide.html_cap);
-            mdf_set_error(self, "sink write failed");
-            return -1;
-        }
-        *shell_open = 1;
-    }
-    if (deck_write_slide(self, opts, sink, &slide, *slide_index) != 0) {
-        mdf_free_mem(&impl->allocator, slide.html, slide.html_cap);
+    st = deck_slide_input(self, input, opts, NULL, 0);
+    if (st != MDF_OK) return st;
+    slide.html = input->html.buf;
+    slide.html_len = input->html.len;
+    if ((!*slide_index && deck_write_shell_start(self, input->renderer, opts, sink) != 0) ||
+        deck_write_slide(self, opts, sink, &slide, *slide_index) != 0) {
         mdf_set_error(self, "sink write failed");
-        return -1;
+        return MDF_ERROR_IO;
     }
-    *slide_index += 1;
-    mdf_free_mem(&impl->allocator, slide.html, slide.html_cap);
-    markdown->len = 0;
-    if (markdown->buf != NULL) {
-        markdown->buf[0] = '\0';
-    }
-    return 0;
+    (*slide_index)++;
+    deck_string_dispose(&input->html);
+    return mdf_begin_document(input->renderer);
+}
+
+static mdf_status deck_front_matter_body(mdf_renderer *self, deck_slide_sink *input,
+                                          const mdf_options *opts, const deck_string *pending)
+{
+    size_t off;
+
+    off = 0;
+    while (off < pending->len && pending->buf[off++] != '\n') {}
+    if (off == pending->len) return MDF_OK;
+    return deck_slide_input(self, input, opts, pending->buf + off, pending->len - off);
 }
 
 static int deck_write_number(mdf_sink *sink, size_t value, size_t width)
@@ -1702,34 +1592,29 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
 {
     mdf_impl *impl;
     deck_source_reader reader;
-    deck_string slide_markdown;
+    deck_slide_sink input;
     deck_string line;
     deck_string front_matter;
     char *front_theme;
     size_t front_theme_cap;
-    mdf *html_renderer;
     mdf_options html_opts;
     mdf_status status;
     int line_no;
-    int pending_front_matter;
     int in_front_matter;
     int front_matter_has_key;
-    mdf_deck_blocks blocks;
-    int shell_open;
     size_t slide_index;
 
     impl = (mdf_impl *)self->impl;
     memset(&reader, 0, sizeof(reader));
     reader.source = source;
-    memset(&slide_markdown, 0, sizeof(slide_markdown));
-    slide_markdown.allocator = &impl->allocator;
+    memset(&input, 0, sizeof(input));
+    input.html.allocator = &impl->allocator;
     memset(&line, 0, sizeof(line));
     line.allocator = &impl->allocator;
     memset(&front_matter, 0, sizeof(front_matter));
     front_matter.allocator = &impl->allocator;
     front_theme = NULL;
     front_theme_cap = 0;
-    html_renderer = NULL;
     status = MDF_OK;
     html_opts = impl->opts;
     /* Font URI option strings are caller-owned.  The outer renderer resolved
@@ -1741,11 +1626,8 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
     html_opts.allocator = impl->user_allocator;
     memset(&html_opts.emission_buffer, 0, sizeof(html_opts.emission_buffer));
     line_no = 0;
-    pending_front_matter = 0;
     in_front_matter = 0;
     front_matter_has_key = 0;
-    memset(&blocks, 0, sizeof(blocks));
-    shell_open = 0;
     slide_index = 0;
     for (;;) {
         int rc;
@@ -1763,7 +1645,6 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
         line_no++;
         content_len = deck_line_content_len(line.buf, line.len);
         if (line_no == 1 && deck_front_matter_closing_line(line.buf, content_len)) {
-            pending_front_matter = 1;
             in_front_matter = 1;
             front_matter_has_key = 0;
             if (deck_string_append(&front_matter, line.buf, line.len) != 0) {
@@ -1784,12 +1665,9 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
                     goto done;
                 }
                 if (!front_matter_has_key) {
-                    if (deck_replay_pending_front_matter(self, &front_matter, &slide_markdown) != 0) {
-                        status = MDF_ERROR_NOMEM;
-                        goto done;
-                    }
+                    status = deck_slide_input(self, &input, &html_opts, front_matter.buf, front_matter.len);
+                    if (status != MDF_OK) goto done;
                     in_front_matter = 0;
-                    pending_front_matter = 0;
                     front_matter_has_key = 0;
                     continue;
                 }
@@ -1810,7 +1688,6 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
                     html_opts.theme_name = front_theme;
                 }
                 in_front_matter = 0;
-                pending_front_matter = 0;
                 front_matter_has_key = 0;
                 front_matter.len = 0;
                 if (front_matter.buf != NULL) {
@@ -1835,81 +1712,27 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
                     continue;
                 }
             }
-            if (in_front_matter) {
-                if (deck_render_write_slide(self,
-                                            &html_renderer,
-                                            &html_opts,
-                                            sink,
-                                            &slide_markdown,
-                                            &shell_open,
-                                            &slide_index) != 0) {
-                    status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
-                    goto done;
-                }
-                if (deck_replay_pending_front_matter_body(self, &front_matter, &slide_markdown) != 0) {
-                    status = MDF_ERROR_NOMEM;
-                    goto done;
-                }
-                in_front_matter = 0;
-                pending_front_matter = 0;
-                front_matter_has_key = 0;
-            }
+            status = deck_render_write_slide(self, &input, &html_opts, sink, &slide_index);
+            if (status != MDF_OK) goto done;
+            status = deck_front_matter_body(self, &input, &html_opts, &front_matter);
+            if (status != MDF_OK) goto done;
+            in_front_matter = 0;
         }
-        if (mdf_deck_separator(&blocks, line.buf, content_len)) {
-            if (deck_render_write_slide(self, &html_renderer, &html_opts, sink, &slide_markdown,
-                                        &shell_open, &slide_index) != 0) {
-                status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
-                goto done;
-            }
-            continue;
+        if (mdf_deck_separator(input.renderer, line.buf, content_len)) {
+            status = deck_render_write_slide(self, &input, &html_opts, sink, &slide_index);
+        } else {
+            status = deck_slide_input(self, &input, &html_opts, line.buf, line.len);
         }
-        if (deck_string_append(&slide_markdown, line.buf, line.len) != 0) {
-            mdf_set_error(self, "out of memory");
-            status = MDF_ERROR_NOMEM;
-            goto done;
-        }
+        if (status != MDF_OK) goto done;
     }
-    if (pending_front_matter && front_matter.len > 0) {
-        if (deck_render_write_slide(self,
-                                    &html_renderer,
-                                    &html_opts,
-                                    sink,
-                                    &slide_markdown,
-                                    &shell_open,
-                                    &slide_index) != 0) {
-            status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
-            goto done;
-        }
-        if (deck_replay_pending_front_matter_body(self, &front_matter, &slide_markdown) != 0) {
-            status = MDF_ERROR_NOMEM;
-            goto done;
-        }
-        pending_front_matter = 0;
-        in_front_matter = 0;
-        front_matter_has_key = 0;
+    if (in_front_matter) {
+        status = deck_render_write_slide(self, &input, &html_opts, sink, &slide_index);
+        if (status != MDF_OK) goto done;
+        status = deck_front_matter_body(self, &input, &html_opts, &front_matter);
+        if (status != MDF_OK) goto done;
     }
-    if (deck_render_write_slide(self,
-                                &html_renderer,
-                                &html_opts,
-                                sink,
-                                &slide_markdown,
-                                &shell_open,
-                                &slide_index) != 0) {
-        status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
-        goto done;
-    }
-    if (slide_index == 0) {
-        if (deck_render_write_slide(self,
-                                    &html_renderer,
-                                    &html_opts,
-                                    sink,
-                                    &slide_markdown,
-                                    &shell_open,
-                                    &slide_index) != 0) {
-            status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
-            goto done;
-        }
-    }
+    status = deck_render_write_slide(self, &input, &html_opts, sink, &slide_index);
+    if (status != MDF_OK) goto done;
     if (deck_write_shell_end(sink) != 0) {
         mdf_set_error(self, "sink write failed");
         status = MDF_ERROR_IO;
@@ -1917,13 +1740,11 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
     }
 
 done:
-    if (html_renderer != NULL) {
-        html_renderer->destroy(html_renderer);
-    }
+    if (input.renderer) input.renderer->destroy(input.renderer);
     mdf_free_mem(&impl->allocator, front_theme, front_theme_cap);
     deck_string_dispose(&front_matter);
     deck_string_dispose(&line);
-    deck_string_dispose(&slide_markdown);
+    deck_string_dispose(&input.html);
     return status;
 }
 
@@ -2702,7 +2523,10 @@ static mdf_status mdf_incremental_start(mdf *renderer, mdf_sink *sink)
         impl->incremental_state = MDF_INCREMENTAL_FAILED;
         return st;
     }
-    mdf_parser_enable_incremental_limits(impl->incremental_parser);
+    /* Deck slides use the synchronous source contract, even though
+     * the private HTML receiver consumes one source line at a time. */
+    if (impl->html_fragment) ((mdf_parser_impl *)impl->incremental_parser->impl)->deck_slide = 1;
+    else mdf_parser_enable_incremental_limits(impl->incremental_parser);
     impl->incremental_state = MDF_INCREMENTAL_ACTIVE;
     return MDF_OK;
 }

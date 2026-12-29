@@ -117,9 +117,11 @@ Keep only the resolved configuration for rendering.
 ### Decks
 
 A deck is a synchronous source feature.
-One slide needs both its Markdown
-and its rendered HTML for slide layout.
+The slide renderer consumes one source line at a time.
+The active parser supplies list, quote, table and fence ownership
+before the next line can separate slides.
 A slide separator inside code is literal.
+Keep the rendered HTML of the current slide for layout.
 A slide heading can include nested spans and anchors.
 
 Find the matching closing span of the outer heading
