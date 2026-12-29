@@ -4079,15 +4079,30 @@ static int ansi_file_pattern_prefix(unsigned long cp)
     return cp == '/' || cp == '_' || cp == ']';
 }
 
-/* Only a numeric operand or file prefix makes a star ambiguous.
- * A digit in v2 is part of a name, so *v2* can close immediately.
- * Capture this before any style transition empties the word. */
+/* Storage stops growing at the word limit. Lexical decisions still
+ * use the immediately preceding input, including a discarded suffix. */
+static const unsigned char *ansi_word_lexical_tail(const mdf_word_storage *word)
+{
+    return word->truncated ? word->discarded_tail : word->tail;
+}
+
+static char ansi_word_previous(const mdf_word_storage *word)
+{
+    return (char)ansi_word_lexical_tail(word)[3];
+}
+
+/* Only source text can supply an operand or a filename prefix.
+ * After an inline item the cursor may end on a label, a generated
+ * destination or a code glyph. None belong to this lexical word. */
 static char ansi_star_left(mdf_impl *impl)
 {
+    const mdf_word_storage *word;
     char prev;
 
-    prev = ansi_inline_previous(impl);
-    if (ascii_is_digit_char(prev) && ansi_emphasis_payload(impl)->identifier) return 0;
+    word = ansi_emphasis_payload(impl);
+    if (!word->len && !word->truncated) return 0;
+    prev = ansi_word_previous(word);
+    if (ascii_is_digit_char(prev) && word->identifier) return 0;
     return prev;
 }
 
@@ -4221,18 +4236,6 @@ int ansi_resolve_before_block(mdf_impl *impl, mdf_sink *sink)
         return ansi_flush_word(impl, sink);
     }
     return 0;
-}
-
-/* Storage stops growing at the word limit. Lexical decisions still
- * use the immediately preceding input, including a discarded suffix. */
-static const unsigned char *ansi_word_lexical_tail(const mdf_word_storage *word)
-{
-    return word->truncated ? word->discarded_tail : word->tail;
-}
-
-static char ansi_word_previous(const mdf_word_storage *word)
-{
-    return (char)ansi_word_lexical_tail(word)[3];
 }
 
 static int ansi_word_ends_sentence(const mdf_word_storage *word)
@@ -8985,7 +8988,7 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
      * lexical meaning whether it could open or close another style. */
     if (marker == '*' && impl->inline_emph_nested_delim == '_' && impl->inline_emph_nested_count) {
         impl->ansi_emph_marker_pending = 0;
-        if (ansi_literal_star(ansi_emphasis_previous_codepoint(impl), next)) {
+        if (ansi_literal_star(ansi_star_left(impl), next)) {
             if (marker != impl->inline_emph_delim && MDF_ANSI_STYLED(impl)) {
                 impl->ansi_pending_style_reset = 1;
                 if (ansi_resume_outer_style(impl, NULL) != 0) return -1;
@@ -10133,7 +10136,7 @@ reprocess_inline_char:
             if (c == '.' && !impl->inline_emph_nested_delim && impl->inline_emph_delim == '*' &&
                 ((impl->inline_emph_count == 1 && impl->ansi_emph_marker_pending == '*') ||
                  (impl->inline_emph_count == 3 && !impl->ansi_emph_marker_pending && impl->inline_emph_close_count == 1)) &&
-                ansi_file_pattern_prefix((unsigned char)ansi_inline_previous(impl))) {
+                ansi_file_pattern_prefix((unsigned char)ansi_star_left(impl))) {
                 impl->ansi_emph_marker_pending = '.';
                 break;
             }
@@ -10209,7 +10212,7 @@ reprocess_inline_char:
                     break;
                 }
                 if (c == '.' && ((impl->inline_emph_nested_delim == '*' && impl->inline_emph_nested_close_count == 1 &&
-                                  ansi_file_pattern_prefix((unsigned char)ansi_inline_previous(impl))) ||
+                                  ansi_file_pattern_prefix((unsigned char)ansi_star_left(impl))) ||
                                  (!impl->inline_emph_nested_count && impl->inline_emph_delim == '*' &&
                                   impl->inline_emph_close_count == 1 && impl->inline_emph_count == 1))) {
                     impl->ansi_emph_marker_pending = '.';

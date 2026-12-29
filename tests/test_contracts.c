@@ -1904,6 +1904,19 @@ static int test_line_boundaries(void)
                 check_line_boundary(&opts, "**dir** //app/*name*", "dir //app/*name*\n") ||
                 check_line_boundary(&opts, "**dir**\302\240//app/*name*", "dir\302\240//app/*name*\n") ||
                 check_line_boundary(&opts, "*dir*\342\200\203www.site/*file*", "dir\342\200\203www.site/*file*\n")) return 1;
+            for (n = 0; n <= 1; n++) {
+                mdf_options links;
+
+                links = opts;
+                links.osc8 = (int)n;
+                if (check_line_boundary(&links, "*See [guide](url)*2nd edition",
+                                        n && styled ? "See guide2nd edition\n" : "See guide (url)2nd edition\n") ||
+                    check_line_boundary(&links, "*See [guide2](url)*2nd edition",
+                                        n && styled ? "See guide22nd edition\n" : "See guide2 (url)2nd edition\n") ||
+                    check_line_boundary(&links, "*See <https://x/2>*2nd edition", "See https://x/22nd edition\n") ||
+                    check_line_boundary(&links, "*See <https://x/>*.txt after", "See https://x/.txt after\n") ||
+                    check_line_boundary(&links, "*See `code2`*2nd edition", "See code22nd edition\n")) return 1;
+            }
             if (check_nested_boundaries(&opts) || check_list_block_boundaries(&opts) ||
                 check_indented_quote_boundaries(&opts) ||
                 check_line_boundary(&opts, "*Use _*. next", "Use _. next\n") ||
