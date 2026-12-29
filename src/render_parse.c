@@ -4641,16 +4641,16 @@ static int list_task_prefix(const char *s, size_t len)
 
 /* The deck already has the source line. Measure the same marker and
  * bounded padding that start_list_item and feed_decided consume. */
-size_t mdf_list_content_indent(const char *s, size_t len, size_t start)
+size_t mdf_list_prefix_width(const char *s, size_t len)
 {
     int separator;
     size_t content;
     size_t extra;
 
-    separator = list_marker_prefix(s, len, start);
+    separator = list_marker_prefix(s, len, 0);
     if (separator <= 0) return 0;
     content = (size_t)separator + 1;
-    if (content > start + 2) return content;
+    if (content > 2) return content;
     if (len - content >= 4 && list_task_prefix(s + content, 4)) return content + 4;
     extra = 0;
     while (extra < 4 && content + extra < len && s[content + extra] == ' ') extra++;

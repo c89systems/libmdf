@@ -60,7 +60,7 @@ int ansi_inline_append(mdf_impl *impl, char **buf, size_t *len, size_t *cap, con
     if (buf == &impl->word.data) {
         if (impl->inline_emph_pending && !impl->inline_emph_after_word)
             return mdf_word_append_after(impl, &impl->word,
-                                         impl->emph_word.truncated ? ansi_word_limit(impl) : impl->emph_word.len, src, n);
+                                         impl->emph_word.truncated ? ansi_word_limit(impl) : impl->word.emitted + impl->emph_word.len, src, n);
         return mdf_word_append(impl, &impl->word, src, n);
     }
     if (buf == &impl->emph_word.data) {
@@ -9676,6 +9676,23 @@ static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim)
     ansi_clear_nested_emphasis(impl);
 }
 
+/* The opening punctuation starts a new lexical span, but its visible
+ * bytes still count toward the same word, escaped or otherwise. */
+static int ansi_begin_after_opener(mdf_impl *impl, mdf_sink *sink, char marker)
+{
+    size_t charged;
+    int paren;
+
+    paren = ansi_word_previous(&impl->word) == '(';
+    charged = ansi_word_charge(impl);
+    if (ansi_flush_word(impl, sink) != 0) return -1;
+    ansi_begin_inline_emphasis(impl, marker);
+    ansi_carry_word_charge(impl, charged);
+    impl->inline_emph_parenthesized = paren;
+    impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
+    return 0;
+}
+
 static void ansi_begin_inline_entity(mdf_impl *impl)
 {
     impl->inline_mode = ANSI_ENTITY;
@@ -10014,17 +10031,8 @@ reprocess_inline_char:
                 }
                 if (ansi_write_visible_char(impl, sink, '(') != 0) return -1;
                 if ((c == '*' || c == '_') && !ansi_word_in_url(&impl->word)) {
-                    size_t charged;
-
                     impl->inline_outer_paren_candidate = 0;
-                    charged = ansi_word_charge(impl);
-                    if (ansi_flush_word(impl, sink) != 0) return -1;
-                    /* The parenthesis consumes storage but starts a
-                     * fresh lexical span, including any nested style. */
-                    ansi_begin_inline_emphasis(impl, c);
-                    ansi_carry_word_charge(impl, charged);
-                    impl->inline_emph_parenthesized = 1;
-                    impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
+                    if (ansi_begin_after_opener(impl, sink, c) != 0) return -1;
                     break;
                 }
                 impl->inline_outer_paren_candidate = 0;
@@ -10084,10 +10092,11 @@ reprocess_inline_char:
                 impl->ansi_literal_marker_run = c;
             } else if (c == '*' || c == '_') {
                 if (ansi_word_is_opening_punct_only(impl, &impl->word)) {
-                    if (ansi_flush_word(impl, sink) != 0) return -1;
+                    if (ansi_begin_after_opener(impl, sink, c) != 0) return -1;
+                } else {
+                    ansi_begin_inline_emphasis(impl, c);
+                    if (after_punctuation) impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
                 }
-                ansi_begin_inline_emphasis(impl, c);
-                if (after_punctuation) impl->ansi_emph_left = ANSI_EMPH_LEFT_PUNCT;
             } else if (c == '&') {
                 ansi_begin_inline_entity(impl);
             } else if (c == '<') {

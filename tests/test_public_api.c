@@ -2433,24 +2433,31 @@ int main(int argc, char **argv)
                     "html deck splits thematic separators including indentation but not fenced quoted list indented-code or chart-fence content");
     inst->string_free(inst, out);
     {
-        static const char *const items[] = {
-            "- item", "1. item", "100. item", "- [x] task", "* [ ] todo", "+ [X] done",
-            "-     padded", "- [x]literal", "1. [x] text", "- parent\n  - [x] child"
+        static const struct {
+            const char *text;
+            int indent;
+            int parent;
+        } items[] = {
+            {"- item", 2, 0}, {"1. item", 3, 0}, {"100. item", 5, 0},
+            {"- [x] task", 6, 0}, {"* [ ] todo", 6, 0}, {"+ [X] done", 6, 0},
+            {"-     padded", 6, 0}, {"- [x]literal", 2, 0}, {"1. [x] text", 3, 0},
+            {"- parent\n  - [x] child", 8, 2}, {"- parent\n\t- child", 6, 2},
+            {"- parent\n    - child", 6, 2}, {"- parent\n \t1. child", 7, 2},
+            {"- parent\n\t- [ ] child", 10, 2}
         };
-        static const int indents[] = {2, 3, 5, 6, 6, 6, 6, 2, 3, 8};
         size_t item;
         int pad;
 
         for (item = 0; item < sizeof(items) / sizeof(items[0]); item++) {
             /* An unclosed fence owns the separator. An indented code
              * line that only looks like a fence ends before it. */
-            for (pad = 4; pad <= 12; pad++) {
+            for (pad = 4; pad <= 14; pad++) {
                 char source[192];
                 int opens;
 
-                opens = pad >= indents[item] && pad < indents[item] + 4;
-                if (indents[item] == 8 && pad < 6) opens = 1; /* parent item */
-                sprintf(source, "%s\n\n%*s```\n\n---\n\n# Next\n", items[item], pad, "");
+                opens = pad >= items[item].indent && pad < items[item].indent + 4;
+                if (pad < items[item].indent) opens = pad < items[item].parent + 4;
+                sprintf(source, "%s\n\n%*s```\n\n---\n\n# Next\n", items[item].text, pad, "");
                 out = NULL;
                 st = inst->render_cstr(inst, source, &out);
                 fails += expect(st == MDF_OK && out &&
@@ -2461,12 +2468,12 @@ int main(int argc, char **argv)
             for (pad = 0; pad <= 5; pad++) {
                 char source[192];
 
-                if (pad == 5 && indents[item] > 5) continue;
+                if (pad == 5 && items[item].indent > 5) continue;
                 if (pad == 5) {
-                    sprintf(source, "%s\n%*s~~~text\n---\n\t ~~~\n---\n# Next\n", items[item], indents[item], "");
+                    sprintf(source, "%s\n%*s~~~text\n---\n\t ~~~\n---\n# Next\n", items[item].text, items[item].indent, "");
                 } else {
                     sprintf(source, "%s\n%*s```text\n---\n%*s```\n---\n# Next\n",
-                            items[item], indents[item], "", indents[item] + pad, "");
+                            items[item].text, items[item].indent, "", items[item].indent + pad, "");
                 }
                 out = NULL;
                 st = inst->render_cstr(inst, source, &out);

@@ -95,7 +95,7 @@ typedef struct html_bridge_sink {
 
 size_t mdf_indent_bytes(const char *s, size_t len, size_t limit, size_t *cols);
 int mdf_fence_indent_allowed(size_t spaces, size_t list_indent);
-size_t mdf_list_content_indent(const char *s, size_t len, size_t start);
+size_t mdf_list_prefix_width(const char *s, size_t len);
 int render_token_is_text(mdf_token_type t);
 mdf_status render_emit(mdf_renderer *renderer, mdf_sink *sink, mdf_token_type type, const char *text, size_t len, int level);
 mdf_status mdf_renderer_fail_session(mdf_renderer *self, mdf_status st, const char *msg);

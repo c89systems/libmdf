@@ -1942,10 +1942,11 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
                 }
                 continue;
             } else if (columns < indents[depth] + 4) {
-                size_t content;
+                size_t width;
 
-                content = mdf_list_content_indent(line.buf, content_len, start);
-                if (content && depth < MDF_MAX_LIST_DEPTH) indents[++depth] = content;
+                /* Start is a byte offset. Only columns include tab expansion. */
+                width = mdf_list_prefix_width(line.buf + start, content_len - start);
+                if (width && depth < MDF_MAX_LIST_DEPTH) indents[++depth] = columns + width;
                 if (line.buf[start] == '>') blockquote_lazy_active = 1;
             }
         }

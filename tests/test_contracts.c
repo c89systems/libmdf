@@ -5124,6 +5124,9 @@ static int test_styled_word_limits(mdf_options opts, const char *markdown, const
         fails += expect(mdf_set_word_buffer(inst, limit, 1) == MDF_OK, "cut inside a word");
         fails += feed_bytewise(inst, &sink, &cap, markdown);
         fails += feed_checked_byte(inst, &sink, &cap, " ");
+        if (cap.out_len != kept || memcmp(cap.out, visible, kept))
+            fprintf(stderr, "limit %lu expected %.*s got %.*s\n", (unsigned long)limit, (int)kept, visible,
+                    (int)cap.out_len, cap.out ? cap.out : "");
         fails += expect(cap.out_len == kept && !memcmp(cap.out, visible, kept), markdown);
         fails += feed_bytewise(inst, &sink, &cap, "x ");
         fails += expect(cap.out_len == kept + 2 && !memcmp(cap.out + kept, " x", 2), markdown);
@@ -5244,6 +5247,11 @@ static int test_url_span_placements(void)
     fails += test_styled_word_limits(opts, "*abc*([x]z", "abc([x]z");
     fails += test_styled_word_limits(opts, "*abc*{xyz}*ok*", "abc{xyz}ok");
     fails += test_styled_word_limits(opts, "(**_hi_**)", "(hi)");
+    fails += test_styled_word_limits(opts, "(*abcd*)", "(abcd)");
+    fails += test_styled_word_limits(opts, "\\(*abcd*)", "(abcd)");
+    fails += test_styled_word_limits(opts, "\\[**abcd**]", "[abcd]");
+    fails += test_styled_word_limits(opts, "{_abcd_}", "{abcd}");
+    fails += test_styled_word_limits(opts, "\\{\\(**界ab**)}", "{(界ab)}");
     fails += test_styled_word_limits(opts, "a(__*hi*__)", "a(hi)");
     fails += test_styled_word_limits(opts, "*abc*(xyz)*ok*", "abc(xyz)ok");
     fails += test_styled_word_limits(opts, "**a*b*c**defg", "abcdefg");
