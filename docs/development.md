@@ -176,3 +176,7 @@ Darwin builds use the newest complete prepared `arm64-apple-darwin25.x`
 collection. Select a collection with `OSXCROSS_ROOT` or `CPKT_OSXCROSS_HOST`.
 To select a specific SDK, set `OSXCROSS_SDKROOT` to its absolute versioned
 directory. The compiler wrapper must report the same SDK.
+Use `make tools-cross LIBMDF_TARGETS=arm64-apple-darwin` to prepare and
+check that selection. The standalone cpkt helpers probe the SDK reported
+by the wrapper. libmdf verifies its identity during preparation, target
+discovery, CMake configuration and before the packaging smoke check.

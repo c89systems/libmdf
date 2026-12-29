@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Check the wrapper's reported sysroot before libmdf uses it for smoke or CMake.
+# The unmodified cpkt resolver reports the wrapper's usable SDK. Check identity
+# at each libmdf consumer before accepting a tool or running the smoke build.
 set -euo pipefail
 [[ -v OSXCROSS_SDKROOT ]] || exit 0
 reported=${1:?missing discovered Darwin sysroot}

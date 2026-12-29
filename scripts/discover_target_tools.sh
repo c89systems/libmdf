@@ -49,6 +49,9 @@ fi
 "$root/scripts/require_build_path.sh" --toolchain-cache
 description=$("$root/scripts/cpkt-toolchains.sh" discover "$target")
 grep -Fxq status=ready <<< "$description" || { printf 'Missing pinned target tools; prepare: %s/scripts/cpkt-toolchains.sh ensure %s\n' "$root" "$target" >&2; exit 1; }
+if [[ $target == arm64-apple-darwin && -v OSXCROSS_SDKROOT ]]; then
+  "$root/scripts/check_darwin_sdk.sh" "$(sed -n 's/^sysroot=//p' <<<"$description")"
+fi
 emit "$(sed -n "s/^$tool=//p" <<< "$description")" && exit 0
 printf 'The selected target does not provide %s: %s\n' "$tool" "$target" >&2
 exit 1
