@@ -2233,6 +2233,14 @@ static int test_line_boundaries(void)
                         "+------+-------+\n| expr | value |\n+------+-------+\n| >> 2 | right |\n| << 2 | left  |\n+------+-------+\n") ||
                     check_line_boundary(&opts, "> | x | y |\n> |---|---|\n> >> 2 | r\n> > 5 | l",
                         "> +------+---+\n> | x    | y |\n> +------+---+\n> | >> 2 | r |\n> | > 5  | l |\n> +------+---+\n") ||
+                    check_line_boundary(&opts, "| expr | value |\n| --- | --- |\n>     >=5 | yes\n<5 | no",
+                        "+-------+-------+\n| expr  | value |\n+-------+-------+\n| > >=5 | yes   |\n| <5    | no    |\n+-------+-------+\n") ||
+                    check_line_boundary(&opts, "> | expr | value |\n> | --- | --- |\n> >     >=5 | yes\n> <5 | no",
+                        "> +-------+-------+\n> | expr  | value |\n> +-------+-------+\n> | > >=5 | yes   |\n> | <5    | no    |\n> +-------+-------+\n") ||
+                    check_line_boundary(&opts, "| a |\n|---|\n| b |\n>     > | *hi* |\n> > | more |",
+                        "+---+\n| a |\n+---+\n| b |\n+---+\n> > | *hi* |\n\n> > | more |\n") ||
+                    check_line_boundary(&opts, "| a |\n|---|\n| b |\n>     > | *hi* |\n> | more |",
+                        "+---+\n| a |\n+---+\n| b |\n+---+\n> > | *hi* |\n\n> | more |\n") ||
                     check_line_boundary(&opts, "| expr | value |\n| --- | --- |\n>     2 | right\n< 2 | left",
                         "+------+-------+\n| expr | value |\n+------+-------+\n| > 2  | right |\n| < 2  | left  |\n+------+-------+\n") ||
                     check_line_boundary(&opts, "> | x | y |\n> |---|---|\n> >>\t2 | r\n> >     5 | l",
@@ -12110,6 +12118,9 @@ static int test_html_prefixed_line_endings(void)
         const char *input;
         const char *end;
     } cases[] = {
+        {"```sh\n# comment\n```", "# comment</span>"},
+        {"```sh\n  ## comment\n```", "## comment</span>"},
+        {"\\# escaped", "# escaped</span>"},
         {"```text\n> # comment\n```", "# comment</span></span></span>\n</main>"},
         {"```\n> > ### comment\n```\n", "### comment</span></span></span>\n</main>"},
         {"```text\n> # comment", "# comment</span></span></span>\n</main>"},

@@ -2706,6 +2706,27 @@ int main(int argc, char **argv)
         }
     }
     {
+        static const char *const fences[] = {"```", "~~~"};
+        size_t i;
+        int level;
+
+        for (i = 0; i < sizeof(fences) / sizeof(fences[0]); i++) {
+            for (level = 1; level <= 6; level++) {
+                char source[128];
+
+                sprintf(source, "# Cover\n\n---\n%ssh\n%s comment\necho hi\n%s\n",
+                        fences[i], "######" + 6 - level, fences[i]);
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out && strstr(out, "# comment") && strstr(out, "echo hi") &&
+                                count_substrings(out, "<span class=\"mdf-heading\"") == 1 &&
+                                !strstr(out, "class=\"mdf-slide-header\""),
+                                "fenced hash comments stay in the slide body at every heading level");
+                inst->string_free(inst, out);
+                out = NULL;
+            }
+        }
+    }
+    {
         static const char *const markers[] = {"```", "~~~~"};
         static const char *const owners[] = {"", "> ", "> > ", "- item\n\n  > "};
         size_t i;

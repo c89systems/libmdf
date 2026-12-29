@@ -3817,8 +3817,12 @@ static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
     }
     /* Four spaces can still lead into a wider list item, but only
      * while more indentation is possible at this quote depth. */
-    if (p->columns >= 4u + (list->quote_depth == p->depth ? list->content : 0u) &&
-        (ch != ' ' && ch != '\t' && ch != '\r')) return -1;
+    if (p->columns >= 4u + (list->quote_depth == p->depth ? list->content : 0u)) {
+        /* Past the table's own quote prefix, further '>' and padding
+         * can still be cell text. A pipe confirms indented code. */
+        if (tf->state && p->depth > tf->quote_prefix) return ch == '|' ? -1 : 0;
+        if (ch != ' ' && ch != '\t' && ch != '\r') return -1;
+    }
     if (ch == '>' && p->start == tf->line_len) return 0;
     if (p->start < tf->line_len) {
         /* An existing owner accepts >cell as well as > cell. Only

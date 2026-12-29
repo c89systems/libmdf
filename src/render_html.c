@@ -281,18 +281,6 @@ static int html_style_heading_level(mdf_impl *impl, int fg, int bold, int italic
     return 0;
 }
 
-static int html_theme_has_code_block_semantics(mdf_impl *impl)
-{
-    return impl->theme != NULL &&
-           (strcmp(impl->theme->name, "ayu-light") == 0 ||
-            strcmp(impl->theme->name, "everforest-light") == 0 ||
-            strcmp(impl->theme->name, "github-light") == 0 ||
-            strcmp(impl->theme->name, "papercolor-light") == 0 ||
-            strcmp(impl->theme->name, "rose-pine-dawn") == 0 ||
-            strcmp(impl->theme->name, "solarized-dark") == 0 ||
-            strcmp(impl->theme->name, "solarized-light") == 0);
-}
-
 static int html_code_heading_style_level(mdf_impl *impl, int fg, int bold, int italic, int underline)
 {
     html_state code;
@@ -1729,20 +1717,6 @@ static size_t html_vertical_chart_content_start(html_state *state,
     return start;
 }
 
-static int html_heading_level(const char *s, size_t len)
-{
-    size_t i;
-
-    i = 0;
-    while (i < len && i < 6 && s[i] == '#') {
-        i++;
-    }
-    if (i == 0 || i >= len || s[i] != ' ') {
-        return 0;
-    }
-    return (int)i;
-}
-
 static int html_prefix_has_quote_marker(const char *s, size_t prefix_len)
 {
     size_t i;
@@ -1899,66 +1873,18 @@ static int html_write_heading_suffix(mdf_sink *sink, int level)
     return mdf_write_cstr(sink, sizes[level]);
 }
 
-static int html_write_heading_indent_suffix(mdf_sink *sink, int level)
+static int html_line_stream_kind(const html_state *state)
 {
-    static const char *const suffixes[] = {
-        "",
-        "--mdf-heading-indent:2ch;",
-        "--mdf-heading-indent:3ch;",
-        "--mdf-heading-indent:4ch;",
-        "--mdf-heading-indent:5ch;",
-        "--mdf-heading-indent:6ch;",
-        "--mdf-heading-indent:7ch;"
-    };
-
-    if (level < 1 || level > 6) {
-        level = 1;
-    }
-    return mdf_write_cstr(sink, suffixes[level]);
-}
-
-static int html_segment_is_code_block(mdf_impl *impl, const html_segment *seg)
-{
-    html_state code;
-
-    html_parse_style_prefix(&code, mdf_theme_code_block(impl));
-    return html_style_attrs_equal(&code, seg->fg, seg->bold, seg->italic, seg->underline);
-}
-
-static int html_line_stream_kind(const html_state *state, int *heading_level)
-{
-    size_t i;
     char first;
 
-    *heading_level = 0;
-    if (state->line_plain_len == 0) {
-        return 0;
-    }
+    if (!state->line_plain_len) return 0;
     first = state->line_plain[0];
-    if (first == ' ' || first == '>' || first == '-') {
-        return 0;
-    }
-    if (first >= '0' && first <= '9') {
-        return 0;
-    }
-    if (first == '#') {
-        /* A linked hash or separator belongs to the label. Start its
-         * anchor before any of those bytes reach the sink. */
-        if (state->link_len) return 1;
-        i = 0;
-        while (i < state->line_plain_len && i < 6 && state->line_plain[i] == '#') {
-            i++;
-        }
-        if (i < state->line_plain_len) {
-            if (state->line_plain[i] == ' ') {
-                *heading_level = (int)i;
-                return 2;
-            }
-            return 1;
-        }
-        return 0;
-    }
-    return 1;
+    if (first == ' ' || first == '>' || first == '-' || (first >= '0' && first <= '9')) return 0;
+    /* Only the heading token can open a heading. Hashes in code,
+     * escaped text and link labels are ordinary content. */
+    if (first != '#' || !state->line_heading_level) return 1;
+    if (state->line_plain_len <= (size_t)state->line_heading_level) return 0;
+    return html_heading_marker_len(state->line_plain, state->line_plain_len, state->line_heading_level) ? 2 : 1;
 }
 
 static int html_write_heading_open(mdf_impl *impl, html_state *state, mdf_sink *sink)
@@ -1991,7 +1917,8 @@ static int html_maybe_start_stream_line(mdf_renderer *self, mdf_sink *sink)
     if (state->chart_mode) {
         return 0;
     }
-    kind = html_line_stream_kind(state, &heading_level);
+    kind = html_line_stream_kind(state);
+    heading_level = state->line_heading_level;
     if (kind == 0) {
         return 0;
     }
@@ -2385,49 +2312,16 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
         pos += state->segments[i].len;
     }
     quoted = prefix_len > 0 && html_prefix_has_quote_marker(state->line_plain, prefix_len);
-    heading_level = html_heading_level(state->line_plain + prefix_len, state->line_plain_len - prefix_len);
-    if (prefix_len > 0 && !quoted && heading_level > 0 && content_seg != NULL &&
-        html_segment_is_code_block(impl, content_seg) && html_theme_has_code_block_semantics(impl)) {
-        const char *inner;
-        size_t inner_len;
-        html_buf_sink span;
-        mdf_sink span_sink;
-
-        inner = state->line_plain + prefix_len;
-        inner_len = state->line_plain_len - prefix_len;
-        memset(&span, 0, sizeof(span));
-        span.allocator = &impl->allocator;
-        span_sink.userdata = &span;
-        span_sink.write = html_buf_sink_write;
-        if (html_write_heading_open(impl, state, &span_sink) != 0 ||
-            html_write_style(impl, &span_sink, content_seg, 0) != 0 ||
-            html_write_heading_indent_suffix(&span_sink, heading_level) != 0 ||
-            mdf_write_cstr(&span_sink, "\">") != 0 ||
-            mdf_write_all(sink, span.buf, span.len) != 0) {
-            mdf_free_mem(&impl->allocator, span.buf, span.cap);
-            return -1;
-        }
-        mdf_free_mem(&impl->allocator, span.buf, span.cap);
-        if (html_escape(sink, inner, inner_len) != 0) return -1;
-        for (i = 0; i < prefix_len; i++) {
-            if (mdf_write_cstr(sink, " ") != 0) return -1;
-        }
-        if (mdf_write_cstr(sink, "</span>") != 0) return -1;
-        if (!final_line && mdf_write_cstr(sink, "\n") != 0) return -1;
-        return 0;
-    }
-    /* Keep the quote in the prefix column, even at EOF. Literal code
-     * such as "> # comment" has no heading token and stays preformatted. */
-    if (heading_level > 0 && content_seg != NULL &&
-        (!prefix_len || (quoted && state->line_heading_level > 0))) {
+    heading_level = state->line_heading_level;
+    heading_marker_len = html_heading_marker_len(state->line_plain + prefix_len,
+                                                  state->line_plain_len - prefix_len, heading_level);
+    if (heading_marker_len && content_seg != NULL && (!prefix_len || quoted)) {
         const char *heading;
-        size_t len;
         html_buf_sink span;
         mdf_sink span_sink;
 
         if (quoted && html_emit_line_prefix(impl, state, sink, prefix_len) != 0) return -1;
         heading = state->line_plain + prefix_len;
-        len = state->line_plain_len - prefix_len;
         memset(&span, 0, sizeof(span));
         span.allocator = &impl->allocator;
         span_sink.userdata = &span;
@@ -2441,8 +2335,7 @@ static int html_flush_line(mdf_renderer *self, mdf_sink *sink, int final_line, c
             return -1;
         }
         mdf_free_mem(&impl->allocator, span.buf, span.cap);
-        heading_marker_len = html_heading_marker_len(heading, len, heading_level);
-        if (heading_marker_len > 0 && mdf_write_all(sink, heading, heading_marker_len) != 0) return -1;
+        if (mdf_write_all(sink, heading, heading_marker_len) != 0) return -1;
         if (html_emit_line_range(impl, state, sink, prefix_len + heading_marker_len,
                                  state->line_plain_len, content_seg, 0, 0) != 0) return -1;
         if (mdf_write_cstr(sink, "</span>") != 0) return -1;
