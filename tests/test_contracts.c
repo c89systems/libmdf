@@ -2207,6 +2207,17 @@ static int test_line_boundaries(void)
                                     "> 9. a\n> 10. b\n>       continued\n> 11. c\n") ||
                 check_line_boundary(&opts, "> > 9. a\n> > 1. b  \n> >      continued\n> > 1. c",
                                     "> > 9. a\n> > 10. b\n> >       continued\n> > 11. c\n")) return 1;
+            for (q = 2; q <= 4; q++) {
+                const char *prefix;
+
+                prefix = "> > > > " + 2 * (4 - q);
+                for (n = 0; n <= 3; n++) {
+                    sprintf(input, "%s8. one\n%s%*s```foo``` tail\n%s1. two\n",
+                            prefix, prefix, (int)n, "", prefix);
+                    sprintf(expected, "%s8. one\n%s   foo tail\n%s9. two\n", prefix, prefix, prefix);
+                    if (check_line_boundary(&opts, input, expected)) return 1;
+                }
+            }
             if (check_line_boundary(&opts, "one\n```two```\nthree", "one two three\n") ||
                 check_line_boundary(&opts, "- one\n  ```two```\n- three", "- one two\n- three\n") ||
                 check_line_boundary(&opts, "1. one\n   ````two````\n1. three", "1. one two\n2. three\n") ||
@@ -12193,7 +12204,8 @@ static int test_html_inline_fence_prefixes(void)
 {
     static const char *const prefixes[] = {
         "one\n", "- one\n  ", "1. one\n   ", "> one\n", "> one\n> ",
-        "> - one\n>   ", "> > - one\n> >   ", "- one\n  > "
+        "> - one\n>   ", "> > - one\n> >   ", "- one\n  > ",
+        "> > 8. one\n> > ", "> > > 8. one\n> > >  ", "> > > 8. one\n> > "
     };
     mdf_options opts;
     size_t i;

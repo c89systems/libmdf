@@ -5259,10 +5259,11 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
      * but a new list marker supplies its own. Keep the prefix together
      * until the marker probe has settled that choice. */
     if (opens_fence < 0 || (marker < 0 && ps->pending_quote_depth && block && list->content)) return MDF_OK;
-    /* A fresh quote supplies the same prefix for code and prose.
-     * A continued list item can still join the preceding line. */
+    /* Only a new quote has the same owner for both interpretations.
+     * In a continuing quote, prose can inherit an item that a block
+     * would leave. Keep that choice open until the line resolves. */
     if (opens_fence && ps->mode != 7 &&
-        (!ps->pending_quote_depth || (impl->list_boundary && depth == 1)))
+        (!ps->pending_quote_depth || (impl->list_boundary && depth <= impl->prev_quote_depth)))
         return probe_fence(ps, impl, i);
     /* Source depth and indentation determine ownership. A marker
      * resolves its own level in start_list_item. Only unindented
