@@ -8632,10 +8632,11 @@ static int ansi_resolve_triple_run(mdf_impl *impl, mdf_sink *sink, unsigned long
         return 0;
     }
     if (impl->inline_emph_close_count >= 3) return 0;
-    /* Between punctuation and a symbol the run can open a nested
-     * price, as in ***€10,**€20** today***. A closing quote after
-     * sentence punctuation still ends a layer (***Wait!**” he said*). */
+    /* A closing bracket or final quote ends a layer even after a
+     * colon. Other punctuation can start nested content such as a
+     * path, price or quotation. */
     if (inline_emphasis_punctuation(previous) && !mdf_unicode_is_whitespace(next) &&
+        !mdf_unicode_is_closing_punctuation(next) &&
         (previous == ':' || previous == 0xff1a || ansi_emphasis_opening_punctuation(impl, previous) ||
          mdf_unicode_delimiter_class(next) == 'S' || mdf_unicode_is_opening_punctuation(next) ||
          (next < 128 && ansi_is_quote_char((char)next))))

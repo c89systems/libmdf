@@ -8,5 +8,6 @@ int mdf_unicode_space_step(int prefix, unsigned char byte);
 /* 'P' for punctuation, 'S' for symbols, zero for all other characters. */
 int mdf_unicode_delimiter_class(unsigned long codepoint);
 int mdf_unicode_is_opening_punctuation(unsigned long codepoint);
+int mdf_unicode_is_closing_punctuation(unsigned long codepoint);
 
 #endif
