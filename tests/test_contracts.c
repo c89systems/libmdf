@@ -1584,6 +1584,20 @@ static int check_list_block_boundaries(mdf_options *opts)
     char input[320];
     char expected[96];
 
+    /* A dedent changes the structural tab boundary on the first code
+     * line. It must consume the same columns as later lines. */
+    for (i = 7; i <= 9; i++) {
+        for (j = 0; j < 4; j++) {
+            sprintf(input, "%.*s. item\n\n%*s\tfoo\n%*s\tbar", (int)i, "123456789",
+                    (int)j + 4, "", (int)j + 4, "");
+            sprintf(expected, "%.*s. item\n\n%*s\tfoo\n%*s\tbar\n", (int)i, "123456789", (int)j, "", (int)j, "");
+            if (check_line_boundary(opts, input, expected)) return 1;
+        }
+    }
+    if (check_line_boundary(opts, "1. a\n   1234567. b\n\n       \tx\n       \ty",
+                            "1. a\n  1234567. b\n\n   \tx\n   \ty\n") ||
+        check_line_boundary(opts, "1. a\n   1234567. b\n\n   \t\tx\n   \t\ty",
+                            "1. a\n  1234567. b\n\n    x\n    y\n")) return 1;
     for (i = 0; i <= 3; i++) {
         const char *separator;
 
@@ -1626,6 +1640,10 @@ static int check_list_block_boundaries(mdf_options *opts)
 
             q = quotes[j];
             n = (int)strlen(q) - 1;
+            sprintf(input, "%s%sone\ncontinued text", q, item);
+            if (j) sprintf(expected, "%s%sone\n%s%*scontinued text\n", q, item, q, pad, "");
+            else sprintf(expected, "%s%sone continued text\n", q, item);
+            if (check_line_boundary(opts, input, expected)) return 1;
             sprintf(input, "%s%sa\n%.*s\n%s%*s```mdf-bar-chart\n%s%*s```\n\npara",
                     q, item, n, q, q, pad, "", q, pad, "");
             sprintf(expected, "%s%sa\n%.*s\n%schart: no data\n\npara\n", q, item, n, q, q);
@@ -1708,6 +1726,10 @@ static int test_line_boundaries(void)
         if (check_line_boundary(&opts, "  - a\n\n    > q\n\n    > r",
                                 "     - a\n\n       > q\n         >\n       > r\n")) return 1;
         opts.width = 14;
+        opts.margin_left = 0;
+        opts.margin_right = 0;
+        if (check_line_boundary(&opts, "> > 1. one\ncontinued text",
+                                "> > 1. one\n> >    continued\n> >    text\n")) return 1;
         opts.margin_left = 6;
         opts.margin_right = 2;
         if (check_line_boundary(&opts, "- a\n  > q\n\n  > r", "      - a\n        > q\n          >\n        > r\n")) return 1;
