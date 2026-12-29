@@ -74,12 +74,12 @@ the release version.
 
 ### macOS diagnostics
 
-The manual `macOS arm64 diagnostics` workflow builds libmdf and cmdf with
-Xcode on Apple Silicon. It runs the native C and CLI tests and verifies
-installed CMake and pkg-config consumers before and after relocation.
-Once the workflow is on `trunk`, select **Run workflow** in GitHub Actions
-or use `gh workflow run macos.yml --ref <branch>`. Release builds and
-verification run locally, with osxcross for the shipped Darwin packages.
+The `macOS arm64 diagnostics` workflow runs on branch pushes. It builds
+libmdf and cmdf with Xcode on Apple Silicon, runs the native C and CLI
+tests, and verifies installed CMake and pkg-config consumers before and
+after relocation. GitHub also offers manual dispatch when the workflow
+is present on `trunk`. Release builds and verification run locally, with
+osxcross for the shipped Darwin packages.
 
 ## Renderer checks and goldens
 

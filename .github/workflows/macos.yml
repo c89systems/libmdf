@@ -1,6 +1,8 @@
 name: macOS arm64 diagnostics
 
 on:
+  push:
+    branches: ['**']
   workflow_dispatch:
 
 permissions:
