@@ -4100,7 +4100,8 @@ static char ansi_star_left(mdf_impl *impl)
     char prev;
 
     word = ansi_emphasis_payload(impl);
-    if (!word->len && !word->truncated) return 0;
+    if (!word->len && !word->truncated)
+        return word->emitted && word->continued ? (char)word->discarded_tail[3] : 0;
     prev = ansi_word_previous(word);
     if (ascii_is_digit_char(prev) && word->identifier) return 0;
     return prev;
@@ -10521,27 +10522,30 @@ ansi_case5_content:
                     break;
                 }
                 if (ansi_inline_emit_streamed_emphasis_char(impl, sink, c) != 0) return -1;
-            } else if (c == '`' && !impl->inline_code_recovering) {
-                if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0 ||
-                    ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
-                impl->inline_emph_streaming = ANSI_EMPH_IN_CODE;
-                ansi_begin_inline_code_open(impl);
-            } else if (c == '[' && !literal_brackets) {
+            } else if ((c == '`' && !impl->inline_code_recovering) || (c == '[' && !literal_brackets) || c == '<') {
                 int context;
 
-                context = ansi_url_bracket_kind(impl);
+                context = c == '[' ? ansi_url_bracket_kind(impl) : 0;
                 if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
                 if (context == ANSI_URL_HOST) {
                     if (ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, c) != 0) return -1;
                     break;
                 }
-                impl->inline_url_bracket = context == ANSI_URL_TEXT;
-                if (!impl->inline_url_bracket && ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
-                ansi_begin_inline_link_text(impl, 0);
-            } else if (c == '<') {
-                if (ansi_inline_flush_streamed_emphasis_closers(impl, sink) != 0) return -1;
-                if (ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
-                ansi_begin_inline_autolink(impl);
+                /* An inline item commits the preceding segment just like
+                 * a word boundary. Restore any operator before that write. */
+                if (context != ANSI_URL_TEXT) {
+                    if (ansi_literal_at_word_end(impl) && ansi_restore_literal_run(impl, sink) != 0) return -1;
+                    if (ansi_emit_emphasis_segment(impl, sink) != 0) return -1;
+                }
+                if (c == '`') {
+                    impl->inline_emph_streaming = ANSI_EMPH_IN_CODE;
+                    ansi_begin_inline_code_open(impl);
+                } else if (c == '[') {
+                    impl->inline_url_bracket = context == ANSI_URL_TEXT;
+                    ansi_begin_inline_link_text(impl, 0);
+                } else {
+                    ansi_begin_inline_autolink(impl);
+                }
             } else if (c == '\\') {
                 /* Only source bytes introduce escapes. A backslash in a
                  * rendered word is already literal and may be far behind

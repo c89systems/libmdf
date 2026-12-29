@@ -1488,6 +1488,10 @@ static int check_nested_boundaries(mdf_options *opts)
 
             a = marks[i];
             b = marks[j];
+            sprintf(input, "%sCalc %sa[0]*2+b[1]*3%s%s next", a, b, b, a);
+            if (check_line_boundary(opts, input, "Calc a[0]*2+b[1]*3 next\n")) return 1;
+            sprintf(input, "%sFiles %s[a-z]*.txt%s%s next", a, b, b, a);
+            if (check_line_boundary(opts, input, "Files [a-z]*.txt next\n")) return 1;
             if (a[0] != b[0]) {
                 const char *prefix;
 
@@ -15324,6 +15328,11 @@ static int test_inline_token_splits(void)
         {"***See [abc]*... more** end", "See [abc]... more end\n"},
         {"*See [abc]*. next", "See [abc]. next\n"},
         {"**See [abc]**. next", "See [abc]. next\n"},
+        {"_Calculate __a[0]*2___ next", "Calculate a[0]*2 next\n"},
+        {"_a[0]*2+b[1]*3_ next", "a[0]*2+b[1]*3 next\n"},
+        {"_2*3+`x`_ next", "2*3+x next\n"},
+        {"_2*3+[x](url)_ next", "2*3+x (url) next\n"},
+        {"_2*3+<https://a>_ next", "2*3+https://a next\n"},
         {"*a[0]*2* next", "a[0]*2 next\n"},
         {"***a[0]*2*** next", "a[0]*2 next\n"},
         {"**a[0]*2** next", "a[0]*2 next\n"},
