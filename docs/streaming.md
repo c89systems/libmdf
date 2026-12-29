@@ -15,8 +15,8 @@ writes. Quotes in the table delimit strings.
 | `" "` | `" "`, then `"world"` | The next separator depends on the next word. |
 | EOF | `"\n"` | None |
 
-A sentence, paragraph, list item or emphasis span can produce many writes.
-A style transition can even split a word across writes. Each successful
+Prose, list items and emphasis advance at word and inline decisions. A
+style transition can split a word across writes. Each successful
 ANSI write triggers one matching `write_trace` event with the same bytes,
 in order. The sink accepts the whole write or fails the document. libmdf
 never retries a write or revises output.
@@ -54,7 +54,7 @@ queueing and any source needed for a fresh render. See [C ownership](c-api.md)
 and [Lua callbacks](lua.md).
 
 Incremental [HTML](html.md) requires an explicit title. Automatic titles
-require source read-ahead before the document head. [Decks](html-slide-deck-mode.md)
+require source read-ahead before the document head. [Decks](html.md#slide-decks)
 use the source API and buffer one slide at a time.
 
 ## Retention limits
@@ -77,7 +77,7 @@ the renderer reads the file in bounded chunks once the word resolves.
 File I/O failures return `MDF_ERROR_IO`. Files close on word completion,
 reset, failure or destruction.
 
-A storage limit never forces a write. Each part of a word shares its byte
+A word storage limit never forces a write. Each part of a word shares its byte
 budget, including a prefix that reaches the sink before a style change or
 a rejected link. The parser still reads delimiters in discarded text.
 Only retained bytes affect layout. A fixed emission buffer must fit each
@@ -106,10 +106,12 @@ delimiters and uses an ellipsis for oversized segments. A fence belongs
 to the quote and list that open it.
 
 Full tables use the geometry at the end of the table, EOF or the retention
-limit. Row mode emits the header and first body row together, or the first
-two headerless rows. Each subsequent row and the closing border use the
-latest geometry. HTML leaves column layout to the browser. Inside a table
-cell, `\|` represents a literal pipe even in inline code.
+limit. Select `cmdf --table-buffer row` or set `table_buffer_mode` to emit
+the header and first body row together, or the first two headerless rows.
+Each subsequent row emits at its line boundary. Rows and the closing
+border use the geometry in effect when they emit. HTML leaves column
+layout to the browser. Inside a table cell, `\|` represents a literal pipe
+even in inline code.
 
 ## Inline decisions
 
