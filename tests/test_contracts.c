@@ -2207,6 +2207,12 @@ static int test_line_boundaries(void)
                                     "> 9. a\n> 10. b\n>       continued\n> 11. c\n") ||
                 check_line_boundary(&opts, "> > 9. a\n> > 1. b  \n> >      continued\n> > 1. c",
                                     "> > 9. a\n> > 10. b\n> >       continued\n> > 11. c\n")) return 1;
+            if (check_line_boundary(&opts, "one\n```two```\nthree", "one two three\n") ||
+                check_line_boundary(&opts, "- one\n  ```two```\n- three", "- one two\n- three\n") ||
+                check_line_boundary(&opts, "1. one\n   ````two````\n1. three", "1. one two\n2. three\n") ||
+                check_line_boundary(&opts, "> one\n```two``` three", "> one two three\n") ||
+                check_line_boundary(&opts, "> one\n> ```two```\n> three", "> one two three\n") ||
+                check_line_boundary(&opts, "> - one\n>   ```two```\n> - three", "> - one two\n> - three\n")) return 1;
             if (check_line_boundary(&opts, "- ```abc``` more text\n- **second**", "- abc more text\n- second\n") ||
                 check_line_boundary(&opts, "10. ````a``b```` more\n1. **second**", "10. a``b more\n11. second\n") ||
                 check_line_boundary(&opts, "> - ```a b``` next", "> - a b next\n") ||
@@ -12183,6 +12189,41 @@ static int check_html_quoted_heading(const char *input, const char *heading, siz
     return 0;
 }
 
+static int test_html_inline_fence_prefixes(void)
+{
+    static const char *const prefixes[] = {
+        "one\n", "- one\n  ", "1. one\n   ", "> one\n", "> one\n> ",
+        "> - one\n>   ", "> > - one\n> >   ", "- one\n  > "
+    };
+    mdf_options opts;
+    size_t i;
+    size_t ticks;
+    char input[96];
+
+    mdf_options_init(&opts);
+    opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
+    for (i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+        capture reference;
+        int failed;
+
+        sprintf(input, "%s`two` three\n", prefixes[i]);
+        failed = render_capture(MDF_FORMAT_HTML, &opts, input, strlen(input), &reference) != MDF_OK;
+        for (ticks = 3; !failed && ticks <= 5; ticks++) {
+            const char *run;
+            capture fed;
+
+            run = "`````" + (5 - ticks);
+            sprintf(input, "%s%stwo%s three\n", prefixes[i], run, run);
+            failed = incremental_capture_format(MDF_FORMAT_HTML, &opts, input, 1, &fed) != MDF_OK;
+            failed |= expect(reference.out && fed.out && !strcmp(reference.out, fed.out), input);
+            capture_free(&fed);
+        }
+        capture_free(&reference);
+        if (failed) return 1;
+    }
+    return 0;
+}
+
 static int test_html_quoted_headings(void)
 {
     static const char *const quotes[] = {"> ", "> > "};
@@ -16080,6 +16121,7 @@ int main(int argc, char **argv)
     fails += test_runtime_geometry_next_document_contract();
     fails += test_html_link_safety_contract();
     fails += test_ansi_nested_emphasis_edge_contract();
+    fails += test_html_inline_fence_prefixes();
     fails += test_html_quoted_headings();
     fails += test_html_heading_links();
     fails += test_html_table_links();

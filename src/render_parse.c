@@ -27,6 +27,7 @@ struct parse_state {
     size_t fence_tail_len;
     size_t fence_tail_records;
     char fence_tail_byte;
+    size_t fence_info_len;
     int fence_info_overflow;
     int fence_close_padding;
     int fence_quotes;
@@ -4598,7 +4599,8 @@ static mdf_status flush_quoted_item_text(parse_state *ps, mdf_parser_impl *impl,
     int depth;
     mdf_status st;
 
-    depth = ps->pending_quote_depth ? ps->pending_quote_depth : impl->prev_quote_depth;
+    depth = ps->pending_quote_depth ? ps->pending_quote_depth :
+            ps->quote_depth ? ps->quote_depth : impl->prev_quote_depth;
     i = mdf_indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL);
     /* A nested quote repeats its prefix on a fresh line. Restore all
      * its markers before applying the item's continuation indent. */
@@ -4681,9 +4683,18 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
     int blank_depth;
 
     if (ps->mode == 7) {
-        impl->fence_quote_depth = ps->quote_depth;
-        impl->chart_kind = chart_info_kind(ps->prefix, ps->prefix_len);
+        impl->chart_kind = chart_info_kind(ps->prefix + ps->prefix_len, ps->fence_info_len);
         if (impl->fence_len) release_fence_buffer(impl);
+        /* A marker on this line already establishes its list item.
+         * Otherwise the confirmed block selects its owning container. */
+        if (!ps->list_marker_len && !ps->quote_depth) {
+            st = resolve_prefix(ps, impl, renderer, sink, 0);
+            if (st != MDF_OK) return st;
+        }
+        st = finish_block_paragraph(ps, impl, renderer, sink);
+        if (st != MDF_OK) return st;
+        if (ps->list_marker_len || impl->list_boundary) impl->list_boundary = LIST_BLOCK_BREAK;
+        impl->fence_quote_depth = ps->quote_depth;
         if (!impl->chart_kind) {
             impl->in_code_block = 1;
             st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
@@ -4969,20 +4980,15 @@ static mdf_status start_list_item(parse_state *ps, mdf_parser_impl *impl, mdf_re
     return ordered ? emit_pending_list_item_start(ps, impl, renderer, sink) : MDF_OK;
 }
 
-static mdf_status start_fence(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer,
-                              mdf_sink *sink, size_t start, int in_list)
+/* The opening run alone cannot end a paragraph. Keep its original
+ * prefix intact until a line ending confirms a block or a backtick
+ * sends the prefix through ordinary inline continuation. */
+static mdf_status probe_fence(parse_state *ps, mdf_parser_impl *impl, size_t start)
 {
-    mdf_status st;
-
-    st = finish_block_paragraph(ps, impl, renderer, sink);
-    if (st != MDF_OK) return st;
     impl->fence_marker = ps->prefix[start];
-    ps->prefix_len = 0;
+    impl->fence_ticks = 3;
     ps->decided = 1;
     ps->mode = 7;
-    /* A hard break belongs to the text before this block. */
-    if (in_list) impl->list_boundary = LIST_BLOCK_BREAK;
-    impl->fence_ticks = 3;
     return MDF_OK;
 }
 
@@ -5022,7 +5028,7 @@ static mdf_status feed_list_prefix(parse_state *ps, mdf_parser_impl *impl,
         return MDF_OK;
     }
     ps->list_prefix = 0;
-    if (fence) return start_fence(ps, impl, renderer, sink, start, 1);
+    if (fence) return probe_fence(ps, impl, start);
     if (!task) return flush_prefix(ps, renderer, sink);
     list->content += 4;
     list->padding += 4;
@@ -5253,6 +5259,11 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
      * but a new list marker supplies its own. Keep the prefix together
      * until the marker probe has settled that choice. */
     if (opens_fence < 0 || (marker < 0 && ps->pending_quote_depth && block && list->content)) return MDF_OK;
+    /* A fresh quote supplies the same prefix for code and prose.
+     * A continued list item can still join the preceding line. */
+    if (opens_fence && ps->mode != 7 &&
+        (!ps->pending_quote_depth || (impl->list_boundary && depth == 1)))
+        return probe_fence(ps, impl, i);
     /* Source depth and indentation determine ownership. A marker
      * resolves its own level in start_list_item. Only unindented
      * prose can inherit a deeper quote as a lazy continuation. */
@@ -5309,7 +5320,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     }
     if (marker < 0 && list->content &&
         (i >= 4 || i >= list->content)) return MDF_OK;
-    if (opens_fence) return start_fence(ps, impl, renderer, sink, i, list->content != 0);
+    if (opens_fence) return ps->mode == 7 ? MDF_OK : probe_fence(ps, impl, i);
     if (!marker && !hashes && list->content &&
         (i >= list->content || (impl->list_boundary == LIST_HARD_BREAK && !ps->quote_depth))) {
         size_t padding;
@@ -5370,15 +5381,23 @@ static mdf_status reject_fence(parse_state *ps, mdf_parser_impl *impl, mdf_rende
         strcpy(impl->error, "inline code exceeds the 1 MiB retention limit");
         return MDF_ERROR_PARSE;
     }
+    n = ps->prefix_len;
     ps->mode = ps->list_marker_len ? 4 : 0;
+    if (ps->list_marker_len) st = flush_prefix(ps, renderer, sink);
+    else if (ps->quote_depth && impl->list_boundary) st = flush_quoted_item_text(ps, impl, renderer, sink);
+    else st = resolve_prefix(ps, impl, renderer, sink, 1);
+    if (st != MDF_OK) return st;
+    /* The prefix already supplies the first three backticks. */
+    impl->fence_ticks -= 3;
     while (impl->fence_ticks) {
-        n = impl->fence_ticks < 3 ? impl->fence_ticks : 3;
-        st = render_emit(renderer, sink, MDF_TOKEN_TEXT, "```", n, 0);
+        size_t ticks;
+
+        ticks = impl->fence_ticks < 3 ? impl->fence_ticks : 3;
+        st = render_emit(renderer, sink, MDF_TOKEN_TEXT, "```", ticks, 0);
         if (st != MDF_OK) return st;
-        impl->fence_ticks -= n;
+        impl->fence_ticks -= ticks;
     }
-    st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->prefix, ps->prefix_len, 0);
-    ps->prefix_len = 0;
+    st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->prefix + n, ps->fence_info_len, 0);
     if (impl->fence_len) {
         if (st == MDF_OK) st = render_emit(renderer, sink, MDF_TOKEN_TEXT, impl->fence_buf, impl->fence_len, 0);
         release_fence_buffer(impl);
@@ -5396,16 +5415,16 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
     }
     if (ps->mode == 7) {
         if (c == '\n') return end_line(ps, impl, renderer, sink, 1);
-        if (!ps->prefix_len && c == impl->fence_marker) {
+        if (!ps->fence_info_len && !impl->fence_len && c == impl->fence_marker) {
             impl->fence_ticks++;
         } else if (impl->fence_marker == '`' && c == '`') {
             return reject_fence(ps, impl, renderer, sink);
-        } else if (ps->prefix_len < sizeof(ps->prefix)) {
-            ps->prefix[ps->prefix_len++] = c;
+        } else if (ps->prefix_len + ps->fence_info_len < sizeof(ps->prefix)) {
+            ps->prefix[ps->prefix_len + ps->fence_info_len++] = c;
         } else if (impl->fence_marker == '`' && !ps->fence_info_overflow) {
             /* Longer metadata still permits a fence, but can no longer
              * become an inline span once its syntax budget is full. */
-            if (ps->prefix_len + impl->fence_len == MDF_ANSI_SYNTAX_MAX_BYTES) {
+            if (ps->fence_info_len + impl->fence_len == MDF_ANSI_SYNTAX_MAX_BYTES) {
                 ps->fence_info_overflow = 1;
                 release_fence_buffer(impl);
             } else if (fence_append(impl, &c, 1) != 0) return MDF_ERROR_NOMEM;
