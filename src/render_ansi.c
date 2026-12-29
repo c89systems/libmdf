@@ -4217,13 +4217,8 @@ static int ansi_resolve_nested_run(mdf_impl *impl, mdf_sink *sink, unsigned long
     /* A complete nested underscore can be identifier text. A single
      * star can still be an operator or wildcard in 2*3 or a file glob. */
     if (run == impl->inline_emph_nested_count) {
-        if (impl->inline_emph_nested_delim == '*') {
-            char prev;
-
-            prev = ansi_inline_previous(impl);
-            boundary = !((prev == '/' && next == '.') ||
-                         (ascii_is_digit_char(prev) && next >= '0' && next <= '9'));
-        }
+        if (impl->inline_emph_nested_delim == '*')
+            boundary = !(ascii_is_digit_char(ansi_inline_previous(impl)) && next >= '0' && next <= '9');
         return boundary ? ansi_close_nested_emphasis(impl, sink, 0) : ansi_flush_nested_markers(impl, sink);
     }
     if (run > impl->inline_emph_nested_count) return 0;
@@ -8876,6 +8871,13 @@ static int ansi_resolve_emph_marker(mdf_impl *impl, mdf_sink *sink, unsigned lon
     int left;
 
     marker = impl->ansi_emph_marker_pending;
+    if (marker == '.') {
+        /* An extension keeps the star literal. A sentence period
+         * belongs to the enclosing style after the directory name. */
+        impl->ansi_emph_marker_pending = 0;
+        if (!inline_identifier_char(next) && ansi_close_nested_emphasis(impl, sink, 0) != 0) return -1;
+        return ansi_inline_emit_streamed_emphasis_literal_char(impl, sink, '.');
+    }
     if (impl->ansi_emph_following_stars) {
         size_t stars;
         int closes;
@@ -10129,6 +10131,11 @@ reprocess_inline_char:
                   impl->inline_emph_close_count > 0))) {
                 if (utf8_expected_len((unsigned char)c) > 1) {
                     impl->ansi_emph_utf8[impl->ansi_emph_utf8_len++] = c;
+                    break;
+                }
+                if (c == '.' && impl->inline_emph_nested_delim == '*' && impl->inline_emph_nested_count == 1 &&
+                    ansi_inline_previous(impl) == '/') {
+                    impl->ansi_emph_marker_pending = '.';
                     break;
                 }
                 if (ansi_resolve_nested_run(impl, sink, (unsigned char)c) != 0) return -1;

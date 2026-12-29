@@ -3978,6 +3978,13 @@ static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parse
         prefix = 1;
         if (tf->line_start && ch != '\n' && !impl->in_code_block && !impl->in_chart_block) {
             prefix = table_scan_prefix(tf, impl, ch);
+            /* The first explicit quote separator settles the previous
+             * blank even if a leading pipe could still start a table. */
+            if (impl->pending_quote_blank_depth && !tf->state && !prefix && tf->prefix.depth == 1 &&
+                (ch == ' ' || ch == '\t')) {
+                st = flush_pending_quote_blank(ps, impl, renderer, sink, 1);
+                if (st != MDF_OK) return st;
+            }
             if (tf->state && prefix && (prefix < 0 || tf->prefix.depth != tf->quote_prefix ||
                                         tf->prefix.level != tf->list_depth)) {
                 st = table_filter_end(tf, ps, impl, renderer, sink, 1);
@@ -4672,6 +4679,10 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
     }
     blank_depth = ps->decided ? -1 : blank_quote_depth(ps);
     if (blank_depth >= 0) {
+        /* Another explicit marker confirms the prior quoted blank.
+         * An unquoted paragraph boundary supplies its own separator. */
+        st = flush_pending_quote_blank(ps, impl, renderer, sink, blank_depth ? 1 : -1);
+        if (st != MDF_OK) return st;
         trim_quote_lists(impl, blank_depth);
         impl->prev_quote_line_text = 0;
     }

@@ -1563,11 +1563,21 @@ static int test_line_boundaries(void)
         for (styled = 0; styled < 2; styled++) {
             opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
             for (pad = 0; pad <= 3; pad++) {
+                sprintf(input, "> a\n>%*s\n>\n> b", pad, "");
+                if (check_line_boundary(&opts, input, "> a\n>\n>\n> b\n")) return 1;
+                sprintf(input, "> a\n>\n>%*s\n>\n> b", pad, "");
+                if (check_line_boundary(&opts, input, "> a\n>\n>\n>\n> b\n")) return 1;
+                sprintf(input, "> a\n>%*s\n\n> b", pad, "");
+                if (check_line_boundary(&opts, input, "> a\n\n> b\n")) return 1;
                 sprintf(input, "- a\n  - b\n    > q\n  >%*s\n  > r\n\nend", pad, "");
                 if (check_line_boundary(&opts, input, "- a\n  - b\n    > q\n  >\n  > r\n\nend\n")) return 1;
                 sprintf(input, "- a\n  - b\n    > q\n  >%*s\nend\n\nmore", pad, "");
                 if (check_line_boundary(&opts, input, "- a\n  - b\n    > q\n\nend\n\nmore\n")) return 1;
             }
+            if (check_line_boundary(&opts, "**See *docs/*.** next", "See docs/. next\n") ||
+                check_line_boundary(&opts, "**See *docs/*. end** next", "See docs/. end next\n") ||
+                check_line_boundary(&opts, "**See *docs/*.c* end** next", "See docs/*.c end next\n") ||
+                check_line_boundary(&opts, "__*src/*.界*__ next", "src/*.界 next\n")) return 1;
             if (check_line_boundary(&opts, "**Use <https://a.com>_** tail", "Use https://a.com_ tail\n") ||
                 check_line_boundary(&opts, "**Use `code`_** tail", "Use code_ tail\n") ||
                 check_line_boundary(&opts, "**Use [word](url)_** tail", "Use word (url)_ tail\n") ||
@@ -11883,7 +11893,8 @@ static int test_html_inline_boundaries(void)
                         "each quoted code line has one structural marker");
         capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts,
-                        "**_foo___bar_** next\n\n__*2*3=6*__ next\n\n__*src/*.c*__ next\n\n",
+                        "**_foo___bar_** next\n\n__*2*3=6*__ next\n\n__*src/*.c*__ next\n\n"
+                        "**See *docs/*.** next\n\n> a\n> \n>\n> b\n>\n\n> c",
                         fragments[i], &cap) == MDF_OK, "nested literal markers render");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">foo___bar</span>",
                                  "identifier remains in both styles across a long underscore run");
@@ -11891,6 +11902,11 @@ static int test_html_inline_boundaries(void)
                                  "operator remains in both styles");
         fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">src/*.c</span>",
                                  "file glob remains in both styles");
+        fails += expect_contains(cap.out, "font-weight:700;font-style:italic;\">docs/</span>"
+                                 "<span style=\"color:rgb(229,229,229);font-weight:700;\">.</span>"
+                                 "<span style=\"color:rgb(220,220,220);\"> next</span>",
+                                 "a directory can close before a sentence period");
+        fails += expect(count_text(cap.out, "&gt;") == 5, "only consecutive quoted lines retain blank markers");
         capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, input, fragments[i], &cap) == MDF_OK,
                         "HTML quote and inline transitions render");
