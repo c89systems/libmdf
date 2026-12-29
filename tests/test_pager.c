@@ -183,6 +183,27 @@ static long elapsed_milliseconds(const struct timespec *start, const struct time
     return seconds < 0 ? -1 : seconds * 1000L + nanoseconds / 1000000L;
 }
 
+static int read_pty_chunk(int fd, capture *out, long milliseconds)
+{
+    fd_set reads;
+    struct timeval timeout;
+    char bytes[1024];
+    ssize_t n;
+    int ready;
+
+    if (fd < 0 || fd >= FD_SETSIZE) return -1;
+    FD_ZERO(&reads);
+    FD_SET(fd, &reads);
+    timeout.tv_sec = milliseconds / 1000;
+    timeout.tv_usec = (milliseconds % 1000) * 1000;
+    ready = select(fd + 1, &reads, NULL, NULL, &timeout);
+    if (ready <= 0) return ready == 0 || errno == EINTR ? 0 : -1;
+    n = read(fd, bytes, sizeof(bytes));
+    if (n < 0 && errno != EINTR && errno != EIO) return -1;
+    if (n > 0 && capture_append(out, bytes, (size_t)n) != 0) return -1;
+    return 0;
+}
+
 static int wait_for_output(int fd, capture *out, long milliseconds)
 {
     struct timespec started;
@@ -191,30 +212,16 @@ static int wait_for_output(int fd, capture *out, long milliseconds)
     out->frame_start = out->frame_end = 0;
     if (clock_gettime(CLOCK_MONOTONIC, &started) != 0) return -1;
     for (;;) {
-        fd_set reads;
         struct timespec now;
-        struct timeval timeout;
-        char bytes[1024];
         long elapsed;
         long remaining;
-        ssize_t n;
-        int ready;
 
         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
         elapsed = elapsed_milliseconds(&started, &now);
         if (elapsed < 0 || elapsed >= milliseconds) return 0;
         remaining = milliseconds - elapsed;
         if (remaining > 20) remaining = 20;
-        FD_ZERO(&reads);
-        FD_SET(fd, &reads);
-        timeout.tv_sec = remaining / 1000;
-        timeout.tv_usec = (remaining % 1000) * 1000;
-        ready = select(fd + 1, &reads, NULL, NULL, &timeout);
-        if (ready < 0 && errno != EINTR) return -1;
-        if (ready > 0) {
-            n = read(fd, bytes, sizeof(bytes));
-            if (n > 0 && capture_append(out, bytes, (size_t)n) != 0) return -1;
-        }
+        if (read_pty_chunk(fd, out, remaining) != 0) return -1;
     }
 }
 
@@ -237,7 +244,7 @@ static int wait_for_marker_after(int fd, capture *out, const char *marker,
         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
         elapsed = elapsed_milliseconds(&started, &now);
         if (elapsed < 0 || elapsed >= 2000) return -1;
-        if (wait_for_output(fd, out, 20) != 0) return -1;
+        if (read_pty_chunk(fd, out, 20) != 0) return -1;
     }
 }
 
@@ -274,6 +281,7 @@ static int wait_for_redraw(int fd, capture *out, const char *marker)
     struct timespec started;
     size_t scan;
 
+    out->frame_start = out->frame_end = 0;
     if (clock_gettime(CLOCK_MONOTONIC, &started) != 0) return -1;
     scan = 0;
     for (;;) {
@@ -298,7 +306,7 @@ static int wait_for_redraw(int fd, capture *out, const char *marker)
         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
         elapsed = elapsed_milliseconds(&started, &now);
         if (elapsed < 0 || elapsed >= 2000) return -1;
-        if (wait_for_output(fd, out, 20) != 0) return -1;
+        if (read_pty_chunk(fd, out, 20) != 0) return -1;
     }
 }
 
@@ -985,7 +993,7 @@ static int wait_for_pager_child(pid_t pid, int *status, int master, capture *out
         if (finished < 0 && errno != EINTR) return -1;
         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
         if (elapsed_milliseconds(&start, &now) >= 5000) break;
-        if (wait_for_output(master, out, 10) != 0) return -1;
+        if (read_pty_chunk(master, out, 10) != 0) return -1;
     }
 
     fprintf(stderr, "pager child %ld did not exit within five seconds\n", (long)pid);
