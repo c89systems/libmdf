@@ -1,5 +1,11 @@
 /* Markdown, width, ANSI, nonspooling limit (0 = default), resize to 6 after byte,
  * one-based deciding byte per sink write (omitted = EOF), exact write payloads. */
+{"abc:&quot;xyz end", 80, 0, 0, 0, {14}, {"abc:\"xyz", " ", "end", "\n"}},
+{"abc:\\\"xyz end", 80, 0, 0, 0, {10}, {"abc:\"xyz", " ", "end", "\n"}},
+{"a:&amp; next", 80, 0, 0, 0, {4, 8}, {"a:", "&", " ", "next", "\n"}},
+{"> 7. first\n  outside\n> 1. new\n", 80, 0, 0, 0,
+ {3, 6, 6, 11, 11, 14, 21, 24, 24, 24, 27, 27, 30, 30},
+ {">", " ", "7.", " ", "first", "\n", "outside", "\n", "\n", ">", " ", "1.", " ", "new", "\n"}},
 {"snake_case-**_foo_** rest", 80, 1, 0, 0, {21},
  {"snake_case-\033[1m\033[3m\033[1;35mfoo", "\033[0m ", "rest", "\n"}},
 {"file\\*name-__*foo*__ rest", 80, 1, 0, 0, {21},

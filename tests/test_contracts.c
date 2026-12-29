@@ -1614,6 +1614,19 @@ static int check_list_block_boundaries(mdf_options *opts)
     char input[320];
     char expected[96];
 
+    /* The same prose can continue a quote lazily, resume a parent
+     * list or start a paragraph outside both. Probe all three owners. */
+    for (i = 1; i <= 3; i++) {
+        for (j = 0; j < sizeof(words) / sizeof(words[0]); j++) {
+            sprintf(input, "> 7. first\n%*s%s\n> 1. new", (int)i, "", words[j].source);
+            sprintf(expected, "> 7. first\n%s\n\n> 1. new\n", words[j].visible);
+            if (check_line_boundary(opts, input, expected)) return 1;
+        }
+    }
+    if (check_line_boundary(opts, "> 7. first\noutside\n> 1. new", "> 7. first outside\n> 8. new\n") ||
+        check_line_boundary(opts, "> 7. first\n>   inside\n> 1. new", "> 7. first inside\n> 8. new\n") ||
+        check_line_boundary(opts, "1. outer\n   > 7. first\n   outside\n1. new",
+                            "1. outer\n   > 7. first\n   outside\n2. new\n")) return 1;
     /* A dedent changes the structural tab boundary on the first code
      * line. It must consume the same columns as later lines. */
     for (i = 7; i <= 9; i++) {
@@ -9207,9 +9220,18 @@ static int test_punctuation_token_boundaries(void)
         size_t decision;
         size_t decided_writes;
     } cases[] = {
-        {"- a:&amp;", 2, {"-", " ", "a:", "&", "\n"}, 5, 5, 3},
-        {"-  a:&amp;", 2, {"-", " ", "a:", "&", "\n"}, 5, 6, 3},
-        {"a:&amp;", 2, {"a:", "&", "\n"}, 3, 3, 1},
+        {"abc:\"xyz", 4, {"abc:", "\n"}, 2, 0, 0},
+        {"abc:\\\"xyz", 4, {"abc:", "\n"}, 2, 0, 0},
+        {"abc:&quot;xyz", 4, {"abc:", "\n"}, 2, 0, 0},
+        {"https:&quot;xyz", 4, {"http", "\n"}, 2, 0, 0},
+        {"http:\\'xyz", 8, {"http:'xy", "\n"}, 2, 0, 0},
+        {"abc,&quot;xyz", 6, {"abc,\"x", "\n"}, 2, 0, 0},
+        {"abc;\\\"xyz", 6, {"abc;\"x", "\n"}, 2, 0, 0},
+        {"abc:&qux", 4, {"abc:", "&qux", "\n"}, 3, 8, 1},
+        {"abc;\\*", 4, {"abc;", "*", "\n"}, 3, 6, 1},
+        {"- a:&amp;", 2, {"-", " ", "a:", "&", "\n"}, 5, 6, 3},
+        {"-  a:&amp;", 2, {"-", " ", "a:", "&", "\n"}, 5, 7, 3},
+        {"a:&amp;", 2, {"a:", "&", "\n"}, 3, 4, 1},
         {"a,(b", 2, {"a,", "(b", "\n"}, 3, 3, 1},
         {"a;[b", 2, {"a;", "[b", "\n"}, 3, 3, 1},
         {"_Note:_important_, please_", 80, {"Note:", "important", ",", " ", "please", "\n"}, 6, 8, 1},
@@ -12316,6 +12338,12 @@ static int test_html_inline_boundaries(void)
     mdf_options_init(&opts);
     opts.html_font_source = MDF_HTML_FONT_SOURCE_EXTERNAL;
     for (i = 0; i < sizeof(fragments) / sizeof(fragments[0]); i++) {
+        fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, "> 7. first\n  outside\n> 1. new\n",
+                                                   fragments[i], &cap) == MDF_OK, "quoted list interruption renders");
+        fails += expect(count_text(cap.out, "class=\"mdf-line\"") == 2 &&
+                        strstr(cap.out, ">outside</span>") && strstr(cap.out, ">1.</span>") &&
+                        !strstr(cap.out, ">8.</span>"), "outside prose separates independent quoted lists");
+        capture_free(&cap);
         fails += expect(incremental_capture_format(MDF_FORMAT_HTML, &opts, "- **Note:**foo\n\n  - nested",
                                                    fragments[i], &cap) == MDF_OK, "HTML list paragraphs render");
         fails += expect(count_text(cap.out, "class=\"mdf-line\"") == 2 &&

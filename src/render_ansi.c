@@ -13,7 +13,7 @@ enum { ANSI_EMPH_LEFT_TEXT, ANSI_EMPH_LEFT_PUNCT, ANSI_EMPH_LEFT_SPACE, ANSI_EMP
 
 enum ansi_punct_state {
     ANSI_PUNCT_NONE,
-    ANSI_PUNCT_QUOTE_ASCII,
+    ANSI_PUNCT_WORD,
     ANSI_PUNCT_SCHEME_COLON,
     ANSI_PUNCT_SCHEME_SLASH,
     ANSI_PUNCT_SENTENCE
@@ -5512,11 +5512,25 @@ static int ansi_finish_streamed_emphasis(mdf_impl *impl, mdf_sink *sink)
     return 0;
 }
 
+/* Punctuation belongs to the layout word until the next visible
+ * character settles attachment. Escapes, entities and literal input
+ * use the same test. A nonbreaking space has no break opportunity. */
+static int ansi_settle_punctuation(mdf_impl *impl, mdf_sink *sink, unsigned long cp)
+{
+    int pending;
+
+    pending = impl->ansi_punct_pending;
+    if (!pending) return 0;
+    impl->ansi_punct_pending = ANSI_PUNCT_NONE;
+    if (ansi_is_quote_codepoint(cp) || cp == 0xa0 ||
+        (pending == ANSI_PUNCT_SENTENCE && (cp == '!' || cp == '?'))) return 0;
+    return ansi_flush_word(impl, sink);
+}
+
 /* Rejecting an entity need not resolve the surrounding styled word. */
 static int ansi_append_literal_entity(mdf_impl *impl, mdf_sink *sink)
 {
-    if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE &&
-        ansi_flush_word(impl, sink) != 0) return -1;
+    if (ansi_settle_punctuation(impl, sink, '&') != 0) return -1;
     if (ansi_write_visible_cstr(impl, sink, "&") != 0) return -1;
     if (impl->inline_entity_len > 0 && ansi_write_visible(impl, sink, impl->inline_entity, impl->inline_entity_len) != 0) return -1;
     impl->inline_mode = ANSI_TEXT;
@@ -9538,10 +9552,7 @@ static int ansi_inline_emit_entity(mdf_impl *impl, mdf_sink *sink, const char *d
         impl->inline_mode = ANSI_EMPHASIS;
         if (ansi_resolve_url_delimiter(impl, sink, ANSI_URL_ATTACHED_SUFFIX) != 0) return -1;
     }
-    if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE) {
-        impl->ansi_punct_pending = ANSI_PUNCT_NONE;
-        if (!nbsp_entity && *decoded != '"' && ansi_flush_word(impl, sink) != 0) return -1;
-    }
+    if (ansi_settle_punctuation(impl, sink, nbsp_entity ? 0xa0 : (unsigned char)*decoded) != 0) return -1;
     if (nbsp_entity && impl->format == MDF_FORMAT_HTML) {
         impl->inline_html_nbsp_pending = 1;
         impl->inline_html_nbsp_prev_digit = ascii_is_digit_char(impl->ansi_prev_char);
@@ -9725,37 +9736,6 @@ int ansi_inline_flush_literal_char(mdf_impl *impl, mdf_sink *sink, char c)
     return ansi_write_visible_char(impl, sink, c);
 }
 
-static int ansi_resolve_sentence_punctuation(mdf_impl *impl, mdf_sink *sink, char c)
-{
-    const char *prefix;
-    int pending;
-    unsigned char byte;
-    int attached;
-
-    pending = impl->ansi_punct_pending;
-    byte = (unsigned char)c;
-    prefix = ansi_punct_prefix(pending);
-    if (!prefix) {
-        if (byte == 0xe2 || byte == 0xc2) {
-            impl->ansi_punct_pending = byte;
-            return 1;
-        }
-        attached = ansi_is_quote_char(c) || c == '!' || c == '?';
-    } else {
-        if (pending == 0xe2 && byte == 0x80) {
-            impl->ansi_punct_pending = 0xe280;
-            return 1;
-        }
-        attached = (pending == 0xe280 && byte >= 0x80 && byte <= 0xbf &&
-                    ansi_is_quote_codepoint(0x2000u + byte - 0x80u)) ||
-                   (pending == 0xc2 && byte == 0xa0);
-    }
-    impl->ansi_punct_pending = ANSI_PUNCT_NONE;
-    if (!attached && ansi_flush_word(impl, sink) != 0) return -1;
-    if (prefix != NULL && ansi_write_visible_cstr(impl, sink, prefix) != 0) return -1;
-    return 0;
-}
-
 static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c)
 {
     /* Plain HTML needs no word-fit decision. The bridge joins UTF-8
@@ -9789,7 +9769,7 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
     else if (c == ':' && mdf_word_pending_scheme(&impl->word))
         impl->ansi_punct_pending = ANSI_PUNCT_SCHEME_COLON;
     else
-        impl->ansi_punct_pending = ANSI_PUNCT_QUOTE_ASCII;
+        impl->ansi_punct_pending = ANSI_PUNCT_WORD;
     return 0;
 }
 
@@ -9825,11 +9805,7 @@ static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
         if (ansi_resolve_url_delimiter(impl, sink, ansi_is_quote_char(c) ?
                 ANSI_URL_ATTACHED_SUFFIX : ANSI_URL_CONTINUES) != 0) return -1;
     }
-    /* Literal bytes still follow any syntax prefix retained before the escape.
-     * Use ordinary word flushing so a deferred URI slash keeps its boundary. */
-    if (ansi_scheme_pending(impl) && ansi_flush_word(impl, sink) != 0) return -1;
-    if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE &&
-        ansi_resolve_sentence_punctuation(impl, sink, c) < 0) return -1;
+    if (ansi_settle_punctuation(impl, sink, (unsigned char)c) != 0) return -1;
     if (impl->inline_outer_paren_candidate) {
         if (ansi_write_visible_cstr(impl, sink, "(") != 0) return -1;
         impl->inline_outer_paren_candidate = 0;
@@ -9851,18 +9827,20 @@ static int ansi_process_escaped_char(mdf_impl *impl, mdf_sink *sink, char c)
 
 static int ansi_resolve_pending_punctuation(mdf_impl *impl, mdf_sink *sink, char c, int literal)
 {
-    if (impl->ansi_punct_pending == ANSI_PUNCT_NONE) return 0;
-    /* Decide before dispatching inline syntax, even when the next byte
-     * shares a token with the punctuation. Only :// completes a supported
-     * scheme. A quote after https: attaches like any other quoted text. */
-    if (impl->ansi_punct_pending == ANSI_PUNCT_QUOTE_ASCII ||
-        impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_COLON) {
-        if (c == '/' && impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_COLON) {
+    const char *prefix;
+    unsigned long cp;
+    int pending;
+
+    pending = impl->ansi_punct_pending;
+    if (!pending) return 0;
+    /* Only contiguous source slashes complete a bare scheme. Without
+     * the first slash the colon has ordinary punctuation semantics. */
+    if (pending == ANSI_PUNCT_SCHEME_COLON) {
+        if (c == '/') {
             impl->ansi_punct_pending = ANSI_PUNCT_SCHEME_SLASH;
             return 1;
         }
-        impl->ansi_punct_pending = ANSI_PUNCT_NONE;
-        return ansi_is_quote_char(c) ? 0 : ansi_flush_word(impl, sink);
+        impl->ansi_punct_pending = pending = ANSI_PUNCT_WORD;
     }
     if (impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_SLASH) {
         impl->ansi_punct_pending = ANSI_PUNCT_NONE;
@@ -9872,23 +9850,31 @@ static int ansi_resolve_pending_punctuation(mdf_impl *impl, mdf_sink *sink, char
         if (c == '/') return ansi_write_visible_char(impl, sink, c) == 0 ? 1 : -1;
         return 0;
     }
-    /* Continuing a sentence mark run does not change the URL decision. */
-    if (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE && impl->inline_mode == ANSI_TEXT &&
-        !impl->ansi_escape_pending && (c == '?' || c == '!'))
-        return ansi_write_visible_char(impl, sink, c) == 0 ? 1 : -1;
-    /* A literal byte is already visible, even if it would introduce
-     * Markdown syntax. A split quote or NBSP can continue in the next
-     * literal fragment without opening that path to unfinished Markdown. */
-    if (literal || impl->ansi_punct_pending > ANSI_PUNCT_SENTENCE ||
-        (impl->ansi_punct_pending == ANSI_PUNCT_SENTENCE && !impl->ansi_escape_pending &&
-         impl->inline_mode != ANSI_ENTITY && c != '\\' && c != '&' && c != '*' && c != '_')) {
-        int consumed;
-
-        consumed = ansi_resolve_sentence_punctuation(impl, sink, c);
-        impl->ansi_literal_punct_prefix = literal && consumed > 0;
-        return consumed;
+    cp = (unsigned char)c;
+    prefix = ansi_punct_prefix(pending);
+    if (!prefix) {
+        if (!literal && (impl->ansi_escape_pending || impl->inline_mode == ANSI_ENTITY ||
+                         c == '\\' || c == '&')) return 0;
+        if (pending == ANSI_PUNCT_SENTENCE) {
+            if (!literal && (c == '*' || c == '_')) return 0;
+            if (c == '?' || c == '!') return ansi_write_visible_char(impl, sink, c) == 0 ? 1 : -1;
+        }
+        if (cp != 0xe2 && cp != 0xc2) return ansi_settle_punctuation(impl, sink, cp);
+        impl->ansi_punct_pending = (int)cp;
+    } else if (pending == 0xe2 && cp == 0x80) {
+        impl->ansi_punct_pending = 0xe280;
+    } else {
+        /* Only these prefixes can still form a quote or NBSP. Keep
+         * their bytes in order even if the UTF-8 is incomplete. */
+        impl->ansi_literal_punct_prefix = 0;
+        if (pending == 0xe280 && cp >= 0x80 && cp <= 0xbf) cp += 0x2000 - 0x80;
+        else if (pending != 0xc2 || cp != 0xa0) cp = 0;
+        if (ansi_settle_punctuation(impl, sink, cp) != 0 ||
+            ansi_write_visible_cstr(impl, sink, prefix) != 0) return -1;
+        return 0;
     }
-    return 0;
+    impl->ansi_literal_punct_prefix = literal;
+    return 1;
 }
 
 static int ansi_url_bracket_kind(mdf_impl *impl)
@@ -9926,7 +9912,7 @@ process_inline_input:
         if (after_item) impl->inline_emph_streaming = 2;
         /* A punctuation decision can emit the prefix here. Its marker
          * still touches that prefix even after word storage is empty. */
-        after_punctuation = impl->ansi_punct_pending == ANSI_PUNCT_QUOTE_ASCII ||
+        after_punctuation = impl->ansi_punct_pending == ANSI_PUNCT_WORD ||
                             impl->ansi_punct_pending == ANSI_PUNCT_SCHEME_COLON;
         consumed = ansi_resolve_pending_punctuation(impl, sink, c, 0);
         if (consumed < 0) return -1;
@@ -10629,6 +10615,11 @@ ansi_case5_content:
                 } else if (ansi_append_literal_entity(impl, sink) != 0) return -1;
                 goto process_inline_input;
             }
+            /* All names sharing a prefix agree on attachment. As soon
+             * as neither a quote nor NBSP is possible, release the word
+             * even though the entity itself still needs its semicolon. */
+            if (impl->ansi_punct_pending && *decoded != '"' && *decoded != ' ' &&
+                ansi_settle_punctuation(impl, sink, '&') != 0) return -1;
             if (c == ';') {
                 if (ansi_inline_emit_entity(impl, sink, decoded) != 0) return -1;
             } else if (ansi_inline_append(impl, &impl->inline_entity, &impl->inline_entity_len, &impl->inline_entity_cap, &c, 1) != 0) {

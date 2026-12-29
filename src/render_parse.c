@@ -5102,6 +5102,7 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
     int depth;
     mdf_list_level *list;
     int opens_fence;
+    int leaves_quote;
     int indented;
     int hashes;
     int quote;
@@ -5199,12 +5200,13 @@ static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_ren
      * but a new list marker supplies its own. Keep the prefix together
      * until the marker probe has settled that choice. */
     if (opens_fence < 0 || (marker < 0 && ps->pending_quote_depth && block && list->content)) return MDF_OK;
-    if (hashes <= 0 && !opens_fence && (!block || marker)) {
-        /* Only an unindented paragraph can still become a lazy quote
-         * below. A hanging continuation resumes its outer list. */
-        if (!depth && i && !marker && !hashes && list->content && current_list(impl)->quote_depth) {
-            enter_list_block(impl, renderer, list);
-        } else list = current_list(impl);
+    /* Source depth and indentation determine ownership. A marker
+     * resolves its own level in start_list_item. Only unindented
+     * prose can inherit a deeper quote as a lazy continuation. */
+    leaves_quote = i && !marker && !hashes && !opens_fence && current_list(impl)->quote_depth > depth;
+    if (leaves_quote) impl->prev_quote_depth = 0;
+    if (!leaves_quote && hashes <= 0 && !opens_fence && (!block || marker)) {
+        list = current_list(impl);
     } else if (list->content) {
         enter_list_block(impl, renderer, list);
     } else {
