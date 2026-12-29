@@ -1707,6 +1707,27 @@ static int test_line_boundaries(void)
         opts.ansi_mode = styled ? MDF_ANSI_ON : MDF_ANSI_OFF;
         opts.margin_left = 1;
         opts.margin_right = 1;
+        for (pad = 0; pad <= 2; pad++) {
+            opts.margin_left = pad;
+            for (n = 4; n <= 12; n++) {
+                static const char *const styles[] = {"**", "*", "`"};
+                char base[24];
+
+                opts.width = (int)n + pad + opts.margin_right;
+                memset(base, 'a', n - 4);
+                strcpy(base + n - 4, "cafe");
+                for (i = 0; i < sizeof(styles) / sizeof(styles[0]); i++) {
+                    const char *marks;
+
+                    marks = i ? "\314\201\314\202" : "\314\201";
+                    sprintf(input, "[%s%s%s%sine](u)", styles[i], base, styles[i], marks);
+                    sprintf(expected, "%*s%s%s\n%*sine%s%*s(u)\n", pad, "", base, marks, pad, "",
+                            n < 7 ? "\n" : " ", n < 7 ? pad : 0, "");
+                    if (check_line_boundary(&opts, input, expected)) return 1;
+                }
+            }
+        }
+        opts.margin_left = 1;
         opts.width = 6;
         if (check_line_boundary(&opts, "9. a\n1. b\n   1. c", " 9. a\n 10.\n b\n 1. c\n") ||
             check_line_boundary(&opts, "999999999. a\n1. b", " 9999\n 9999\n 9. a\n 1000\n 0000\n 00.\n b\n")) return 1;
@@ -1832,6 +1853,14 @@ static int test_line_boundaries(void)
                 sprintf(input, "- a\n  - b\n    > q\n  >%*s\nend\n\nmore", pad, "");
                 if (check_line_boundary(&opts, input, "- a\n  - b\n    > q\n\nend\n\nmore\n")) return 1;
             }
+            if (check_line_boundary(&opts, "**/var/log**//application/*name*", "/var/log//application/name\n") ||
+                check_line_boundary(&opts, "**see *dir*//app/_name_ end**", "see dir//app/name end\n") ||
+                check_line_boundary(&opts, "*see **dir**//app/*name* end*", "see dir//app/name end\n") ||
+                check_line_boundary(&opts, "*dir*//app/_name_", "dir//app/name\n") ||
+                check_line_boundary(&opts, "**dir**www.site/*file*", "dirwww.site/file\n") ||
+                check_line_boundary(&opts, "**dir** //app/*name*", "dir //app/*name*\n") ||
+                check_line_boundary(&opts, "**dir**\302\240//app/*name*", "dir\302\240//app/*name*\n") ||
+                check_line_boundary(&opts, "*dir*\342\200\203www.site/*file*", "dir\342\200\203www.site/*file*\n")) return 1;
             if (check_nested_boundaries(&opts) || check_list_block_boundaries(&opts) ||
                 check_indented_quote_boundaries(&opts) ||
                 check_line_boundary(&opts, "*Use _*. next", "Use _. next\n") ||

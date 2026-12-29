@@ -64,6 +64,18 @@ size_t mdf_word_url_prefix(const unsigned char *s, size_t len)
     return word_prefix_matches(s, len, "http://") ? 7 : 0;
 }
 
+/* The storage boundary between styles is invisible to the address
+ * grammar. Only whitespace within a continuation starts a fresh head. */
+static size_t word_address_head_len(const mdf_word_storage *word)
+{
+    return word->continued && !word->head_offset ? 0 : word->head_len;
+}
+
+size_t mdf_word_address_prefix(const mdf_word_storage *word)
+{
+    return mdf_word_url_prefix(word->head, word_address_head_len(word));
+}
+
 /* The lexical head keeps advancing after truncation so that delimiters
  * still parse correctly. Only a prefix inside the retained range can
  * affect wrapping, including before a discarded nonbreaking space. */
@@ -74,9 +86,8 @@ size_t mdf_word_layout_url_prefix(const mdf_word_storage *word, size_t end)
     if (word->previous_url)
         return end >= word->previous_url_offset + word->previous_url ? word->previous_url : 0;
     if (end <= word->head_offset) return 0;
-    n = end - word->head_offset;
-    if (n > word->head_len) n = word->head_len;
-    return mdf_word_url_prefix(word->head, n);
+    n = mdf_word_address_prefix(word);
+    return n <= end - word->head_offset ? n : 0;
 }
 
 /* A style may have emitted the retained prefix, or the very first
@@ -88,10 +99,13 @@ int mdf_word_active(const mdf_word_storage *word)
 
 int mdf_word_pending_scheme(const mdf_word_storage *word)
 {
-    return (word->head_len == 4 && (word_prefix_matches(word->head, 4, "ftp:") ||
-                                    word_prefix_matches(word->head, 4, "git:"))) ||
-           (word->head_len == 5 && word_prefix_matches(word->head, 5, "http:")) ||
-           (word->head_len == 6 && word_prefix_matches(word->head, 6, "https:"));
+    size_t n;
+
+    n = word_address_head_len(word);
+    return (n == 4 && (word_prefix_matches(word->head, 4, "ftp:") ||
+                      word_prefix_matches(word->head, 4, "git:"))) ||
+           (n == 5 && word_prefix_matches(word->head, 5, "http:")) ||
+           (n == 6 && word_prefix_matches(word->head, 6, "https:"));
 }
 
 static void word_note_syntax(mdf_word_storage *word, unsigned char byte, size_t offset)

@@ -29,6 +29,7 @@ typedef struct mdf_word_storage {
     unsigned char head[8]; /* Lexical prefix, even at smaller word limits. */
     unsigned short space_prefix;
     unsigned char head_len;
+    unsigned char continued; /* This segment starts inside an existing lexical word. */
     unsigned char past_head; /* More lexical bytes followed the full prefix. */
     unsigned char entity_state; /* Lexical &name; suffix, including discarded bytes. */
     unsigned char has_underscore;
@@ -60,6 +61,7 @@ typedef struct mdf_text_view {
 
 struct mdf_impl;
 size_t mdf_word_url_prefix(const unsigned char *s, size_t len);
+size_t mdf_word_address_prefix(const mdf_word_storage *word);
 size_t mdf_word_layout_url_prefix(const mdf_word_storage *word, size_t end);
 int mdf_word_active(const mdf_word_storage *word);
 int mdf_word_pending_scheme(const mdf_word_storage *word);

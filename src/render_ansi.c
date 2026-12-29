@@ -58,6 +58,10 @@ int ansi_inline_append(mdf_impl *impl, char **buf, size_t *len, size_t *cap, con
     size_t need;
 
     if (buf == &impl->word.data) {
+        /* Closing a style does not begin a new address. A newly opened
+         * span can itself enclose an address, even after punctuation. */
+        if (!impl->word.len && !impl->word.truncated && impl->inline_mode == ANSI_TEXT)
+            impl->word.continued = impl->inline_emph_pending || impl->word.emitted;
         if (impl->inline_emph_pending && !impl->inline_emph_after_word)
             return mdf_word_append_after(impl, &impl->word,
                                          impl->emph_word.truncated ? ansi_word_limit(impl) : impl->word.emitted + impl->emph_word.len, src, n);
@@ -439,11 +443,6 @@ static int ansi_word_contains_byte(const char *s, size_t len, char want)
 static int ansi_word_is_url_like(const char *s, size_t len)
 {
     return mdf_word_url_prefix((const unsigned char *)s, len) != 0;
-}
-
-static int ansi_word_in_url(const mdf_word_storage *word)
-{
-    return mdf_word_url_prefix(word->head, word->head_len) != 0;
 }
 
 /* Nonbreaking whitespace restarts recognition without splitting layout. */
@@ -1532,7 +1531,7 @@ static int ansi_sim_flush_word(mdf_impl *impl, mdf_sink *sink, ansi_sim_word *wo
         impl->ansi_pending_space_plain = 0;
         if (ansi_write_word_byte(impl, sink, ' ') != 0) return -1;
     }
-    if (impl->opts.width > 0 && impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
+    if (word->cols && impl->opts.width > 0 && impl->ansi_col > ansi_current_rendered_prefix_width(impl) &&
         impl->ansi_col + (int)word->cols > impl->opts.width) {
         if (!preserve_prefix_line) {
             if (ansi_sim_style_switch(impl, sink, active_style, &ansi_sim_empty_style) != 0) return -1;
@@ -1611,6 +1610,10 @@ static int ansi_sim_emit_inputs_active(mdf_impl *impl, mdf_sink *sink, const ans
                 next_adv = utf8_decode_codepoint(inputs[input_idx + 1].text, inputs[input_idx + 1].len, &next_cp);
                 (void)next_adv;
             }
+            /* Leading marks in a style segment still belong to the
+             * preceding base. Settle them before fitting the next base. */
+            if (word.len && !word.cols && !unicode_is_combining(cp) &&
+                ansi_sim_flush_word(impl, sink, &word, &active_style, ANSI_SIM_BOUNDARY_NONE) != 0) goto fail;
             boundary = ansi_sim_classify_boundary(cp, next_cp);
             if (inputs[input_idx].kind == ANSI_SIM_PREFIX) {
                 boundary = ANSI_SIM_BOUNDARY_NONE;
@@ -3973,7 +3976,7 @@ static int ansi_emphasis_has_content(mdf_impl *impl)
 
 static int ansi_emphasis_in_url(mdf_impl *impl)
 {
-    return impl->inline_emph_streaming && ansi_word_in_url(ansi_emphasis_payload(impl));
+    return impl->inline_emph_streaming && mdf_word_address_prefix(ansi_emphasis_payload(impl));
 }
 
 /* In See&nbsp;**_https://x/a_** the inner opener belongs to the
@@ -8657,7 +8660,10 @@ static int ansi_emit_emphasis_segment(mdf_impl *impl, mdf_sink *sink)
     charged = ansi_word_charge(impl);
     if (ansi_inline_emit_streamed_emphasis_word(impl, sink, 0) != 0) return -1;
     ansi_carry_word_charge(impl, charged);
-    if (impl->word.emitted) memcpy(impl->word.discarded_tail, tail, sizeof(tail));
+    if (impl->word.emitted) {
+        impl->word.continued = 1;
+        memcpy(impl->word.discarded_tail, tail, sizeof(tail));
+    }
     return 0;
 }
 
@@ -9759,7 +9765,7 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
     }
     if (ansi_is_closing_punct_char(c) && impl->word.len > 0 &&
         ansi_word_ends_sentence(&impl->word) &&
-        !ansi_word_in_url(&impl->word)) {
+        !mdf_word_address_prefix(&impl->word)) {
         if (ansi_flush_word(impl, sink) != 0) {
             return -1;
         }
@@ -9772,7 +9778,7 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
      * the following word must never retroactively join two decisions.
      * Query punctuation stays in a recognized address. With a right
      * margin ansi_source_word_split bounds each row independently. */
-    if (ansi_word_in_url(&impl->word)) return 0;
+    if (mdf_word_address_prefix(&impl->word)) return 0;
     if (c == '?' || c == '!')
         impl->ansi_punct_pending = ANSI_PUNCT_SENTENCE;
     else if (c == ':' && mdf_word_pending_scheme(&impl->word))
@@ -9886,7 +9892,7 @@ static int ansi_url_bracket_kind(mdf_impl *impl)
     size_t prefix;
 
     word = impl->inline_mode == ANSI_EMPHASIS ? ansi_emphasis_payload(impl) : &impl->word;
-    prefix = mdf_word_url_prefix(word->head, word->head_len);
+    prefix = mdf_word_address_prefix(word);
     if (!prefix) return 0;
     /* A bracket directly after // starts the host, even past the word
      * cut. A discarded host byte still makes [label](url) a later link.
@@ -10035,7 +10041,7 @@ reprocess_inline_char:
                     goto reprocess_inline_char;
                 }
                 if (ansi_write_visible_char(impl, sink, '(') != 0) return -1;
-                if ((c == '*' || c == '_') && !ansi_word_in_url(&impl->word)) {
+                if ((c == '*' || c == '_') && !mdf_word_address_prefix(&impl->word)) {
                     impl->inline_outer_paren_candidate = 0;
                     if (ansi_begin_after_opener(impl, sink, c) != 0) return -1;
                     break;
@@ -10063,7 +10069,7 @@ reprocess_inline_char:
             }
             /* A marker within the address cannot start a new style or
              * decide an earlier styled word joined by nonbreaking space. */
-            if ((c == '*' || c == '_') && ansi_word_in_url(&impl->word)) {
+            if ((c == '*' || c == '_') && mdf_word_address_prefix(&impl->word)) {
                 if (ansi_write_visible_char(impl, sink, c) != 0) return -1;
                 break;
             }
