@@ -2700,7 +2700,7 @@ static int html_bridge_run_token(mdf_renderer *self, mdf_sink *sink, const mdf_t
     if (ansi_write_token(self, token, &bridge.sink) != 0) {
         rc = -1;
     } else if (html_should_flush_ansi_word_after_text(impl, token) &&
-               ansi_flush_word(impl, &bridge.sink) != 0) {
+               ansi_flush_html_text(impl, &bridge.sink) != 0) {
         rc = -1;
     }
     if (rc == 0 && chart_token && html_flush_pending_lines(self, sink, 0, '\n') != 0) {

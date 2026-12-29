@@ -109,6 +109,7 @@ void mdf_impl_mark_oom(mdf_impl *impl);
 
 int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink);
 int ansi_flush_word(mdf_impl *impl, mdf_sink *sink);
+int ansi_flush_html_text(mdf_impl *impl, mdf_sink *sink);
 int ansi_flush_ready(const mdf_impl *impl);
 int ansi_resolve_before_block(mdf_impl *impl, mdf_sink *sink);
 int ansi_space_boundary_ready(const mdf_impl *impl);

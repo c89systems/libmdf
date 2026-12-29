@@ -3549,7 +3549,7 @@ static int ansi_flush_word_reserved(mdf_impl *impl, mdf_sink *sink, size_t trail
         return ansi_flush_word_reserved(impl, sink, trailing_reserve);
     }
     if (impl->word.len == 0) {
-        if (impl->word.truncated || impl->word.emitted) mdf_word_clear(&impl->word);
+        if (impl->word.truncated || impl->word.emitted || impl->word.continued) mdf_word_clear(&impl->word);
         impl->ansi_punct_pending = ANSI_PUNCT_NONE;
         if (ansi_flush_pending_emit(impl, sink) != 0) {
             return -1;
@@ -3951,6 +3951,21 @@ static void ansi_carry_word_charge(mdf_impl *impl, size_t charged)
 
     pending = impl->word.len + impl->emph_word.len;
     impl->word.emitted = charged > pending ? charged - pending : 0;
+}
+
+/* An HTML text token ends a write, not a lexical word. Plain text
+ * goes straight to the bridge. A styled word also carries its byte
+ * charge across each write, including a rejected UTF-8 lead byte. */
+int ansi_flush_html_text(mdf_impl *impl, mdf_sink *sink)
+{
+    size_t charged;
+
+    charged = impl->word.emitted || impl->word.truncated || impl->ansi_pending_final_emph_style ?
+              ansi_word_charge(impl) : 0;
+    if (ansi_flush_word(impl, sink) != 0) return -1;
+    ansi_carry_word_charge(impl, charged);
+    impl->word.continued = 1;
+    return 0;
 }
 
 static int ansi_close_style_run(mdf_impl *impl, mdf_sink *sink, int count)
@@ -9610,7 +9625,7 @@ static void ansi_begin_inline_emphasis(mdf_impl *impl, char delim)
     impl->inline_emph_count = 1;
     impl->inline_emph_close_count = 0;
     mdf_word_clear(&impl->emph_word);
-    impl->inline_emph_after_word = mdf_word_active(&impl->word);
+    impl->inline_emph_after_word = mdf_word_active(&impl->word) || impl->word.continued;
     impl->inline_emph_parenthesized = 0;
     impl->inline_emph_streaming = 0;
     ansi_clear_nested_emphasis(impl);
@@ -9660,9 +9675,9 @@ static int ansi_handle_plain_visible_char(mdf_impl *impl, mdf_sink *sink, char c
      * (e.g. a rejected parenthesis) before handing it the next byte. */
     if (impl->format == MDF_FORMAT_HTML && ((unsigned char)c >= 0x80 || impl->disable_word_spooling) &&
         c != ' ' && c != '\n' && !impl->inline_emph_pending &&
-        !impl->word.emitted && !impl->word.truncated) {
-        if (impl->word.len && ansi_flush_word(impl, sink) != 0) return -1;
+        !impl->word.emitted && !impl->word.truncated && !impl->ansi_pending_final_emph_style) {
         if (ansi_flush_pending_space(impl, sink) != 0) return -1;
+        impl->word.continued = 1;
         return ansi_write_word_byte(impl, sink, c);
     }
     if (ansi_is_closing_punct_char(c) && impl->word.len > 0 &&

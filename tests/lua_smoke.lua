@@ -204,6 +204,37 @@ local out = mdf.render("# Lua\n\nbody\n", { ansi_mode = "on", boring = true })
 assert(out:match("Lua"), out)
 assert(out:match("body"), out)
 
+-- HTML can write text before a style boundary without ending its word.
+do
+  local opts = {format = "html", html_title = "Words", html_disable_embedded_font = true}
+  for _, ch in ipairs({"f", "é", "界", "😀"}) do
+    local input = "*__abc__*(" .. ch .. "oo) ok"
+    local visible = "abc(" .. ch .. "oo)"
+    for limit = 3, #visible do
+      local keep = limit < 4 + #ch and math.min(limit, 4) or limit
+      for _, step in ipairs({1, 3, #input}) do
+        local parts = {}
+        local stream = mdf.document_stream(opts, function(data) parts[#parts+1] = data end)
+        stream:set_word_buffer(limit, true)
+        for pos = 1, #input, step do stream:write(input:sub(pos, pos + step - 1)) end
+        stream:finish_document()
+        stream:close()
+        local html = table.concat(parts)
+        assert(utf8.len(html), "truncated HTML must be valid UTF-8")
+        local body = html:match("<main.->(.-)</main>"):gsub("<.->", "")
+        assert_equal(body, visible:sub(1, keep) .. " ok\n", input)
+      end
+    end
+  end
+  local version = "v*2*3 is current"
+  for _, step in ipairs({1, 2, #version}) do
+    local html = collect_stream(version, opts, step)
+    assert(html:match('font%-style:italic;[^>]*>2</span><span[^>]*>3 is current</span>'), html)
+    local ansi = collect_stream(version, {ansi_mode = "on"}, step)
+    assert(ansi:match("v\27%[3m.-2\27%[0m3 is current"), ansi)
+  end
+end
+
 -- A change of quote depth ends the paragraph just like an explicit closer.
 for _, format in ipairs({ "ansi", "html" }) do
   for _, width in ipairs({ 8, 17, 80 }) do
