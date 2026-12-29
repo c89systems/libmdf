@@ -2396,6 +2396,7 @@ typedef struct mdf_pager_document {
     uint64_t offset;
     int markdown;
     int word_wrap;
+    int after_tab;
     int word_cols;
     size_t word_text_len;
     int width;
@@ -2417,6 +2418,7 @@ typedef struct mdf_pager_checkpoint {
     uint64_t offset;
     uint64_t line;
     int col;
+    int after_tab;
     uint64_t query_generation;
     uint64_t query_count;
     size_t query_column;
@@ -2520,6 +2522,7 @@ static mdf_status mdf_pager_document_restart(mdf_pager_document *doc, uint64_t f
             columns -= doc->opts->margin_left;
         }
         doc->reflow.width = columns;
+        doc->after_tab = checkpoint != NULL && checkpoint->after_tab;
         doc->word_cols = 0;
         doc->word_text_len = 0;
     }
@@ -2561,9 +2564,14 @@ static int mdf_pager_place_word(mdf_pager_document *doc, int wrap)
     mdf_pager_buffer *word;
 
     word = &doc->fragment;
-    if (!word->len) return 0;
-    if (wrap) word->data[0] = '\n';
-    if (mdf_pager_reflow_chunk(&doc->reflow, word->data, word->len) != 0) return -1;
+    if (wrap && doc->after_tab) {
+        /* The tab's searchable spaces are already committed. Move only
+         * the word, without consuming another source or search byte. */
+        if (mdf_pager_reflow_append_wrap(&doc->reflow) != 0) return -1;
+        doc->reflow.col = 0;
+    } else if (wrap) word->data[0] = '\n';
+    if (word->len && mdf_pager_reflow_chunk(&doc->reflow, word->data, word->len) != 0) return -1;
+    doc->after_tab = 0;
     word->len = 0;
     doc->word_cols = 0;
     doc->word_text_len = 0;
@@ -2586,7 +2594,7 @@ static int mdf_pager_wrap_text(mdf_pager_document *doc, const char *src, size_t 
     while (i < len) {
         size_t start;
 
-        if (word->len) {
+        if (word->len || doc->after_tab) {
             unsigned long cp;
             size_t adv;
             int cols;
@@ -2627,8 +2635,13 @@ static int mdf_pager_wrap_text(mdf_pager_document *doc, const char *src, size_t 
             i++;
             continue;
         }
-        start = i++;
-        while (i < len && src[i] != ' ') i++;
+        start = i;
+        if (src[i] == ' ') i++;
+        while (i < len && src[i] != ' ' && src[i] != '\t') i++;
+        if (i < len && src[i] == '\t') {
+            i++;
+            doc->after_tab = 1;
+        }
         if (mdf_pager_reflow_chunk(flow, src + start, i - start) != 0) return -1;
     }
     return final ? mdf_pager_place_word(doc, 0) : 0;
@@ -2784,6 +2797,7 @@ static mdf_status mdf_pager_document_read(mdf_pager_document *doc, size_t max_by
         checkpoint->offset = mdf_pager_literal_offset(doc);
         checkpoint->line = doc->view->next_line;
         checkpoint->col = doc->reflow.col;
+        checkpoint->after_tab = doc->after_tab;
         checkpoint->query_generation = doc->search->scan.generation;
         checkpoint->query_count = doc->search->scan.count;
         checkpoint->query_column = doc->view->query_column;

@@ -154,6 +154,7 @@ Markdown always uses its renderer's layout.
 
 Literal mode shows control characters safely.
 A tab advances to the next eight-column stop.
+Its spaces remain searchable when the next word moves to a new row.
 A carriage return may be part of CRLF.
 Retain it until the next character or EOF.
 A standalone return displays as `^M`.

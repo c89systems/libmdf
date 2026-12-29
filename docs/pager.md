@@ -44,7 +44,7 @@ mode explicitly to override the extension.
 | Auto selection | Mode | Layout |
 | --- | --- | --- |
 | `.md` | `markdown` | Render Markdown at terminal width with its own wrapping rules. |
-| `.txt` | `text` | Keep literal lines and move words to the next row at spaces. Split long words at display columns. |
+| `.txt` | `text` | Keep literal lines and wrap words at spaces and tabs. Split long words at display columns. |
 | Other names | `raw` | Keep literal text and hard-wrap at the screen edge, ignoring width and margins. |
 
 `--pager-wrap on` (also `true` or `yes`) selects text layout for literal
