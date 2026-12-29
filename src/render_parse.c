@@ -4816,7 +4816,7 @@ static mdf_list_level *plan_list_level(mdf_parser_impl *impl, size_t indent, int
     }
     if (parent == impl->list_stack + MDF_MAX_LIST_DEPTH) return NULL;
     level->quote_depth = quote_depth;
-    level->source = (unsigned char)indent;
+    level->source = (unsigned short)indent;
     level->visual = indent ? 2 : 0;
     if (parent->quote_depth == quote_depth) {
         level->visual += parent->visual;
@@ -4890,7 +4890,7 @@ static mdf_status start_list_item(parse_state *ps, mdf_parser_impl *impl, mdf_re
         st = flush_pending_list_item_end(impl, renderer, sink);
     }
     if (st != MDF_OK) return st;
-    level.content = (unsigned char)(separator + 1);
+    level.content = (unsigned short)(separator + 1);
     level.padding = (unsigned char)(ps->list_marker_len + 1);
     *slot = level;
     impl->list_stack_len = (size_t)(slot - impl->list_stack);

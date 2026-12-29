@@ -1517,6 +1517,7 @@ static int check_indented_quote_boundaries(mdf_options *opts)
 
 static int check_list_block_boundaries(mdf_options *opts)
 {
+    static const char *const probes[] = {"[x] ", "[ ] ", "[X] ", "    "};
     static const char *const quotes[] = {"> ", "> > "};
     static const char *const items[] = {"- ", "1. ", "12. "};
     static const struct { const char *source; const char *visible; } words[] = {
@@ -1526,9 +1527,19 @@ static int check_list_block_boundaries(mdf_options *opts)
     size_t i;
     size_t j;
     size_t k;
-    char input[96];
+    char input[320];
     char expected[96];
 
+    /* The marker fits the line prefix. Its task or extra separator
+     * can take the content past column 255 without changing ownership. */
+    for (i = 248; i <= 253; i++) {
+        for (j = 0; j < sizeof(probes) / sizeof(probes[0]); j++) {
+            sprintf(input, "1. parent\n%*s- %schild\n\n   para\n1. next", (int)i, "", probes[j]);
+            sprintf(expected, "1. parent\n\n   - %schild\n\n   para\n2. next\n",
+                    probes[j][0] == '[' ? probes[j] : "");
+            if (check_line_boundary(opts, input, expected)) return 1;
+        }
+    }
     for (i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
         const char *item;
         int pad;

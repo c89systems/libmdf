@@ -347,10 +347,11 @@ typedef struct mdf_sink_callback_guard {
 } mdf_sink_callback_guard;
 
 typedef struct mdf_list_level {
-    /* Both offsets are bounded by the fixed line and marker prefixes. */
-    unsigned char source;
+    /* Source offsets include up to four task or separator bytes beyond
+     * the line prefix. Output offsets use the smaller normalized marker. */
+    unsigned short source;
+    unsigned short content;
     unsigned char visual;
-    unsigned char content;
     unsigned char padding;
     int quote_depth;
     unsigned long next;
