@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.1
+
+- The pager startup test waits for the full terminal redraw before checking the
+  status bar, so partial PTY reads no longer cause false failures on macOS.
+
 ## 0.24.0
 
 - `cmdf` pagers render Markdown for `.md`, word-wrap literal text within the
