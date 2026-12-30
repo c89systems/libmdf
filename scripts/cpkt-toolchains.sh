@@ -122,9 +122,15 @@ bootlin_ready() {
     existing_compiler_file "$root/bin/$prefix-g++" libgcc.a "$root" >/dev/null
 }
 
-osxcross_candidate() {
-  local root=${OSXCROSS_ROOT:-${HOME:-}/.local/cross/osxcross} prefix candidate
+osxcross_candidate() (
+  # Only the compile/link smoke checks the build's deployment target.
+  unset MACOSX_DEPLOYMENT_TARGET
+  local root=${OSXCROSS_ROOT:-${HOME:-}/.local/cross/osxcross} prefix candidate sdk required
+  local sdk_parent probe_output probe_failure=
   local -a prefixes=()
+  [[ ! -v OSXCROSS_SDKROOT || ${OSXCROSS_SDKROOT:-} == /* ]] || return 1
+  [[ -d "$root" ]] || return 1
+  root=$(CDPATH= cd -- "$root" && pwd -P) || return 1
   if [[ -n ${CPKT_OSXCROSS_HOST:-} ]]; then
     prefixes=("$CPKT_OSXCROSS_HOST")
   else
@@ -143,12 +149,70 @@ osxcross_candidate() {
     [[ -x "$root/bin/$prefix-clang" ]] && [[ -x "$root/bin/$prefix-clang++" ]] &&
       [[ -x "$root/bin/$prefix-ld" ]] && [[ -x "$root/bin/$prefix-ar" ]] &&
       [[ -x "$root/bin/$prefix-ranlib" ]] && [[ -x "$root/bin/$prefix-strip" ]] &&
+      [[ -f "$root/bin/$prefix-install_name_tool" && -x "$root/bin/$prefix-install_name_tool" ]] &&
       [[ -x "$root/bin/$prefix-nm" ]] && [[ -x "$root/bin/$prefix-otool" ]] || continue
-    printf 'osxcross|%s|%s\n' "$root" "$prefix"
+    # Query the selected compiler wrapper's own configuration.
+    sdk=$("$root/bin/$prefix-clang" -foc-run-prog=osxcross-conf 2>/dev/null |
+      sed -n 's/^export OSXCROSS_SDK="\(.*\)"$/\1/p') || continue
+    [[ "$sdk" == /* && -d "$sdk" ]] || continue
+    # Follow parent symlinks before .. but keep the SDK name osxcross uses for its version.
+    sdk_parent=$(CDPATH= cd -P -- "$(dirname -- "$sdk")" && pwd -P) || continue
+    sdk="${sdk_parent%/}/$(basename -- "$sdk")" || continue
+    for required in usr/include/stdio.h usr/lib/libSystem.tbd; do
+      [[ -f "$sdk/$required" && -s "$sdk/$required" ]] || continue 2
+    done
+    # Probe at the arm64 baseline even if the wrapper targets a newer macOS version.
+    if ! probe_output=$("$root/bin/$prefix-clang" -### -arch arm64 -mmacosx-version-min=11.0 \
+        -isysroot "$sdk" -x c /dev/null -o /dev/null 2>&1); then
+      printf -v probe_failure '%s rejected SDK %s. Check OSXCROSS_SDKROOT (%s).\n%s' \
+        "$prefix-clang" "$sdk" "${OSXCROSS_SDKROOT-(unset)}" "$probe_output"
+      continue
+    fi
+    printf 'osxcross|%s|%s|%s\n' "$root" "$prefix" "$sdk"
     return 0
   done
+  if [[ -n "$probe_failure" ]]; then
+    printf 'cpkt-toolchains: %s\n' "$probe_failure" >&2
+  fi
   return 1
+)
+
+reject_osxcross_sdk_override() {
+  die "cannot use OSXCROSS_SDKROOT=$(printf '%q' "$OSXCROSS_SDKROOT") with the selected osxcross toolchain. Set an absolute, versioned macOS SDK path and check OSXCROSS_ROOT and CPKT_OSXCROSS_HOST."
 }
+
+darwin_smoke() (
+  local scratch=$1 deployment_target=${2:-} candidate source root prefix sdk work header
+  local -a deployment_flags=()
+  [[ "$scratch" == /* && -d "$scratch" ]] ||
+    die 'Darwin smoke requires an existing absolute path to caller-owned scratch'
+  if ! candidate=$(osxcross_candidate); then
+    if [[ -v OSXCROSS_SDKROOT ]]; then reject_osxcross_sdk_override; fi
+    die 'Darwin smoke requires a complete local osxcross toolchain and SDK'
+  fi
+  IFS='|' read -r source root prefix sdk <<<"$candidate"
+  work=$(mktemp -d "$scratch/.cpkt-darwin-smoke.XXXXXXXX")
+  install_cleanup_trap "$work" -rf
+  if [[ -n "$deployment_target" ]]; then
+    deployment_flags=("-mmacosx-version-min=$deployment_target")
+  fi
+  if ! TMPDIR="$work" "$root/bin/$prefix-clang" -arch arm64 -isysroot "$sdk" \
+      "${deployment_flags[@]}" "--ld-path=$root/bin/$prefix-ld" -x c - -o "$work/smoke" <<'C'
+#include <stdio.h>
+int main(void) { return puts("cpkt Darwin SDK smoke") < 0; }
+C
+  then
+    die "Darwin compile and link preflight failed with SDK $sdk (deployment target ${deployment_target:-driver default})"
+  fi
+  header=$("$root/bin/$prefix-otool" -hv "$work/smoke") ||
+    die "could not inspect the Darwin smoke executable linked with SDK $sdk"
+  if ! awk '$1 == "MH_MAGIC_64" && $2 == "ARM64" && $5 == "EXECUTE" { found = 1 }
+            END { exit !found }' <<<"$header"; then
+    printf '%s\n' "$header" >&2
+    die "expected an arm64 Mach-O executable from SDK $sdk"
+  fi
+  printf 'Darwin compile and link preflight passed with SDK %s\n%s\n' "$sdk" "$header"
+)
 
 host_mig_meta() {
   # PureDarwin's portable MIG is APSL-derived.  It is a host-only build
@@ -282,28 +346,47 @@ print_bootlin_target() {
 }
 
 print_darwin_target() {
-  local candidate source root prefix values revision sha256 archive_name mig_root
+  local candidate source root prefix sysroot values revision sha256 archive_name mig_root
   printf 'target=arm64-apple-darwin\ncache=%s\nsource=osxcross+bootlin-host-mig\ndownloadable=partially\n' "${resolved_cache}"
-  if ! candidate=$(osxcross_candidate); then printf 'status=missing\nnote=Configure OSXCROSS_ROOT with a complete local osxcross SDK toolchain, then run: %s ensure arm64-apple-darwin\n' "$0"; return; fi
-  IFS='|' read -r source root prefix <<<"$candidate"
+  if ! candidate=$(osxcross_candidate); then
+    if [[ -v OSXCROSS_SDKROOT ]]; then reject_osxcross_sdk_override; fi
+    printf 'status=missing\nnote=Check OSXCROSS_ROOT and CPKT_OSXCROSS_HOST for a complete local osxcross toolchain and SDK, then run: %s ensure arm64-apple-darwin\n' "$0"
+    return
+  fi
+  IFS='|' read -r source root prefix sysroot <<<"$candidate"
   values=$(host_mig_values)
   IFS='|' read -r revision sha256 archive_name mig_root <<<"$values"
   if ! host_mig_ready "$mig_root"; then
+    if [[ -v OSXCROSS_SDKROOT ]]; then
+      die "Darwin toolchain for OSXCROSS_SDKROOT=$(printf '%q' "$OSXCROSS_SDKROOT") needs pinned host MIG. Run $0 ensure arm64-apple-darwin."
+    fi
     printf 'status=missing\nroot=%s\nprefix=%s\nmig_revision=%s\nnote=Run: %s ensure arm64-apple-darwin\n' \
       "$root" "$prefix" "$revision" "$0"
     return
   fi
-  printf 'status=ready\nroot=%s\nprefix=%s\ncc=%s\ncxx=%s\nld=%s\nar=%s\nranlib=%s\nstrip=%s\nnm=%s\notool=%s\nmig=%s\nmigcom=%s\nmig_root=%s\nmig_revision=%s\n' \
-    "$root" "$prefix" "$root/bin/$prefix-clang" "$root/bin/$prefix-clang++" "$root/bin/$prefix-ld" "$root/bin/$prefix-ar" "$root/bin/$prefix-ranlib" "$root/bin/$prefix-strip" "$root/bin/$prefix-nm" "$root/bin/$prefix-otool" \
+  printf 'status=ready\nroot=%s\nprefix=%s\nsysroot=%s\ncc=%s\ncxx=%s\nld=%s\nar=%s\nranlib=%s\nstrip=%s\nnm=%s\notool=%s\nmig=%s\nmigcom=%s\nmig_root=%s\nmig_revision=%s\n' \
+    "$root" "$prefix" "$sysroot" "$root/bin/$prefix-clang" "$root/bin/$prefix-clang++" "$root/bin/$prefix-ld" "$root/bin/$prefix-ar" "$root/bin/$prefix-ranlib" "$root/bin/$prefix-strip" "$root/bin/$prefix-nm" "$root/bin/$prefix-otool" \
     "$mig_root/bin/mig" "$mig_root/libexec/migcom" "$mig_root" "$revision"
 }
 
 report_target() { require_target "$1"; if is_linux_target "$1"; then print_bootlin_target "$1"; else print_darwin_target; fi; }
-ensure_target() { require_target "$1"; if is_linux_target "$1"; then install_bootlin "$1"; else osxcross_candidate >/dev/null || die 'arm64-apple-darwin requires a complete local osxcross SDK toolchain'; install_host_mig; fi; report_target "$1"; }
+ensure_target() {
+  require_target "$1"
+  if is_linux_target "$1"; then
+    install_bootlin "$1"
+  else
+    if ! osxcross_candidate >/dev/null; then
+      if [[ -v OSXCROSS_SDKROOT ]]; then reject_osxcross_sdk_override; fi
+      die 'arm64-apple-darwin requires a complete local osxcross toolchain and SDK. Check OSXCROSS_ROOT and CPKT_OSXCROSS_HOST.'
+    fi
+    install_host_mig
+  fi
+  report_target "$1"
+}
 
 print_env() {
   local target=$1 description status key value
-  description=$(report_target "$target")
+  description=$(report_target "$target") || return
   status=$(printf '%s\n' "$description" | sed -n 's/^status=//p')
   [[ "$status" == ready ]] || die "target is missing; run: $0 ensure $target"
   for key in source root prefix sysroot cc cxx ld ar ranlib strip nm objcopy objdump addr2line gdb readelf libstdcxx_a libgcc_a otool; do
@@ -316,17 +399,21 @@ print_env() {
 
 usage() {
   cat <<'USAGE'
-usage: cpkt-toolchains.sh <command> [target-id]
+usage: cpkt-toolchains.sh <command> [arguments]
 
 Commands:
   targets              List lifecycle target ids.
   discover [target]    Report pinned collection status; without a target, report all.
   ensure <target|all>  Download, checksum-verify, and install pinned Linux collections.
   env <target>         Print shell exports for a ready collection.
+  smoke arm64-apple-darwin <scratch> [deployment-target]
+                       Compile, link and inspect a Darwin SDK smoke executable.
 
 Linux policy: every compiler, linker, binutil, and libc comes from the pinned
 Bootlin collection. Host GCC, Clang, and binutils are never candidates.
+`ensure all` provisions and reports the six Linux collections only.
 Darwin policy: discover a local osxcross collection; do not download Apple SDKs.
+An unusable explicit OSXCROSS_SDKROOT makes Darwin discovery fail.
 `ensure arm64-apple-darwin` also provisions a pinned static host MIG compiler
 using the x86_64 Bootlin collection; it is build machinery only, never shipped.
 USAGE
@@ -346,12 +433,17 @@ case "${1:-}" in
     [[ "$2" == all ]] || require_target "$2"
     if [[ "$2" == all ]]; then
       while IFS= read -r target; do
-        if is_linux_target "$target"; then ensure_target "$target"; else report_target "$target"; fi
+        if is_linux_target "$target"; then ensure_target "$target"; fi
       done < <(target_ids)
     else
       ensure_target "$2"
     fi
     ;;
   env) [[ $# -eq 2 ]] || die 'usage: cpkt-toolchains.sh env <target>'; print_env "$2" ;;
+  smoke)
+    [[ ( $# -eq 3 || $# -eq 4 ) && "$2" == arm64-apple-darwin ]] ||
+      die 'usage: cpkt-toolchains.sh smoke arm64-apple-darwin <absolute-scratch-directory> [deployment-target]'
+    darwin_smoke "$3" "${4:-}"
+    ;;
   *) die "unknown command: $1" ;;
 esac

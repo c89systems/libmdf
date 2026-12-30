@@ -55,7 +55,7 @@ static char *read_output(int fd)
     return out;
 }
 
-static char *run(const char *const *args, int terminal, int want_success)
+static char *run_with_input(const char *const *args, int terminal, int want_success, const char *input_text)
 {
     char *argv[32];
     char error_path[4096];
@@ -114,11 +114,10 @@ static char *run(const char *const *args, int terminal, int want_success)
     close(input[0]); close(errors);
     if (terminal) close(slave);
     else close(output[1]);
-    /* Lua API workflows generate their own source; give them EOF instead of
-     * racing an unused write against a child that may already have exited. */
-    if (program == NULL) {
-        n = write(input[1], source, strlen(source));
-        check(n == (ssize_t)strlen(source) || (!want_success && n < 0 && errno == EPIPE), "fixture input");
+    /* File and Lua API fixtures need EOF without an unused pipe write. */
+    if (input_text != NULL) {
+        n = write(input[1], input_text, strlen(input_text));
+        check(n == (ssize_t)strlen(input_text) || (!want_success && n < 0 && errno == EPIPE), "fixture input");
     }
     close(input[1]);
     out = read_output(terminal ? master : output[0]);
@@ -127,6 +126,11 @@ static char *run(const char *const *args, int terminal, int want_success)
     last_status = WEXITSTATUS(status);
     check(want_success ? WEXITSTATUS(status) == 0 : WEXITSTATUS(status) != 0, "command exit status");
     return out;
+}
+
+static char *run(const char *const *args, int terminal, int want_success)
+{
+    return run_with_input(args, terminal, want_success, program == NULL ? source : NULL);
 }
 
 static size_t max_line(const char *out)
@@ -296,7 +300,10 @@ static void lua_contract(void)
 int main(int argc, char **argv)
 {
     char errors[4096];
-    if (argc < 3 || argc > 4) { fprintf(stderr, "usage: test_destination_policy <executable> <scratch-root> [--lua-cli|Lua-program]\n"); return 2; }
+    int capture_pty;
+
+    capture_pty = argc > 4 && strcmp(argv[3], "--pty") == 0;
+    if (argc < 3 || (argc > 4 && !capture_pty)) { fprintf(stderr, "usage: test_destination_policy <executable> <scratch-root> [--lua-cli|Lua-program|--pty args...]\n"); return 2; }
     executable = argv[1];
     check(signal(SIGPIPE, SIG_IGN) != SIG_ERR, "fixture pipe signal");
     if (argc == 4) {
@@ -305,10 +312,18 @@ int main(int argc, char **argv)
     }
     check(snprintf(scratch, sizeof(scratch), "%s/destination-policy.XXXXXX", argv[2]) < (int)sizeof(scratch), "scratch path");
     check(mkdtemp(scratch) != NULL, "scratch directory");
-    check(setenv("COLUMNS", "200", 1) == 0, "test width environment");
-    osc8_auto_contract();
-    check(setenv("TERM_PROGRAM", "WezTerm", 1) == 0, "test terminal environment");
-    if (program == NULL) cli_contract(); else lua_contract();
+    if (capture_pty) {
+        char *out;
+
+        out = run_with_input((const char *const *)(argv + 4), 1, 1, NULL);
+        check(fputs(out, stdout) >= 0, "write PTY capture");
+        free(out);
+    } else {
+        check(setenv("COLUMNS", "200", 1) == 0, "test width environment");
+        osc8_auto_contract();
+        check(setenv("TERM_PROGRAM", "WezTerm", 1) == 0, "test terminal environment");
+        if (program == NULL) cli_contract(); else lua_contract();
+    }
     check(snprintf(errors, sizeof(errors), "%s/stderr", scratch) < (int)sizeof(errors), "diagnostics path");
     unlink(errors); rmdir(scratch);
     return 0;

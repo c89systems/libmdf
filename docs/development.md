@@ -1,127 +1,123 @@
-# Development and verification
+# Development
 
-Run `make help` for the authoritative local command list.
+Run commands from the source root. `make help` lists supported targets.
 
-For a new Linux development checkout, run `make tools-native` before the first
-Debug build to prepare its pinned toolchains and AFL++.
+```sh
+make tools-native
+make build-debug
+make test
+```
 
-Run `make build-debug` before using clangd, and again after `make clean`. This
-normal build prepares generated headers, the installed-SDK Lua facade and
-`build/debug/compile_commands.json`, which `.clangd` discovers automatically.
-Each file uses its owning CMake target's language and compile flags: C89 for
-the library and C99 for the Lua binding. Public headers have their own C89
-compile commands. The native `editor_clangd` check verifies normal discovery
-for implementations and public headers; it includes the Lua implementation
-when `LIBMDF_BUILD_LUA_TESTS` is enabled.
-
-Keep API declarations and hover comments synchronized in
-`include/libmdf/mdf.h` and `include/libmdf/mdf.h.in`. CMake generates the
-installed header from the template with the build's version. The
-`public_header_documentation_sync` test checks that all three agree except
-for version macros.
+The Debug build generates public headers and `build/debug/compile_commands.json`
+for clangd. Keep `include/libmdf/mdf.h` and `include/libmdf/mdf.h.in` in sync.
+The library uses C89 and the Lua binding uses C99. The build also prepares
+the local Lua interpreter, binding and `build/debug/cmdf.sh`. Run
+`make lua-env` for the interpreter and module paths.
 
 ## Toolchains and caches
 
-`make build` prepares the pinned x86_64 musl toolchain before configuring its
-static CLI, reusing the collection when already available. `make tools-native`
-explicitly prepares both native GNU and musl collections plus AFL++; use
-`make tools-cross` for the complete declared target matrix.
-Toolchain files and runtime discovery never provision tools. Direct CMake and
-other build entrypoints require their selected tools to be prepared first.
-Linux uses the pinned complete
-Bootlin collections; Darwin cross builds use the prepared osxcross SDK and pinned
-host MIG helper. `CPKT_TOOLCHAIN_CACHE` and `CPKT_DEPENDENCY_CACHE` overrides use
-this checkout's owned `build/` or `.cache/` paths, or the declared global cpkt cache
-(default `~/.cache/cpkt`, with separate `toolchains/` and `deps/` directories).
-Linux compiler collections resolve under `~/.cache/cpkt/toolchains/roots/` by
-default; dependency archives use `~/.cache/cpkt/deps/`. Clang/LLVM and the
-developer-prepared osxcross/Apple SDK remain workstation prerequisites.
-The declared global cache and installed workstation prerequisites survive
-`make clean`. Repo-local cache overrides are disposable. Cleanup removes the entire
-local `build/`, `dist/` and `.cache/`, including hidden entries and local tools.
-Each checkout owns its generated state; another checkout's sources, tools, build state
-or caches cannot serve as shared prerequisites, even through overrides or symlinks.
+`make tools-native` prepares the pinned native GNU and musl toolchains
+and AFL++. `make tools-cross` prepares the selected cross targets.
+`make build` prepares the native musl toolchain for the static CLI.
+Direct CMake commands require prepared tools. Darwin cross builds use
+osxcross and an Apple SDK installed on the host.
 
-## Checks
+`CPKT_TOOLCHAIN_CACHE` and `CPKT_DEPENDENCY_CACHE` select cache paths.
+Defaults are `$XDG_CACHE_HOME/cpkt` or `$HOME/.cache/cpkt`, with separate
+`toolchains` and `deps` directories. The build accepts the shared defaults
+or owned paths under this checkout's `build/` or `.cache/`.
+Shared cache entries must resolve outside checkouts. Local cache paths
+and direct toolchain entries must be free of symlinks. Verified shared
+dependency archives can be read through symlinks. Shared path validation
+uses GNU `realpath -m`, available as `grealpath` with Homebrew coreutils.
 
-Run commands from the source root. `make help` is the authoritative command list.
-`CMAKE_BUILD_PARALLEL_LEVEL` defaults to 2; Make and CTest serialize operations.
+A CMake `CPKT_DEPENDENCY_CACHE` value takes precedence over the environment.
+Clear it with `cmake --preset <preset> -UCPKT_DEPENDENCY_CACHE`. When the
+compiler collection or its cache location changes, reconfigure the affected
+build with `cmake --fresh --preset <preset>`. `make clean` removes local
+`build/`, `dist/` and `.cache/` and preserves the shared cache.
+
+For Darwin, `OSXCROSS_ROOT` or `CPKT_OSXCROSS_HOST` selects the collection.
+Set `OSXCROSS_SDKROOT` to an absolute versioned SDK directory to require
+that SDK. The compiler wrapper must report the same selection.
+Set `MACOSX_DEPLOYMENT_TARGET` to configure the minimum OS version.
+
+## Verification
 
 | Command | Coverage |
 | --- | --- |
-| `make build` | Static native musl CLI |
-| `make test` | Native API/CLI, streaming contracts, pager PTYs, Lua, goldens and lifecycle checks |
-| `make valgrind` | Memory ownership, failures, word storage, pager and Lua checks |
-| `make fuzz-smoke` | Bounded AFL++ smoke and expected-crash/startup-failure gates |
-| `make fuzz` / `make fuzz-long` | Fresh longer fuzz jobs |
-| `make parity-quick` | Bounded Go parity smoke |
-| `make parity` | Full ANSI, HTML and fragmented-stream parity matrices |
-| `make test-hardening` | Native, memory, fuzz smoke and complete parity |
-| `make lua-test` | Installed-SDK Lua facade |
-| `make example-smoke-local` | Basic embedding example |
+| `make test` | Fast native API, CLI, streaming, Lua, pager PTYs and exact goldens |
+| `make check-native` | Full native Debug suite, including corpus, pager matrices and host checks |
+| `make test-release` | Native tests in the optimized Release build |
+| `make test-musl` | Rendering and word storage on a default musl worker thread in the canonical Release build |
+| `make valgrind` | Allocation failures and memory checks across rendering, pager and Lua |
+| `make fuzz-smoke` | Bounded AFL++ check of the renderer corpus |
+| `make test-corpus` | Extended coverage across widths, themes and table layouts |
+| `make prerelease-hardening` | Extended rendering parity and benchmark gates |
+| `make prerelease` | Full native Debug and Release, musl, Valgrind, fuzz smoke and incremental binary and Lua archive verification |
+| `make release` | Clean build from the signed and tagged commit, required tests and final archive verification |
+| `make format-check` and `make shell-check` | C formatting and shell syntax |
+| `make package` and `make package-verify` | Build and verify SDK and CLI archives for `LIBMDF_TARGETS` |
+| `make release-lua-artifacts` and `make verify-lua-artifacts` | Build and verify Lua artifacts using the native SDK archive |
 
-Native checks exercise layout, fragmentation and capacity boundaries. Memory
-checks use compact fixtures for the same ownership and failure transitions.
-Pager checks include tiny cache seams, full-size content allowances, repeated
-search cycles, resized selections, and documents that outgrow the cache after
-narrowing. Sink/trace tests assert actual writes, not only final rendered text;
-see the [streaming contract](streaming.md).
+Invoke `make prerelease-hardening` separately from `make test`, `make prerelease`
+and `make release`.
 
-AFL++ uses the pinned Bootlin loader/runtime directly. A saved crash fails the
-gate even if AFL++ reaches its time limit normally. Runs and reproducers remain
-under `build/fuzz/runs/`. Quick parity is an explicit smoke and does not replace
-full parity. Streaming parity is chunk-bound and uses no timing sleeps.
+Native glibc tests use 128 KiB worker stacks and disable glibc's
+thread-stack cache in CTest, including for CLI and Lua children. Installed
+programs and the main thread use their normal settings. Isolated PTYs
+exercise pager behavior and OSC8 on, off and auto. AFL++ run data and
+reproducers live under `build/fuzz/runs/`.
 
-## Reusing proof
+CMake suite checks reuse successful runs when their prerequisites are
+unchanged. Records live under `build/*/checks/`. Test failures clear the
+corresponding record. Run `make check-clean` to force fresh checks.
 
-`make test` forces the native suite. `make check-native`, `make valgrind`,
-`make fuzz-smoke` and the parity targets reuse suite success only when their native
-CMake prerequisites are unchanged. Records live under `build/*/checks/`; failed
-runs remove their record and preserve CTest diagnostics. CMake does not cache
-individual CTest cases. Keep the checkout, configured tools and execution modes
-stable during a check. After restoring timestamps, changing unrepresented
-execution environment options, or replacing prepared tools, run `make check-clean`.
-If a compiler collection or its cache location changes, first reconfigure each
-affected build directory with `cmake --fresh --preset <preset>`. CMake's automatic
-compiler-change reset can discard preset options; a fresh configure reapplies them.
-Keep unrelated build directories and shared tool caches intact.
-The test fixtures own isolated build directories and do not reconfigure active
-Debug, Release or fuzz producers.
+Archive verification checks the packaged documentation and consumers.
+After `make package-source`, `scripts/verify_source_archive.sh` extracts and
+builds the source archive using the shared cpkt cache. It runs the native
+contract tests and checks the rebuilt CLI and installed SDK versions. The
+final archive checks include this verification.
+GNU tar is required for packaging. On macOS set `LIBMDF_TAR=gtar`.
+`LIBMDF_ABI_VERSION` sets the shared-library ABI version independently of
+the release version.
 
-## Documentation
+### macOS diagnostics
 
-Keep the README focused on getting started and link detailed usage from `docs/`.
-The `documentation_links` check validates local file links without network access.
-SDK, CLI and Lua source packages ship this same README and complete guide set;
-artifact verification rejects missing, stale or unexpected guide files. Native
-packaging checks also prove that guide-only changes refresh archives without
-rebuilding the library or CLI.
+The `macOS arm64 diagnostics` workflow runs on branch pushes. It builds
+libmdf and cmdf with Xcode on Apple Silicon, runs the native C and CLI
+tests, and verifies installed CMake and pkg-config consumers before and
+after relocation. GitHub also offers manual dispatch when the workflow
+is present on `trunk`. Release builds and verification run locally, with
+osxcross for the shipped Darwin packages.
 
-## Goldens and local Lua CLI
+## Renderer checks and goldens
 
-`make golden-test` and `make cmdf-golden-test` compare the library/CLI outputs
-against the checked-in snapshots. Regenerate with `make golden-update` or
-`make cmdf-golden-update` only for an intentional behavior change. Parity
-exceptions in `testdata/goldens/libmdf/PARITY_EXCLUSIONS.txt` require matching
-native output and sink/trace proof.
+`render_parse.c` resolves block boundaries. `render_ansi.c` and
+`render_ansi_blocks.c` handle inline decisions and terminal layout. The
+word store tracks syntax through truncation. `mdf.c` writes emissions
+and traces, and `render_html.c` turns styled text and links into HTML.
 
-`make build-debug` also creates `build/debug/cmdf.sh`, a development wrapper
-for the generated Lua CLI, local module tree and pinned interpreter. It can run
-from another working directory. `make lua-env` prints the interpreter and module
-paths.
+Feed one byte at a time to test the input boundary that triggers a write.
+Call `flush` after each feed and compare exact sink and trace sequences.
+Feed the same source in one chunk to check that fragmentation leaves
+those sequences intact. See the [streaming contract](streaming.md).
+
+`make golden-test` and `make cmdf-golden-test` compare checked-in output
+snapshots. Use `make golden-update` or `make cmdf-golden-update` only for
+intentional output changes. `testdata/goldens/libmdf/REQUIRED_CASES.txt`
+pins corpus inputs and widths. The optional fourth ANSI field selects a
+right margin, with zero as the default. Keep styled and plain outputs
+and the exact streaming checks for each case.
 
 ## Benchmarks
 
-`make benchmark` measures C and Lua API ANSI/HTML paths; `make benchmark-cmdf`
-measures C/Lua CLI ANSI, HTML and deck output. Pass options through `BENCH_ARGS`.
-`make bench-check` compares against `testdata/benchmarks/libmdf-baseline.json`;
-use `BENCH_CHECK_ARGS` for its options. The baseline records its reference and
-measurement settings. Compare reference and candidate on the same host and
-toolchain before attributing a timing difference to the code.
+`make benchmark` measures C and Lua API rendering. `make benchmark-cmdf`
+measures ANSI, HTML and deck CLI output. Pass options with `BENCH_ARGS`.
 
-## ABI and releases
-
-The shared-library ABI is independent of the release version.
-`LIBMDF_ABI_VERSION` in `CMakeLists.txt` sets the SONAME; Lua-only changes do
-not themselves require a C ABI bump. Follow the [release guide](release.md)
-for preparation and the final signed/tagged gate.
+`make bench-check` measures the four C/Lua ANSI and HTML API paths
+against `testdata/benchmarks/libmdf-baseline.json`. The best median from
+three attempts must meet the baseline with zero allowance. Each attempt
+uses 10 warmups and 50 samples of 32 renders. `make prerelease-hardening`
+uses these settings. Standalone `bench-check` accepts `BENCH_CHECK_ARGS` for
+diagnostics. Compare results with the same input, host and toolchain.

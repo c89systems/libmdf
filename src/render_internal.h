@@ -10,6 +10,12 @@
 
 #define MDF_MAX_FRONTMATTER_PROBE 65536
 #define MDF_MAX_RETAINED_CONSTRUCT_BYTES 65536
+#define MDF_ANSI_SYNTAX_MAX_BYTES 1048576u
+
+/* A repeated list prefix starts a line within the same paragraph.
+ * A deeper quote ends the paragraph while reusing its outer prefix. */
+#define MDF_QUOTE_NEW_LINE 1
+#define MDF_QUOTE_END_INLINE 2
 
 typedef struct html_segment {
     char *text;
@@ -23,6 +29,7 @@ typedef struct html_segment {
     char *link;
     size_t link_len;
     size_t link_cap;
+    size_t link_id;
 } html_segment;
 
 typedef struct html_state {
@@ -48,18 +55,16 @@ typedef struct html_state {
     char *link;
     size_t link_len;
     size_t link_cap;
+    size_t link_id;
     int stream_mode;
     int stream_heading_level;
     int stream_span_open;
-    int stream_link_open;
+    size_t stream_link_id;
     int stream_bold;
     int stream_italic;
     int stream_underline;
     int stream_fg;
     int stream_bg;
-    char *stream_link;
-    size_t stream_link_len;
-    size_t stream_link_cap;
     char stream_utf8_buf[4];
     size_t stream_utf8_len;
     size_t stream_utf8_need;
@@ -104,7 +109,9 @@ void mdf_impl_mark_oom(mdf_impl *impl);
 
 int ansi_write_token(mdf_renderer *self, const mdf_token *token, mdf_sink *sink);
 int ansi_flush_word(mdf_impl *impl, mdf_sink *sink);
+int ansi_flush_html_text(mdf_impl *impl, mdf_sink *sink);
 int ansi_flush_ready(const mdf_impl *impl);
+int ansi_resolve_before_block(mdf_impl *impl, mdf_sink *sink);
 int ansi_space_boundary_ready(const mdf_impl *impl);
 /* Returns 1 when the real space proves and emits the preceding word, 0 when
  * the word remains undecided, and -1 when emission fails.  The separator
@@ -129,7 +136,7 @@ int ansi_write_standalone_visible_char(mdf_impl *impl, mdf_sink *sink, char c);
 int ansi_inline_emit_streamed_emphasis_word(mdf_impl *impl, mdf_sink *sink, int closing);
 void ansi_inline_clear_emphasis_state(mdf_impl *impl);
 int ansi_inline_emit_streamed_emphasis_char(mdf_impl *impl, mdf_sink *sink, char c);
-int ansi_inline_flush_streamed_emphasis_closers(mdf_impl *impl, mdf_sink *sink);
+int ansi_finish_quote_line(mdf_impl *impl, mdf_sink *sink);
 int ansi_emit_quote_prefix(mdf_impl *impl, mdf_sink *sink, size_t prefix_spaces, size_t extra_spaces);
 int ansi_emit_quote_prefix_split(mdf_impl *impl, mdf_sink *sink, size_t prefix_spaces, size_t extra_spaces);
 int ansi_emit_quote_marker(mdf_impl *impl, mdf_sink *sink, int trailing_space);
@@ -144,16 +151,16 @@ int ansi_inline_flush_literal(mdf_impl *impl, mdf_sink *sink);
 int ansi_emit_plain_newline(mdf_impl *impl, mdf_sink *sink);
 int ansi_emit_quote_newline(mdf_impl *impl, mdf_sink *sink);
 int ansi_emit_quote_blank_newline(mdf_impl *impl, mdf_sink *sink);
+void ansi_defer_list_quote_blank(mdf_impl *impl);
 int ansi_finish_heading_end(mdf_impl *impl, mdf_sink *sink);
 int ansi_emit_link_fallback_only(mdf_impl *impl, mdf_sink *sink, const char *url, size_t url_len, int outer_paren_context);
-int ansi_emit_task_marker(mdf_impl *impl, mdf_sink *sink, char marker);
 int ansi_set_pending_list_marker_state(mdf_impl *impl, const char *text, size_t len);
 void ansi_set_pending_wrapped_link_punct(mdf_impl *impl, char c);
 int ansi_flush_pending_wrapped_link_fallback(mdf_impl *impl, mdf_sink *sink);
 int ansi_flush_pending_wrapped_link_punct(mdf_impl *impl, mdf_sink *sink);
 void ansi_raise_pending_breaks(mdf_impl *impl, int count);
 void ansi_clear_pending_quote_end_state(mdf_impl *impl);
-int ansi_emit_resumed_quote_paragraph(mdf_impl *impl, mdf_sink *sink, int emit_blank_quote_line, int *emitted_break);
+int ansi_emit_resumed_quote_paragraph(mdf_impl *impl, mdf_sink *sink, mdf_token_type type);
 void ansi_clear_pending_list_marker_state(mdf_impl *impl);
 void ansi_pre_wrap_state_capture(ansi_pre_wrap_state *state, mdf_impl *impl);
 void ansi_pre_wrap_state_suspend(mdf_impl *impl);
@@ -166,6 +173,9 @@ int ansi_write_task_token(mdf_impl *impl, mdf_sink *sink, const mdf_token *token
 int ansi_write_chart_token(mdf_impl *impl, mdf_sink *sink, const mdf_token *token);
 int ansi_finish_list_item(mdf_impl *impl, mdf_sink *sink);
 int ansi_handle_pending_quote_block_start(mdf_impl *impl, mdf_sink *sink, const mdf_token *token);
+int mdf_quote_gap_columns(const mdf_impl *impl);
+int mdf_quote_gap_width(const mdf_impl *impl, int depth);
+int mdf_quote_gap(const mdf_impl *impl, int depth);
 int ansi_begin_blockquote(mdf_impl *impl, mdf_sink *sink, int prior_quote_prefix_indent, int was_quote_open);
 int ansi_end_blockquote(mdf_impl *impl, mdf_sink *sink);
 int ansi_end_paragraph(mdf_impl *impl, mdf_sink *sink);
@@ -175,7 +185,6 @@ void ansi_reset_line_output_state(mdf_impl *impl);
 size_t html_line_prefix_len(const char *s, size_t len);
 int html_start(mdf_renderer *self, mdf_sink *sink);
 int html_write_style(mdf_impl *impl, mdf_sink *sink, const html_segment *seg, int list_marker);
-int html_emit_segment_slice(mdf_impl *impl, mdf_sink *sink, const html_segment *seg, size_t off, size_t len, const html_segment *base_style, int list_marker, int suppress_link, int render_cells);
 int html_emit_line_range(mdf_impl *impl, html_state *state, mdf_sink *sink, size_t start, size_t end, const html_segment *base_style, int prefix_mode, int suppress_link);
 int html_buf_sink_write(void *userdata, const char *src, size_t len);
 int html_write_open_link_grouped(mdf_impl *impl, mdf_sink *sink, const char *link, size_t link_len);
@@ -195,10 +204,10 @@ const char *html_theme_quote_rgb(mdf_impl *impl, char *buf, size_t buf_len);
 const char *html_theme_heading_rgb(mdf_impl *impl, int level, char *buf, size_t buf_len);
 int html_write_default_css(mdf_renderer *self, mdf_sink *sink);
 
+size_t utf8_expected_len(unsigned char lead);
 size_t utf8_decode_codepoint(const char *s, size_t len, unsigned long *cp);
 size_t utf8_display_width(unsigned long cp);
 
-mdf_status ansi_renderer_finish(mdf_renderer *self, mdf_impl *impl, mdf_sink *sink);
 mdf_status html_renderer_finish(mdf_renderer *self, mdf_impl *impl, mdf_sink *sink);
 
 const char *mdf_theme_heading(const mdf_impl *impl, int level);

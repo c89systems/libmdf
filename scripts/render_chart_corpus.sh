@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-CMDF=${CMDF:-"$ROOT/build/cmdf-static/cmdf"}
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)
+CMDF=${CMDF:-"$ROOT/build/x86_64-linux-musl-release/cmdf"}
 CORPUS=${CORPUS:-"$ROOT/testdata/chart-corpus"}
 OUT=${OUT:-"$ROOT/build/chart-corpus-preview"}
 
@@ -12,7 +12,9 @@ if [ ! -x "$CMDF" ]; then
   exit 1
 fi
 
-rm -rf "$OUT"
+"$ROOT/scripts/require_build_path.sh" "$OUT" "$OUT/ansi-color" "$OUT/ansi-boring" \
+  "$OUT/ansi-narrow" "$OUT/html" "$OUT/README.txt"
+rm -rf -- "$OUT/ansi-color" "$OUT/ansi-boring" "$OUT/ansi-narrow" "$OUT/html"
 mkdir -p "$OUT/ansi-color" "$OUT/ansi-boring" "$OUT/ansi-narrow" "$OUT/html"
 
 for src in "$CORPUS"/*.md; do

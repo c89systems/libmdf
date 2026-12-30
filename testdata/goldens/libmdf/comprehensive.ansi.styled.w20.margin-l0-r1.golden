@@ -478,8 +478,8 @@ chart layout.
 
 [36m1.[0m API options
    initialized by
-   
-   [35mmdf_options_init[0m.
+   [35mmdf_options_init[0m
+   .
 [36m2.[0m CLI validates
    [35m--transition[0m
    before
@@ -512,7 +512,9 @@ like a slide
 separator:
 
 [32mParagraph before a…[0m
+
 [32m---[0m
+
 [32mParagraph after a …[0m
 
 The deck must keep

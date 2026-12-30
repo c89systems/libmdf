@@ -8,6 +8,7 @@
  */
 #include "libmdf/mdf.h"
 #include "mdf_internal.h"
+#include "pager_format.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -337,7 +338,9 @@ static void usage(FILE *fp)
     fprintf(fp, "      --ansi MODE            Escape policy: auto|on|off (default auto)\n");
     fprintf(fp, "  -b, --boring               Boring ANSI output\n");
     fprintf(fp, "  -p, --pager                Page a named file interactively\n");
-    fprintf(fp, "      --pager-format MODE    Pager input: auto|text|markdown (text hard-wraps)\n");
+    fprintf(fp, "      --pager-format MODE    auto|markdown (.md)|text (.txt)|raw (other)\n");
+    fprintf(fp, "      --pager-wrap BOOL      Literal word wrap on|true|yes or off|false|no\n");
+    fprintf(fp, "                             On uses width and margins. Markdown is unchanged.\n");
     fprintf(fp, "      --pager-cache BYTES    Rendered content cache, 0=1 MiB (minimum 65536)\n");
     fprintf(fp, "  -o, --output PATH          Output file\n");
     fprintf(fp, "  -t, --theme NAME           Theme name\n");
@@ -593,6 +596,7 @@ int main(int argc, char **argv)
     int pager_requested;
     mdf_pager_format pager_format;
     int pager_format_seen;
+    int pager_wrap;
     int pager_cache_seen;
     mdf_pager_options pager_options = {0};
     int output_fd;
@@ -609,6 +613,7 @@ int main(int argc, char **argv)
         {"pager", no_argument, NULL, 'p'},
         {"pager-format", required_argument, NULL, 1025},
         {"pager-cache", required_argument, NULL, 1026},
+        {"pager-wrap", required_argument, NULL, 1027},
         {"output", required_argument, NULL, 'o'},
         {"theme", required_argument, NULL, 't'},
         {"title", required_argument, NULL, 'T'},
@@ -684,6 +689,7 @@ int main(int argc, char **argv)
     pager_requested = 0;
     pager_format = MDF_PAGER_FORMAT_AUTO;
     pager_format_seen = 0;
+    pager_wrap = -1;
     pager_cache_seen = 0;
     while ((opt = getopt_long(argc, argv, "hVHbpo:t:T:w:8:S:x:", long_options, NULL)) != -1) {
         switch (opt) {
@@ -735,13 +741,22 @@ int main(int argc, char **argv)
             pager_cache_seen = 1;
             break;
         }
+        case 1027:
+            if (!strcmp(optarg, "on") || !strcmp(optarg, "true") || !strcmp(optarg, "yes")) pager_wrap = 1;
+            else if (!strcmp(optarg, "off") || !strcmp(optarg, "false") || !strcmp(optarg, "no")) pager_wrap = 0;
+            else {
+                fprintf(stderr, "cmdf: --pager-wrap requires on|true|yes or off|false|no\n");
+                return 2;
+            }
+            break;
         case 1025:
             pager_format_seen = 1;
             if (strcmp(optarg, "auto") == 0) pager_format = MDF_PAGER_FORMAT_AUTO;
             else if (strcmp(optarg, "text") == 0) pager_format = MDF_PAGER_FORMAT_TEXT;
+            else if (strcmp(optarg, "raw") == 0) pager_format = MDF_PAGER_FORMAT_RAW;
             else if (strcmp(optarg, "markdown") == 0) pager_format = MDF_PAGER_FORMAT_MARKDOWN;
             else {
-                fprintf(stderr, "cmdf: invalid pager format (expected auto|text|markdown)\n");
+                fprintf(stderr, "cmdf: invalid pager format (expected auto|text|raw|markdown)\n");
                 return 2;
             }
             break;
@@ -1017,6 +1032,10 @@ int main(int argc, char **argv)
         return 2;
     }
     in_path = argc - optind == 1 ? argv[optind] : NULL;
+    if (pager_wrap >= 0 && !pager_requested) {
+        fprintf(stderr, "cmdf: --pager-wrap requires --pager\n");
+        return 2;
+    }
     if (pager_format_seen && !pager_requested) {
         fprintf(stderr, "cmdf: --pager-format requires --pager\n");
         return 2;
@@ -1035,6 +1054,9 @@ int main(int argc, char **argv)
             fprintf(stderr, "cmdf: --pager is only supported with ANSI file input and no output, trace, or simulation options\n");
             return 2;
         }
+        if (pager_format == MDF_PAGER_FORMAT_AUTO) pager_format = mdf_pager_detect_format(in_path);
+        if (pager_wrap >= 0 && pager_format != MDF_PAGER_FORMAT_MARKDOWN)
+            pager_format = pager_wrap ? MDF_PAGER_FORMAT_TEXT : MDF_PAGER_FORMAT_RAW;
         st = mdf_pager_file_with_options(in_path, &opts, pager_format, NULL, &pager_options);
         if (st != MDF_OK) {
             struct stat input_st;

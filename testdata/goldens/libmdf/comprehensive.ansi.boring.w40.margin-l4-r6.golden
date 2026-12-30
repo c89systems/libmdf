@@ -109,7 +109,8 @@
       structure:
       - Nested unordered item.
       - Nested item with a link
-        (https://example.com/nested).
+        (https://example.com/neste
+        d).
 
     1. Ordered item one.
     2. Ordered item two with a
@@ -154,8 +155,9 @@
 
     int main(void)
     {
-        const char *boundary = "-…
-        return boundary[0] ==…
+        const char *boundary = "--
+    -";
+        return boundary[0] == '-
     ' ? 0 : 1;
     }
 
@@ -165,8 +167,8 @@
     # Preformatted Text
 
     make test
-    cmdf --deck --slide-numbe…
-    x fade -o deck.html testd…
+    cmdf --deck --slide-numbers -
+    x fade -o deck.html testdata/
     deck-corpus/comprehensive.md
     open deck.html
 
@@ -315,8 +317,10 @@
     separator:
 
     Paragraph before a thematic b…
+
     ---
-    Paragraph after a themati…
+
+    Paragraph after a thematic br…
 
     The deck must keep this entire
     fenced block on one slide.
@@ -356,8 +360,8 @@
     # Raw HTML
 
     <p
-    data-deck-fixture="raw-html">Raw
-    inline HTML is escaped and
+    data-deck-fixture="raw-html">R
+    aw inline HTML is escaped and
     rendered as text according to
     existing HTML renderer
     rules.</p>

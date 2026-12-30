@@ -2066,9 +2066,11 @@ static int lua_mdf_pager(lua_State *L)
                 format = MDF_PAGER_FORMAT_MARKDOWN;
             } else if (lua_mdf_pager_format_equals(value, value_len, "text")) {
                 format = MDF_PAGER_FORMAT_TEXT;
+            } else if (lua_mdf_pager_format_equals(value, value_len, "raw")) {
+                format = MDF_PAGER_FORMAT_RAW;
             } else {
                 lua_pop(L, 1);
-                return luaL_error(L, "pager format must be markdown, text, or text/markdown");
+                return luaL_error(L, "pager format must be markdown, text, raw, or text/markdown");
             }
         }
         lua_pop(L, 1);

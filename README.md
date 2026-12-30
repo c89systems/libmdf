@@ -1,46 +1,43 @@
 # libmdf
 
-C89/POSIX Markdown rendering for ANSI terminals and HTML, with a receiver-style
-C API, the `cmdf` command, and Lua 5.5 bindings. The renderer supports headings,
-emphasis, links, lists, quotes, code, tables, and chart fences. HTML output can
-also be a standalone slide deck or a C89 Systems branded page.
+C89/POSIX Markdown rendering for ANSI terminals and HTML, with the
+`cmdf` command and Lua 5.5 bindings. It supports headings, emphasis,
+links, lists, quotes, code, tables, and chart fences.
 
-ANSI rendering streams decided output to a synchronous sink. The interactive
-pager opens Markdown and log files with a bounded cache, search and resize
-support. The project is a C port of [Go mdf](https://github.com/sa6mwa/mdf),
-with native tests and parity checks.
+Each ANSI output decision triggers one synchronous sink write at the
+earliest input boundary that determines the bytes and their placement.
+[Feed Markdown](docs/streaming.md) one token at a time, including across
+word and UTF-8 boundaries.
 
 ## Use cmdf
 
 Download an SDK, CLI or Lua package from
-[GitHub Releases](https://github.com/c89systems/libmdf/releases).
-The [installation guide](docs/installation.md) lists targets, archive contents,
-CMake/pkg-config integration and local installation.
-
-To build and install the static CLI from a checkout:
+[GitHub Releases](https://github.com/c89systems/libmdf/releases), or build
+and install the static Linux CLI from a checkout.
 
 ```sh
 make build
-PREFIX="$HOME/.local" make install
+make install
 ```
 
 ```sh
 cmdf document.md
 cmdf --html document.md -o document.html
-cmdf --html --c89 document.md -o branded.html
 cmdf --deck slides.md -o slides.html
-cmdf -p document.md
-cmdf -p --pager-format text application.log
+cmdf -p notes.txt
 ```
 
-Terminal output uses the selected theme; pipes and files default to escape-free
-UTF-8. Use `--ansi on` to enable terminal escapes explicitly, or `--ascii`
-for escape-free output. Run `cmdf --help` for the full option reference.
+The pager renders `.md` as Markdown, word-wraps literal `.txt` within the
+configured margins, and hard-wraps other files at the terminal edge.
+
+See [installation and linking](docs/installation.md) for supported targets,
+install paths and SDK integration. Run `cmdf --help` for flags and see the
+[cmdf guide](docs/cli.md) for output and pager behavior.
 
 ## Embed in C
 
-Include `<libmdf.h>` or `<libmdf/mdf.h>`. This example materializes a short
-result; the [C API guide](docs/c-api.md) also shows source/sink streaming.
+The following example materializes a short result. See
+[streaming](docs/streaming.md) for incremental input and callback output.
 
 ```c
 #include <libmdf.h>
@@ -64,54 +61,30 @@ int main(void)
 }
 ```
 
-Initialize custom options with `mdf_options_init`. The installed public header
-documents every option, callback and operation for clangd hover/completion.
-
 ## Use Lua
 
-The Lua 5.5 package links against the installed libmdf SDK:
+Install the libmdf Lua 5.5 package against the matching C SDK.
 
 ```lua
 local mdf = require("libmdf")
 io.write(mdf.render("# hello\n\nworld\n", { ansi_mode = "off" }))
 ```
 
-The [Lua guide](docs/lua.md) covers handles, streaming readers/writers,
-incremental documents, paging and callback errors.
-
-## Documentation
+## Guides
 
 | Guide | Contents |
 | --- | --- |
-| [Installation](docs/installation.md) | Release artifacts, supported targets, CMake, pkg-config, PREFIX/BINDIR |
-| [C API](docs/c-api.md) | Receiver ownership, options, literal text, theme palettes |
-| [Streaming](docs/streaming.md) | Document lifecycle, geometry, decision buffers, trace and link contracts |
-| [cmdf](docs/cli.md) | Output selection, terminal policy, incremental driver and tracing |
-| [Pager](docs/pager.md) | Text/Markdown viewing, caches, search, cancellation and C embedding |
-| [HTML](docs/html.md) | Titles, embedded/external fonts, asset dumping, C89 branding and link safety |
-| [Slide decks](docs/html-slide-deck-mode.md) | Slide boundaries, transitions and browser navigation |
-| [Charts](docs/charts.md) | Chart fences, CSV data and layout options |
-| [Lua](docs/lua.md) | Module and handle APIs, options and ownership |
-| [Development](docs/development.md) | Toolchains, clangd, verification, goldens and benchmarks |
-| [Release](docs/release.md) | Preparation, signing, packaging and final local gates |
-
-The same guides are included beside this README in SDK, CLI and Lua source
-archives.
-
-## Development
-
-```sh
-make tools-native
-make build-debug
-make test
-```
-
-Build once before using clangd so generated headers and the compilation database
-exist. See the development guide for hardening and parity checks, and the release
-guide for the signed, tagged release workflow.
+| [Installation](docs/installation.md) | Packages, CMake, pkg-config and install paths |
+| [cmdf](docs/cli.md) | Output selection, traces, OSC8 and pager controls |
+| [C API](docs/c-api.md) | Ownership, literal text and themes |
+| [Lua](docs/lua.md) | Callbacks, handles and incremental documents |
+| [Streaming](docs/streaming.md) | Decision boundaries, retention, layout and links |
+| [HTML](docs/html.md) | Documents, slide decks, fonts and branding |
+| [Charts](docs/charts.md) | Chart fences, CSV data and layout |
+| [Development](docs/development.md) | Builds, verification, goldens and benchmarks |
 
 ## License
 
-libmdf, cmdf and the Lua bindings use the [MIT license](LICENSE). Bundled JetBrains Mono is
-licensed under the SIL Open Font License; SDK and CLI archives include its
-`OFL.txt` attribution.
+libmdf, cmdf and the Lua bindings use the [MIT license](LICENSE).
+JetBrains Mono uses the SIL Open Font License. SDK and CLI archives
+include its `OFL.txt` attribution.

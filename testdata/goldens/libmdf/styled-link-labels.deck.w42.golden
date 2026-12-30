@@ -92,7 +92,7 @@ body{background:#000;}
 <button class="mdf-fullscreen-button" type="button" tabindex="-1" aria-label="Toggle fullscreen"></button>
 <section class="mdf-slide mdf-slide-front" data-slide="1" aria-hidden="false"><div class="mdf-slide-content"><a href="https://e.x" target="_blank" rel="noopener noreferrer"><span style="color:rgb(205,0,205);font-weight:700;text-decoration:underline;">code</span></a>
 
-<a href="https://e.x" target="_blank" rel="noopener noreferrer"><span style="color:rgb(59,156,255);font-weight:700;text-decoration:underline;">*</span></a><a href="https://e.x" target="_blank" rel="noopener noreferrer"><span style="color:rgb(229,229,229);font-weight:700;text-decoration:underline;">foo</span></a>
+<a href="https://e.x" target="_blank" rel="noopener noreferrer"><span style="color:rgb(59,156,255);font-weight:700;text-decoration:underline;">*</span><span style="color:rgb(229,229,229);font-weight:700;text-decoration:underline;">foo</span></a>
 </div></section>
 </main>
 <script>

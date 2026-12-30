@@ -183,6 +183,27 @@ static long elapsed_milliseconds(const struct timespec *start, const struct time
     return seconds < 0 ? -1 : seconds * 1000L + nanoseconds / 1000000L;
 }
 
+static int read_pty_chunk(int fd, capture *out, long milliseconds)
+{
+    fd_set reads;
+    struct timeval timeout;
+    char bytes[1024];
+    ssize_t n;
+    int ready;
+
+    if (fd < 0 || fd >= FD_SETSIZE) return -1;
+    FD_ZERO(&reads);
+    FD_SET(fd, &reads);
+    timeout.tv_sec = milliseconds / 1000;
+    timeout.tv_usec = (milliseconds % 1000) * 1000;
+    ready = select(fd + 1, &reads, NULL, NULL, &timeout);
+    if (ready <= 0) return ready == 0 || errno == EINTR ? 0 : -1;
+    n = read(fd, bytes, sizeof(bytes));
+    if (n < 0 && errno != EINTR && errno != EIO && errno != EAGAIN && errno != EWOULDBLOCK) return -1;
+    if (n > 0 && capture_append(out, bytes, (size_t)n) != 0) return -1;
+    return 0;
+}
+
 static int wait_for_output(int fd, capture *out, long milliseconds)
 {
     struct timespec started;
@@ -191,30 +212,16 @@ static int wait_for_output(int fd, capture *out, long milliseconds)
     out->frame_start = out->frame_end = 0;
     if (clock_gettime(CLOCK_MONOTONIC, &started) != 0) return -1;
     for (;;) {
-        fd_set reads;
         struct timespec now;
-        struct timeval timeout;
-        char bytes[1024];
         long elapsed;
         long remaining;
-        ssize_t n;
-        int ready;
 
         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
         elapsed = elapsed_milliseconds(&started, &now);
         if (elapsed < 0 || elapsed >= milliseconds) return 0;
         remaining = milliseconds - elapsed;
         if (remaining > 20) remaining = 20;
-        FD_ZERO(&reads);
-        FD_SET(fd, &reads);
-        timeout.tv_sec = remaining / 1000;
-        timeout.tv_usec = (remaining % 1000) * 1000;
-        ready = select(fd + 1, &reads, NULL, NULL, &timeout);
-        if (ready < 0 && errno != EINTR) return -1;
-        if (ready > 0) {
-            n = read(fd, bytes, sizeof(bytes));
-            if (n > 0 && capture_append(out, bytes, (size_t)n) != 0) return -1;
-        }
+        if (read_pty_chunk(fd, out, remaining) != 0) return -1;
     }
 }
 
@@ -237,7 +244,7 @@ static int wait_for_marker_after(int fd, capture *out, const char *marker,
         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
         elapsed = elapsed_milliseconds(&started, &now);
         if (elapsed < 0 || elapsed >= 2000) return -1;
-        if (wait_for_output(fd, out, 20) != 0) return -1;
+        if (read_pty_chunk(fd, out, 20) != 0) return -1;
     }
 }
 
@@ -274,6 +281,7 @@ static int wait_for_redraw(int fd, capture *out, const char *marker)
     struct timespec started;
     size_t scan;
 
+    out->frame_start = out->frame_end = 0;
     if (clock_gettime(CLOCK_MONOTONIC, &started) != 0) return -1;
     scan = 0;
     for (;;) {
@@ -298,7 +306,7 @@ static int wait_for_redraw(int fd, capture *out, const char *marker)
         if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
         elapsed = elapsed_milliseconds(&started, &now);
         if (elapsed < 0 || elapsed >= 2000) return -1;
-        if (wait_for_output(fd, out, 20) != 0) return -1;
+        if (read_pty_chunk(fd, out, 20) != 0) return -1;
     }
 }
 
@@ -316,6 +324,32 @@ static int write_all(int fd, const char *src, size_t len)
         len -= (size_t)n;
     }
     return 0;
+}
+
+/* Pasting a query can fill the PTY input queue while live search fills
+ * the output queue. Read redraws whenever the input write has to wait. */
+static int write_pty_input(int fd, capture *out, const char *src, size_t len)
+{
+    struct timespec started, now;
+    int flags;
+
+    flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || clock_gettime(CLOCK_MONOTONIC, &started) != 0 ||
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) return -1;
+    while (len > 0) {
+        ssize_t n;
+
+        n = write(fd, src, len);
+        if (n > 0) {
+            src += (size_t)n;
+            len -= (size_t)n;
+            if (len == 0) break;
+        } else if (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) break;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 || elapsed_milliseconds(&started, &now) >= 5000 ||
+            read_pty_chunk(fd, out, 20) != 0) break;
+    }
+    if (fcntl(fd, F_SETFL, flags) != 0) return -1;
+    return len == 0 ? 0 : -1;
 }
 
 static int ignored_trace_emit(void *userdata, mdf_format format, const char *src, size_t len)
@@ -970,27 +1004,53 @@ static pid_t start_pager_with_fixed_owned_emission_buffer(const char *path,
     }
 }
 
-static int wait_for_exit(pid_t pid)
+/* Darwin's TCSAFLUSH waits for the terminal output queue to drain.
+ * Keep reading the PTY while the child restores the terminal and exits. */
+static int wait_for_pager_child(pid_t pid, int *status, int master, capture *out)
+{
+    struct timespec start, now;
+
+    if (pid <= 0 || clock_gettime(CLOCK_MONOTONIC, &start) != 0) return -1;
+    for (;;) {
+        pid_t finished;
+
+        finished = waitpid(pid, status, WNOHANG);
+        if (finished == pid) return 0;
+        if (finished < 0 && errno != EINTR) return -1;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+        if (elapsed_milliseconds(&start, &now) >= 5000) break;
+        if (read_pty_chunk(master, out, 10) != 0) return -1;
+    }
+
+    fprintf(stderr, "pager child %ld did not exit within five seconds\n", (long)pid);
+    if (kill(pid, SIGKILL) == 0) {
+        while (waitpid(pid, status, 0) < 0 && errno == EINTR) {
+        }
+    }
+    return -1;
+}
+
+static int wait_for_exit(pid_t pid, int master, capture *out)
 {
     int status;
 
-    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (wait_for_pager_child(pid, &status, master, out) != 0) return -1;
     return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
 }
 
-static int wait_for_failure(pid_t pid)
+static int wait_for_failure(pid_t pid, int master, capture *out)
 {
     int status;
 
-    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (wait_for_pager_child(pid, &status, master, out) != 0) return -1;
     return WIFEXITED(status) && WEXITSTATUS(status) != 0 ? 0 : -1;
 }
 
-static int wait_for_signal(pid_t pid, int signal_number)
+static int wait_for_signal(pid_t pid, int signal_number, int master, capture *out)
 {
     int status;
 
-    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (wait_for_pager_child(pid, &status, master, out) != 0) return -1;
     return WIFSIGNALED(status) && WTERMSIG(status) == signal_number ? 0 : -1;
 }
 
@@ -1469,6 +1529,82 @@ static int require_overwrite_frame(const capture *out, const char *body)
     return 0;
 }
 
+static int check_text_rows(int capped, int spaces)
+{
+    static const char data[] = "界\314\201A\001\302\200B\n";
+    static const char narrow[] = "\033[H        界\314\201\033[0m\r\n         A\033[0m\r\n"
+                                 "        ^A\033[0m\r\n      M-^@\033[0m\r\n         B\033[0m\r\n";
+    static const char inset[] = "\033[H        界\314\201\033[0m\033[K\r\n         A\033[0m\033[K\r\n"
+                                "        ^A\033[0m\033[K\r\n      M-^@\033[0m\033[K\r\n         B\033[0m\033[K\r\n";
+    static const char wide[] = "\033[H         界\314\201A\033[0m\033[K\r\n         ^A\033[0m\033[K\r\n"
+                               "         M-^@\033[0m\r\n         B\033[0m\033[K\r\n";
+    static const char consecutive[] = "12345  abcd\n12345   xyz\n";
+    static const char split[] = "\033[H12345\033[0m\r\n abcd\033[0m\r\n12345\033[0m\r\n  xyz\033[0m\r\n";
+    static const char joined[] = "\033[H12345  abcd\033[0m\033[K\r\n12345   xyz\033[0m\033[K\r\n";
+    struct winsize size;
+    capture out;
+    pid_t pid;
+    int master;
+    int result;
+
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_col = spaces ? 5 : (capped ? 16 : 10);
+    size.ws_row = 7;
+    result = -1;
+    pid = forkpty(&master, NULL, NULL, &size);
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        pager_source input;
+        mdf_seekable_source source;
+        mdf_options opts;
+
+        memset(&input, 0, sizeof(input));
+        input.data = spaces ? consecutive : data;
+        input.len = strlen(input.data);
+        input.chunk = spaces > 1 ? 1024 : 1;
+        source.userdata = &input;
+        source.read = pager_source_read;
+        source.seek = pager_source_seek;
+        mdf_options_init(&opts);
+        opts.margin_left = spaces ? 0 : 9;
+        if (capped) {
+            opts.width = 12;
+            opts.margin_right = 2;
+        }
+        _exit(mdf_pager_seekable_source("margin.txt", &source, &opts, MDF_PAGER_FORMAT_AUTO,
+                                         NULL, NULL) == MDF_OK ? 0 : 1);
+    }
+    if (wait_for_redraw(master, &out, spaces ? "xyz" : "M-^@") != 0 ||
+        require_overwrite_frame(&out, spaces ? split : (capped ? inset : narrow)) != 0) goto done;
+    clear_capture(&out);
+    size.ws_col = 13;
+    if (ioctl(master, TIOCSWINSZ, &size) != 0 || wait_for_redraw(master, &out, spaces ? "xyz" : "M-^@") != 0 ||
+        require_overwrite_frame(&out, spaces ? joined : (capped ? inset : wide)) != 0) goto done;
+    if (spaces) {
+        clear_capture(&out);
+        if (write_all(master, "/5  abcd\r", 9) != 0 ||
+            wait_for_redraw(master, &out, "1/1") != 0 ||
+            require_contains(&out, "\033[7m5  abcd\033[27m") != 0) goto done;
+        clear_capture(&out);
+        size.ws_col = 5;
+        if (ioctl(master, TIOCSWINSZ, &size) != 0 ||
+            wait_for_redraw(master, &out, "\033[7m abcd\033[27m") != 0 ||
+            require_contains(&out, "\033[7m5\033[27m") != 0 ||
+            write_all(master, "q", 1) != 0) goto done;
+    }
+    if (write_all(master, "q", 1) != 0) goto done;
+    result = wait_for_exit(pid, master, &out);
+    pid = -1;
+    if (!terminal_is_cooked(master)) result = -1;
+done:
+    if (result != 0 && out.data) fwrite(out.data, 1, out.len, stderr);
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    close(master);
+    free(out.data);
+    return result;
+}
+
 static int check_overwrite_redraws(const char *cmdf)
 {
     static const char source[] = "0123456789ABCDEF\nshort\n\nABCDEFGHIJKLMNO\ntail\n";
@@ -1527,7 +1663,7 @@ static int check_overwrite_redraws(const char *cmdf)
             require_overwrite_frame(&out, "\033[H0\033[0m\r\n1\033[0m\r\n") != 0 ||
             require_contains(&out, "\033[7m\033[1;32m0\033[0m") != 0) goto done;
         if (write_all(master, "q", 1) != 0) goto done;
-        exited = wait_for_exit(pid);
+        exited = wait_for_exit(pid, master, &out);
         pid = -1;
         if (exited != 0 || !terminal_is_cooked(master)) goto done;
         close(master);
@@ -1537,7 +1673,7 @@ static int check_overwrite_redraws(const char *cmdf)
     result = 0;
 done:
     if (result != 0 && out.len > 0) fwrite(out.data, 1, out.len, stderr);
-    if (pid > 0) { kill(pid, SIGTERM); (void)waitpid(pid, NULL, 0); }
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
     if (master >= 0) close(master);
     if (temporary[0] != '\0') unlink(temporary);
     if (path[0] != '\0') unlink(path);
@@ -1634,7 +1770,7 @@ static int check_sigint_return_status(const char *text_path, const char *markdow
             _exit(ok ? 0 : 1);
         }
         if (wait_for_redraw(master, &out, marker) != 0 || write_all(master, "\003", 1) != 0) goto done;
-        child_result = wait_for_exit(pid);
+        child_result = wait_for_exit(pid, master, &out);
         pid = -1;
         if (wait_for_marker(master, &out, "\033[0m\033[?25h\033[?1049l") != 0 || child_result != 0 ||
             !terminal_is_cooked(master)) goto done;
@@ -1894,7 +2030,7 @@ static int check_pager_cache_growth(const char *cmdf, int compact)
         if (write_all(master, "q/  \r", 5) != 0 || wait_for_redraw(master, &out, marker) != 0) goto done;
         if (!cli && (state->content_allocations != 1 || state->content_pointer == NULL ||
                      state->peak > state->allocation_limit)) goto done;
-        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
         pid = -1;
         if (!cli && (state->live != 0 || state->content_frees != 1)) goto done;
         close(master);
@@ -2116,7 +2252,7 @@ static int check_pager_large_matches(const char *cmdf, int compact)
         if (write_all(master, "q", 1) != 0 || wait_for_redraw(master, &out, "\033[H") != 0 ||
             write_all(master, "q", 1) != 0) goto done;
 close_child:
-        exited = wait_for_exit(pid);
+        exited = wait_for_exit(pid, master, &out);
         pid = -1;
         if (exited != 0 || !terminal_is_cooked(master)) goto done;
         close(master);
@@ -2230,7 +2366,7 @@ static int check_pager_row_bytes(int compact)
             stage = "a row larger than the byte cache returns the explicit size error";
             if (wait_for_marker(master, &out, "ROW_RESULT:terminal too large for pager content cache") != 0) goto done;
         }
-        exited = wait_for_exit(pid);
+        exited = wait_for_exit(pid, master, &out);
         pid = -1;
         if (exited != 0 || !terminal_is_cooked(master)) goto done;
         close(master);
@@ -2355,7 +2491,7 @@ static int check_pager_content_limits(void)
                 "LIMIT_RESULT:terminal too large for pager content cache") != 0) goto done;
             if (mode != 8 && (state->bytes_read != 0 || state->content_allocations != 0)) goto done;
         }
-        if (wait_for_exit(pid) != 0) goto done;
+        if (wait_for_exit(pid, master, &out) != 0) goto done;
         pid = -1;
         if (!terminal_is_cooked(master) || state->live != 0) goto done;
         if (mode != 9) {
@@ -2475,7 +2611,7 @@ static int check_large_pager(const char *cmdf, int memory_fixture)
         }
         if (mode == 10 || mode == 11) {
             stage = "forward-only compatibility input is bounded";
-            if (wait_for_exit(pid) != 0 || state->live != 0 ||
+            if (wait_for_exit(pid, master, &out) != 0 || state->live != 0 ||
                 state->bytes_read > 1024u * 1024u + 4096 || !terminal_is_cooked(master)) goto done;
             pid = -1;
             close(master);
@@ -2656,7 +2792,7 @@ static int check_large_pager(const char *cmdf, int memory_fixture)
         {
             int exited;
 
-            exited = wait_for_exit(pid);
+            exited = wait_for_exit(pid, master, &out);
             pid = -1;
             if (exited != 0) { (void)wait_for_output(master, &out, 40); goto done; }
         }
@@ -2667,30 +2803,53 @@ static int check_large_pager(const char *cmdf, int memory_fixture)
         clear_capture(&out);
     }
     stage = "seekable text preserves fragmented UTF-8, CRLF and control bytes";
-    for (mode = 1; mode <= 7; mode++) {
-        static const char fragmented[] = "first \346\227\245\360\237\230\200\r\nliteral\rreturn \200 end\nlast \351\233\250";
+    for (mode = 1; mode <= 14; mode++) {
+        static const char fragmented[] = "first \346\227\245\360\237\230\200\r\nliteral\rreturn \200 end\n"
+                                         "abcdefghijklmnopqrs 日ab\r\nabcdefghijklmnopq 日ab\r\nlast \351\233\250";
 
         pid = forkpty(&master, NULL, NULL, &size);
         if (pid < 0) goto done;
         if (pid == 0) {
             pager_source input;
             mdf_seekable_source source;
+            mdf_options opts;
 
+            mdf_options_init(&opts);
+            opts.width = 25;
+            opts.margin_left = 2;
+            opts.margin_right = 1;
             memset(&input, 0, sizeof(input));
             input.data = fragmented;
             input.len = sizeof(fragmented) - 1;
-            input.chunk = (size_t)mode;
+            input.chunk = (size_t)((mode - 1) % 7 + 1);
             source.userdata = &input;
             source.read = pager_source_read;
             source.seek = pager_source_seek;
-            _exit(mdf_pager_seekable_source("fragmented.txt", &source, NULL, MDF_PAGER_FORMAT_TEXT,
+            if (mode <= 7)
+                _exit(mdf_pager_seekable_source("fragmented.txt", &source, NULL, MDF_PAGER_FORMAT_TEXT,
+                                                 NULL, NULL) == MDF_OK ? 0 : 1);
+            if (mode & 1) {
+                mdf *receiver;
+                mdf_status status;
+
+                if (mdf_create(MDF_FORMAT_ANSI, mode == 9 ? NULL : &opts, &receiver) != MDF_OK) _exit(2);
+                if (mode == 9 && mdf_set_geometry(receiver, 25, 2, 1) != MDF_OK) _exit(2);
+                status = receiver->pager_seekable_source(receiver, "fragmented.TXT", &source,
+                                                         MDF_PAGER_FORMAT_AUTO, NULL, NULL);
+                receiver->destroy(receiver);
+                _exit(status == MDF_OK ? 0 : 1);
+            }
+            _exit(mdf_pager_seekable_source("fragmented.TXT", &source, &opts, MDF_PAGER_FORMAT_AUTO,
                                              NULL, NULL) == MDF_OK ? 0 : 1);
         }
         if (wait_for_redraw(master, &out, "last \351\233\250") != 0 ||
             require_contains(&out, "first \346\227\245\360\237\230\200") != 0 ||
-            require_contains(&out, "literal^Mreturn M-^@ end") != 0 ||
+            require_contains(&out, mode <= 7 ? "literal^Mreturn M-^@ end" :
+                             "  literal^Mreturn M-^@\033[0m\033[K\r\n  end") != 0 ||
+            (mode > 7 && require_contains(&out, "  abcdefghijklmnopqrs\033[0m\033[K\r\n  日ab") != 0) ||
+            (mode > 7 && require_contains(&out, "  abcdefghijklmnopq 日ab\033[0m") != 0) ||
             strstr(out.data, "\360\237\230\200^M") != NULL ||
-            write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+            write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
         pid = -1;
         close(master);
         master = -1;
@@ -2707,7 +2866,7 @@ static int check_large_pager(const char *cmdf, int memory_fixture)
     for (mode = 0; mode < 4; mode++) {
         pid = start_selected_pager(cmdf, path, mode & 1 ? "markdown" : "text", mode & 2, &master);
         if (pid < 0 || wait_for_redraw(master, &out, "first sparse page") != 0 ||
-            require_contains(&out, "--%") != 0 || write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0)
+            require_contains(&out, "--%") != 0 || write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0)
             goto done;
         pid = -1;
         if (!terminal_is_cooked(master)) goto done;
@@ -2725,7 +2884,7 @@ static int check_large_pager(const char *cmdf, int memory_fixture)
         _exit(127);
     }
     if (wait_for_marker(master, &out, "terminal too large for pager content cache") != 0 ||
-        wait_for_failure(pid) != 0 || !terminal_is_cooked(master)) goto done;
+        wait_for_failure(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
     pid = -1;
     close(master);
     master = -1;
@@ -2882,7 +3041,7 @@ static int check_generated_search_wrap(int small_cache)
                 }
             }
         }
-        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
         pid = -1;
         close(master);
         master = -1;
@@ -2943,6 +3102,9 @@ static int numbering_seek(void *userdata, const mdf_source_offset *offset)
  * redraw. Every selected passage has an independent, explicit ordinal. */
 static int check_resize_cache_expansion(int compact)
 {
+    static const mdf_pager_format formats[] = {
+        MDF_PAGER_FORMAT_TEXT, MDF_PAGER_FORMAT_MARKDOWN, MDF_PAGER_FORMAT_RAW
+    };
     capture out;
     struct winsize size;
     pager_large_source *probe;
@@ -2973,11 +3135,16 @@ static int check_resize_cache_expansion(int compact)
     mode = 0;
     budget = compact ? 4096 : 65536;
     stage = "cache-expanding resize fixture";
-    for (mode = 0; mode < 4; mode++) {
+    for (mode = 0; mode < (int)(2 * sizeof(formats) / sizeof(formats[0])); mode++) {
+        mdf_pager_format format;
+        int markdown;
+
+        format = formats[mode / 2];
+        markdown = format == MDF_PAGER_FORMAT_MARKDOWN;
         memset(probe, 0, sizeof(*probe));
         probe->expected_content_allocation = budget + 1;
         probe->allocation_limit = budget * 65 + 32768;
-        count = mode & 2 ? (compact ? 50 : 790) : (compact ? 51 : 819);
+        count = markdown ? (compact ? 50 : 790) : (compact ? 51 : 819);
         size.ws_col = 80;
         size.ws_row = compact ? 3 : 10;
         target = count - (size.ws_row - 1);
@@ -2992,7 +3159,7 @@ static int check_resize_cache_expansion(int compact)
             record[strlen(record)] = 'x';
             record[79] = '\n';
             if (write_all(fd, record, sizeof(record)) != 0 ||
-                ((mode & 2) && write_all(fd, "\n", 1) != 0)) goto done;
+                ((markdown) && write_all(fd, "\n", 1) != 0)) goto done;
         }
         if (close(fd) != 0) goto done;
         fd = -1;
@@ -3008,7 +3175,7 @@ static int check_resize_cache_expansion(int compact)
             memset(&input, 0, sizeof(input));
             input.file = fopen(path, "rb");
             if (input.file == NULL) _exit(2);
-            input.chunk = mode & 2 ? 3 : 509;
+            input.chunk = markdown ? 3 : 509;
             input.probe = probe;
             source.userdata = &input;
             source.read = numbering_read;
@@ -3021,14 +3188,13 @@ static int check_resize_cache_expansion(int compact)
             opts.allocator.free = pager_large_free;
             cache.cache_budget = budget;
             if (compact) mdf_pager_test_allow_small_cache(1);
-            status = mdf_pager_seekable_source(path, &source, &opts,
-                mode & 2 ? MDF_PAGER_FORMAT_MARKDOWN : MDF_PAGER_FORMAT_TEXT, NULL, &cache);
+            status = mdf_pager_seekable_source(path, &source, &opts, format, NULL, &cache);
             fclose(input.file);
             _exit(status == MDF_OK && probe->live == 0 ? 0 : 1);
         }
         stage = "the original width caches the entire document";
         if (wait_for_redraw(master, &out, "0%") != 0 || require_contains(&out, "--%") == 0 ||
-            probe->bytes_read != (size_t)count * (mode & 2 ? 81u : 80u) ||
+            probe->bytes_read != (size_t)count * (markdown ? 81u : 80u) ||
             probe->content_allocations != 1 || probe->seeks != 1) goto done;
         probe->fail_read = probe->fail_seek = 1;
         clear_capture(&out);
@@ -3048,25 +3214,35 @@ static int check_resize_cache_expansion(int compact)
                 require_contains(&out, passage) != 0 || probe->content_allocations != 1 ||
                 probe->peak > probe->allocation_limit) goto done;
             if (mode & 1) {
+                int split;
+                int move;
+
                 stage = "search navigation retains the recovered selection";
-                if (require_contains(&out, compact && !(mode & 2) && !(step & 1) ?
-                    "\033[7mTAR" : "\033[7mTARGET\033[27m") != 0) goto done;
-                clear_capture(&out);
-                if (write_all(master, "n", 1) != 0 || wait_for_redraw(master, &out, "  2/") != 0) goto done;
-                if (compact && (mode & 2) && !(step & 1)) {
-                    /* At twelve columns Markdown moves TARGET to its own
-                     * row. Look up one row to verify its paragraph label. */
-                    clear_capture(&out);
-                    if (write_all(master, "k", 1) != 0 || wait_for_redraw(master, &out, "  2/") != 0) goto done;
+                /* ROW00000 and the space take nine columns. At twelve
+                 * columns raw mode splits TARGET across rows, while
+                 * text and Markdown move the whole word to row two. */
+                split = size.ws_col == 12 && format == MDF_PAGER_FORMAT_RAW;
+                for (move = 0; move <= 2; move++) {
+                    const char *rank;
+
+                    rank = move == 1 ? "  2/" : "  1/";
+                    if (move) {
+                        clear_capture(&out);
+                        if (write_all(master, move == 1 ? "n" : "N", 1) != 0 ||
+                            wait_for_redraw(master, &out, rank) != 0) goto done;
+                        if (size.ws_col == 12 && !split) {
+                            /* Search starts the view at the match. Bring
+                             * its source label back into view as well. */
+                            clear_capture(&out);
+                            if (write_all(master, "k", 1) != 0 || wait_for_redraw(master, &out, rank) != 0) goto done;
+                        }
+                    }
+                    if (require_contains(&out, move == 1 ? next_passage : passage) != 0) goto done;
+                    if (split) {
+                        if (require_contains(&out, "\033[7mTAR\033[27m") != 0 ||
+                            require_contains(&out, "\033[7mGET\033[27m") != 0) goto done;
+                    } else if (require_contains(&out, "\033[7mTARGET\033[27m") != 0) goto done;
                 }
-                if (require_contains(&out, next_passage) != 0) goto done;
-                clear_capture(&out);
-                if (write_all(master, "N", 1) != 0 || wait_for_redraw(master, &out, "  1/") != 0) goto done;
-                if (compact && (mode & 2) && !(step & 1)) {
-                    clear_capture(&out);
-                    if (write_all(master, "k", 1) != 0 || wait_for_redraw(master, &out, "  1/") != 0) goto done;
-                }
-                if (require_contains(&out, passage) != 0) goto done;
             } else if (!(step & 1)) {
                 clear_capture(&out);
                 if (write_all(master, "j", 1) != 0 || wait_for_redraw(master, &out, "\033[H") != 0) goto done;
@@ -3074,7 +3250,7 @@ static int check_resize_cache_expansion(int compact)
                 if (write_all(master, "k", 1) != 0 || wait_for_redraw(master, &out, passage) != 0) goto done;
             }
         }
-        if (write_all(master, mode & 1 ? "qq" : "q", mode & 1 ? 2 : 1) != 0 || wait_for_exit(pid) != 0 ||
+        if (write_all(master, mode & 1 ? "qq" : "q", mode & 1 ? 2 : 1) != 0 || wait_for_exit(pid, master, &out) != 0 ||
             !terminal_is_cooked(master) || probe->live != 0) goto done;
         pid = -1;
         close(master);
@@ -3098,10 +3274,297 @@ done:
     return rc;
 }
 
+static pid_t start_resize_passage(int *master, struct winsize *size, const char *data, size_t len,
+                                  size_t chunk, mdf_pager_format format, size_t budget)
+{
+    pid_t pid;
+
+    pid = forkpty(master, NULL, NULL, size);
+    if (pid == 0) {
+        pager_source input;
+        mdf_seekable_source source;
+        mdf_options opts;
+        mdf_pager_options cache;
+
+        input.data = data;
+        input.len = len;
+        input.offset = 0;
+        input.chunk = chunk;
+        source.userdata = &input;
+        source.read = pager_source_read;
+        source.seek = pager_source_seek;
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_OFF;
+        cache.cache_budget = budget;
+        if (budget < 65536) mdf_pager_test_allow_small_cache(1);
+        _exit(mdf_pager_seekable_source("tail.txt", &source, &opts, format, NULL, &cache) == MDF_OK ? 0 : 1);
+    }
+    return pid;
+}
+
+/* Reflow can end a read just after CR even if the original read went
+ * further. Check the first visible row and the selected match separately. */
+static int check_cr_resize(void)
+{
+    static const struct {
+        unsigned short width;
+        size_t chunk;
+        const char *separator;
+        int split_word;
+    } cases[] = {
+        {40, 512, "\r ", 0}, {40, 1, "\r ", 0}, {80, 77, "\r ", 0}, {24, 7, "\r ", 1},
+        {40, 37, "\r\n", 0}, {80, 1, "\r\n", 1}, {40, 512, "^M ", 0}
+    };
+    static const char tail[] = "bee bee\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
+    struct winsize size;
+    capture out;
+    char data[160];
+    size_t i;
+    int master;
+    pid_t pid;
+    const char *stage;
+
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_row = 6;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int expect_caret;
+
+        size.ws_col = cases[i].width;
+        memset(data, 'a', size.ws_col - 4);
+        /* Leave a pending word as well as a pending control byte. */
+        if (cases[i].split_word) data[3] = ' ';
+        strcpy(data + size.ws_col - 4, cases[i].separator);
+        strcat(data, tail);
+        expect_caret = strcmp(cases[i].separator, "\r\n") != 0;
+        master = -1;
+        stage = "initial caret notation";
+        pid = start_resize_passage(&master, &size, data, strlen(data), cases[i].chunk, MDF_PAGER_FORMAT_TEXT, 65536);
+        if (pid < 0 || wait_for_redraw(master, &out, "bee bee") != 0) goto fail;
+        if (capture_range_contains(&out, "^M", out.frame_start, out.frame_end) != expect_caret) goto fail;
+        stage = "scroll to wrapped word";
+        clear_capture(&out);
+        if (write_all(master, "j", 1) != 0 || wait_for_redraw(master, &out, "\033[Hbee bee") != 0) goto fail;
+        stage = "preserve top row";
+        size.ws_col++;
+        clear_capture(&out);
+        if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||
+            wait_for_redraw(master, &out, "bee bee") != 0 || require_contains(&out, "\033[Hbee bee") != 0) goto fail;
+        stage = "select second match";
+        clear_capture(&out);
+        if (write_all(master, "/bee\rn", 6) != 0 || wait_for_redraw(master, &out, "  2/") != 0) goto fail;
+        stage = "preserve second match";
+        size.ws_col--;
+        clear_capture(&out);
+        if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||
+            wait_for_redraw(master, &out, "  2/") != 0 || require_contains(&out, "\033[7mbee\033[27m") != 0) goto fail;
+        stage = "quit";
+        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid, master, &out) != 0) goto fail;
+        pid = -1;
+        if (!terminal_is_cooked(master)) goto fail;
+        close(master);
+        clear_capture(&out);
+    }
+    free(out.data);
+    return 0;
+fail:
+    fprintf(stderr, "CR resize case %lu: %s\n", (unsigned long)i, stage);
+    if (out.len) fwrite(out.data, 1, out.len, stderr);
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    if (master >= 0) close(master);
+    free(out.data);
+    return -1;
+}
+
+/* The selected space is at the end of a tab stop. Its distance from
+ * the start of the row changes as the preceding word wraps. */
+static int check_tab_match_resize(void)
+{
+    static const struct {
+        const char *line;
+        const char *query;
+        size_t chunk;
+        mdf_pager_format format;
+    } cases[] = {
+        {"aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbb\tfind", " find", 512, MDF_PAGER_FORMAT_TEXT},
+        {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbb\tfind", "  find", 1, MDF_PAGER_FORMAT_TEXT},
+        {"aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbb\t\tfind", "   find", 7, MDF_PAGER_FORMAT_TEXT},
+        {"aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbb\tfind", " find", 1, MDF_PAGER_FORMAT_RAW},
+        {"aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbb\tmore  find", "  find", 7, MDF_PAGER_FORMAT_TEXT}
+    };
+    static const unsigned short widths[] = {40, 32, 40, 36, 32};
+    struct winsize size;
+    capture out;
+    char data[160];
+    char keys[32];
+    size_t i;
+    size_t w;
+    int master;
+    pid_t pid;
+    const char *stage;
+
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_row = 6;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        sprintf(data, "first   find\none\ntwo\nthree\nfour\n%s\nsix\nseven\neight\nnine\nlast   find\n", cases[i].line);
+        sprintf(keys, "/%s\rn", cases[i].query);
+        size.ws_col = widths[0];
+        master = -1;
+        stage = "initial frame";
+        pid = start_resize_passage(&master, &size, data, strlen(data), cases[i].chunk, cases[i].format, 65536);
+        if (pid < 0 || wait_for_redraw(master, &out, "first   find") != 0) goto fail;
+        stage = "select second match";
+        clear_capture(&out);
+        if (write_all(master, keys, strlen(keys)) != 0 || wait_for_redraw(master, &out, "  2/3") != 0) goto fail;
+        for (w = 1; w < sizeof(widths) / sizeof(widths[0]); w++) {
+            stage = "move viewport away from selection";
+            clear_capture(&out);
+            if (write_all(master, "g", 1) != 0 || wait_for_redraw(master, &out, "\033[Hfirst") != 0) goto fail;
+            stage = "preserve selected occurrence";
+            size.ws_col = widths[w];
+            clear_capture(&out);
+            if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||
+                wait_for_redraw(master, &out, "/ ") != 0 || require_contains(&out, "  2/3") != 0) goto fail;
+            stage = "next match";
+            clear_capture(&out);
+            if (write_all(master, "n", 1) != 0 || wait_for_redraw(master, &out, "  3/3") != 0) goto fail;
+            stage = "previous match";
+            clear_capture(&out);
+            if (write_all(master, "N", 1) != 0 || wait_for_redraw(master, &out, "  2/3") != 0) goto fail;
+        }
+        stage = "quit";
+        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid, master, &out) != 0) goto fail;
+        pid = -1;
+        if (!terminal_is_cooked(master)) goto fail;
+        close(master);
+        clear_capture(&out);
+    }
+    free(out.data);
+    return 0;
+fail:
+    fprintf(stderr, "tab resize case %lu at width %u: %s\n", (unsigned long)i, (unsigned)size.ws_col, stage);
+    if (out.len) fwrite(out.data, 1, out.len, stderr);
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    if (master >= 0) close(master);
+    free(out.data);
+    return -1;
+}
+
+/* At 15 columns the second word wraps first, then its tab straddles
+ * two rows. At 23 columns the same tab produces only two spaces. */
+static int check_tab_viewport_resize(void)
+{
+    static const char data[] = "aaaaaaaaaaaaa bbbbbbbb\tX\nA\nB\nC\nD\n";
+    static const size_t chunks[] = {1, 7, 512};
+    static const unsigned short widths[] = {15, 23, 15, 23};
+    struct winsize size;
+    capture out;
+    int master;
+    pid_t pid;
+    size_t i;
+    size_t w;
+
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_row = 4;
+    for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
+        master = -1;
+        size.ws_col = widths[0];
+        pid = start_resize_passage(&master, &size, data, sizeof(data) - 1, chunks[i], MDF_PAGER_FORMAT_TEXT, 65536);
+        if (pid < 0 || wait_for_redraw(master, &out, "bbbbbbbb") != 0) goto fail;
+        clear_capture(&out);
+        if (write_all(master, "jj", 2) != 0 || wait_for_redraw(master, &out, "\033[H X") != 0) goto fail;
+        for (w = 1; w < sizeof(widths) / sizeof(widths[0]); w++) {
+            size.ws_col = widths[w];
+            clear_capture(&out);
+            if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||
+                wait_for_redraw(master, &out, "B") != 0 || require_contains(&out, "\033[H X") != 0) goto fail;
+        }
+        if (write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto fail;
+        pid = -1;
+        if (!terminal_is_cooked(master)) goto fail;
+        close(master);
+        clear_capture(&out);
+    }
+    free(out.data);
+    return 0;
+fail:
+    fprintf(stderr, "tab viewport resize chunk %lu at width %u\n", (unsigned long)chunks[i], (unsigned)size.ws_col);
+    if (out.len) fwrite(out.data, 1, out.len, stderr);
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    if (master >= 0) close(master);
+    free(out.data);
+    return -1;
+}
+
+/* A tab owns its full expansion. Moving the following word adds no
+ * searchable space, even when the read ends exactly after the tab. */
+static int check_tab_words(void)
+{
+    static const char data[] = "a\tword\nb\t界yz\nc\t\001ab\n";
+    static const size_t chunks[] = {1, 2, 512};
+    static const unsigned short widths[] = {10, 12, 9, 11, 13, 8};
+    struct winsize size;
+    capture out;
+    int master;
+    pid_t pid;
+    size_t i;
+    size_t w;
+
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_row = 8;
+    for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
+        master = -1;
+        size.ws_col = widths[0];
+        pid = start_resize_passage(&master, &size, data, sizeof(data) - 1, chunks[i], MDF_PAGER_FORMAT_TEXT, 65536);
+        if (pid < 0) goto fail;
+        for (w = 0; w < sizeof(widths) / sizeof(widths[0]); w++) {
+            size.ws_col = widths[w];
+            if (w && (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0)) goto fail;
+            if (wait_for_redraw(master, &out, "ab") != 0 ||
+                require_contains(&out, size.ws_col < 12 ? "\033[Ha       \033[0m" : "\033[Ha       word") != 0 ||
+                require_contains(&out, "word") != 0 || require_contains(&out, "界yz") != 0 ||
+                require_contains(&out, "^Aab") != 0) goto fail;
+            clear_capture(&out);
+        }
+        if (write_all(master, "/a       word\r", 14) != 0 || wait_for_redraw(master, &out, "\033[7mword") != 0)
+            goto fail;
+        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid, master, &out) != 0) goto fail;
+        pid = -1;
+        if (!terminal_is_cooked(master)) goto fail;
+        close(master);
+        clear_capture(&out);
+    }
+    free(out.data);
+    return 0;
+fail:
+    fprintf(stderr, "tab word placement chunk %lu at width %u\n", (unsigned long)chunks[i], (unsigned)size.ws_col);
+    if (out.len) fwrite(out.data, 1, out.len, stderr);
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    if (master >= 0) close(master);
+    free(out.data);
+    return -1;
+}
+
 static int check_repeated_resize(int compact)
 {
-    static const char paragraph[] = "repeated ordinary paragraph text\n\n";
-    static const int widths[] = { 60, 80, 25, 80 };
+    static const struct resize_passage {
+        const char *text;
+        const char *needle;
+        const char *highlight;
+        unsigned short widths[5];
+    } paragraph = {
+        "repeated ordinary paragraph text\n\n", "repeated", "\033[H\033[7mrepeated\033[27m",
+        { 80, 60, 80, 25, 80 }
+    }, words = {
+        /* The first 512-byte read ends inside a word. At 30 and 50
+         * columns different amounts of text await a wrap decision. */
+        "abcd ", "abcd", "\033[7mabcd\033[27m", { 30, 50, 30, 50, 30 }
+    }, tabbed = {
+        "abc ", "abc", "\033[7mabc\033[27m", { 24, 32, 24, 32, 24 }
+    };
     capture out;
     struct winsize size;
     char path[sizeof(LIBMDF_TEST_SCRATCH_DIR) + 64];
@@ -3116,6 +3579,8 @@ static int check_repeated_resize(int compact)
     pid_t pid;
     const char *stage;
 
+    if (check_tab_words() != 0 || check_tab_viewport_resize() != 0 ||
+        check_tab_match_resize() != 0 || check_cr_resize() != 0) return -1;
     memset(&out, 0, sizeof(out));
     memset(&size, 0, sizeof(size));
     path[0] = '\0';
@@ -3124,15 +3589,42 @@ static int check_repeated_resize(int compact)
     rc = -1;
     mode = 0;
     stage = "repeated passage fixture";
-    for (mode = 0; mode < 4; mode++) {
+    for (mode = 0; mode < 7; mode++) {
+        const struct resize_passage *passage;
+        const char *prefix;
+        int repetitions;
+        size_t chunk;
+        mdf_pager_format format;
+
+        passage = &paragraph;
+        prefix = "";
+        repetitions = compact ? 500 : 5000;
         target = compact ? (mode == 3 ? 51 : 21) : 101;
+        chunk = mode == 2 ? 3 : 509;
+        format = mode == 0 ? MDF_PAGER_FORMAT_TEXT : MDF_PAGER_FORMAT_MARKDOWN;
+        if (mode == 4) {
+            passage = &words;
+            repetitions = 300;
+            target = 111;
+            chunk = 512;
+            format = MDF_PAGER_FORMAT_TEXT;
+        } else if (mode >= 5) {
+            /* The tab expands to one or six spaces. Exercise a later
+             * row and the first match immediately after the tab. */
+            passage = &tabbed;
+            prefix = "abcdefghij abcdefghijklmno\t";
+            repetitions = 100;
+            target = mode == 5 ? 25 : 3;
+            format = MDF_PAGER_FORMAT_TEXT;
+        }
         if (snprintf(path, sizeof(path), LIBMDF_TEST_SCRATCH_DIR "/pager-repeated-XXXXXX") >= (int)sizeof(path) ||
             (fd = mkstemp(path)) < 0) goto done;
-        for (i = 0; i < (compact ? 500 : 5000); i++)
-            if (write_all(fd, paragraph, sizeof(paragraph) - 1) != 0) goto done;
+        if (write_all(fd, prefix, strlen(prefix)) != 0) goto done;
+        for (i = 0; i < repetitions; i++)
+            if (write_all(fd, passage->text, strlen(passage->text)) != 0) goto done;
         if (close(fd) != 0) goto done;
         fd = -1;
-        size.ws_col = 80;
+        size.ws_col = passage->widths[0];
         size.ws_row = 10;
         pid = forkpty(&master, NULL, NULL, &size);
         if (pid < 0) goto done;
@@ -3146,7 +3638,7 @@ static int check_repeated_resize(int compact)
             memset(&input, 0, sizeof(input));
             input.file = fopen(path, "rb");
             if (input.file == NULL) _exit(2);
-            input.chunk = mode == 2 ? 3 : 509;
+            input.chunk = chunk;
             source.userdata = &input;
             source.read = numbering_read;
             source.seek = numbering_seek;
@@ -3154,15 +3646,15 @@ static int check_repeated_resize(int compact)
             opts.ansi_mode = MDF_ANSI_OFF;
             cache.cache_budget = mode == 3 ? 1024 : (compact ? 4096 : 65536);
             if (compact || mode == 3) mdf_pager_test_allow_small_cache(1);
-            status = mdf_pager_seekable_source(path, &source, &opts,
-                mode == 0 ? MDF_PAGER_FORMAT_TEXT : MDF_PAGER_FORMAT_MARKDOWN, NULL, &cache);
+            status = mdf_pager_seekable_source(path, &source, &opts, format, NULL, &cache);
             fclose(input.file);
             _exit(status == MDF_OK ? 0 : 1);
         }
         stage = "select a cached repeated occurrence";
-        if (wait_for_redraw(master, &out, "repeated") != 0) goto done;
+        if (wait_for_redraw(master, &out, passage->needle) != 0) goto done;
         clear_capture(&out);
-        if (write_all(master, "/repeated\r", 10) != 0 || wait_for_redraw(master, &out, "  1/") != 0) goto done;
+        snprintf(marker, sizeof(marker), "/%s\r", passage->needle);
+        if (write_all(master, marker, strlen(marker)) != 0 || wait_for_redraw(master, &out, "  1/") != 0) goto done;
         for (i = 2; i <= target; i++) {
             clear_capture(&out);
             snprintf(marker, sizeof(marker), "  %d/", i);
@@ -3170,12 +3662,14 @@ static int check_repeated_resize(int compact)
         }
         for (step = 0; step < 4; step++) {
             stage = "duplicate context retains its source occurrence after resize";
-            size.ws_col = (unsigned short)widths[step];
-            snprintf(marker, sizeof(marker), "  %d/", target);
+            size.ws_col = passage->widths[step + 1];
+            if (passage == &tabbed) snprintf(marker, sizeof(marker), "  %d/102", target);
+            else if (passage == &words) snprintf(marker, sizeof(marker), "  %d/%d", target, repetitions);
+            else snprintf(marker, sizeof(marker), "  %d/", target);
             clear_capture(&out);
             if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||
                 wait_for_redraw(master, &out, marker) != 0 ||
-                require_contains(&out, "\033[H\033[7mrepeated\033[27m") != 0) goto done;
+                require_contains(&out, passage->highlight) != 0) goto done;
             stage = "duplicate navigation retains the new selection";
             clear_capture(&out);
             snprintf(marker, sizeof(marker), "  %d/", target + 1);
@@ -3184,7 +3678,7 @@ static int check_repeated_resize(int compact)
             snprintf(marker, sizeof(marker), "  %d/", target);
             if (write_all(master, "N", 1) != 0 || wait_for_redraw(master, &out, marker) != 0) goto done;
         }
-        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
         pid = -1;
         close(master);
         master = -1;
@@ -3204,6 +3698,127 @@ done:
     if (path[0] != '\0') unlink(path);
     free(out.data);
     return rc;
+}
+
+/* Search from the tail after G has replaced the initial window. The
+ * ordinal is unknown until resize replays the prefix. Both matches share
+ * a row, so restoring the row alone would select the wrong occurrence. */
+static int check_evicted_passage(size_t budget, mdf_pager_format format, size_t chunk,
+                                 const char *before, size_t marks, const char *ending)
+{
+    static const unsigned short widths[] = {81, 71, 80};
+    static const char tab_row[] = "\t\t\t\t\t\t\t\t\t\t\n";
+    static const char matches[] = "find XX find\n";
+    capture data;
+    capture out;
+    struct winsize size;
+    char row[64];
+    size_t i;
+    int master;
+    int rc;
+    pid_t pid;
+    const char *stage;
+
+    memset(&data, 0, sizeof(data));
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_col = 80;
+    size.ws_row = 10;
+    master = -1;
+    pid = -1;
+    rc = -1;
+    stage = "fixture";
+    memset(row, 'x', sizeof(row));
+    row[sizeof(row) - 1] = '\n';
+    if (!before) {
+        /* Each 11-byte line expands to 81 bytes, filling the protected
+         * window. Leave a row for the final 64-byte read to overshoot
+         * without consuming any matches. The second match still aligns
+         * with a discarded tab stop whether that row survives or not. */
+        for (i = 0; i <= budget / 81; i++)
+            if (capture_append(&data, tab_row, sizeof(tab_row) - 1) != 0) goto done;
+        if (capture_append(&data, row, sizeof(row)) != 0) goto done;
+        for (i = 0; i < 25; i++)
+            if (capture_append(&data, matches, sizeof(matches) - 1) != 0) goto done;
+    } else {
+        /* With no accents the row starts at the last byte of a scan
+         * read. Otherwise the pending word starts midway through it. */
+        while (data.len < budget + (marks ? 1536 : 2048))
+            if (capture_append(&data, row, sizeof(row)) != 0) goto done;
+        if (capture_append(&data, before, strlen(before)) != 0) goto done;
+        for (i = 0; i < marks; i++)
+            if (capture_append(&data, "\314\201", 2) != 0) goto done;
+        if (capture_append(&data, ending, strlen(ending)) != 0) goto done;
+    }
+    pid = start_resize_passage(&master, &size, data.data, data.len, chunk, format, budget);
+    if (pid < 0) goto done;
+    stage = "end";
+    if (wait_for_redraw(master, &out, "\033[H") != 0 || require_contains(&out, "find") == 0) goto done;
+    clear_capture(&out);
+    if (write_all(master, "G", 1) != 0 || wait_for_redraw(master, &out, "100%") != 0 ||
+        require_contains(&out, "find") != 0) goto done;
+    stage = "select second cached match";
+    clear_capture(&out);
+    if (write_all(master, "/find\r", 6) != 0 || wait_for_redraw(master, &out, "  ?/?") != 0) goto done;
+    clear_capture(&out);
+    if (write_all(master, "n", 1) != 0 || wait_for_redraw(master, &out, "  ?/?") != 0) goto done;
+    for (i = 0; i < sizeof(widths) / sizeof(widths[0]); i++) {
+        stage = "restore second match";
+        size.ws_col = widths[i];
+        clear_capture(&out);
+        if (ioctl(master, TIOCSWINSZ, &size) != 0 || kill(pid, SIGWINCH) != 0 ||
+            wait_for_redraw(master, &out, "/find  ") != 0 ||
+            require_contains(&out, "\033[7mfind\033[27m") != 0) goto done;
+        /* Reflow can fill the screen before EOF when a word moves to
+         * another row. The rank must still be known without a tail scan. */
+        if (require_contains(&out, before ? "  2/2" : "  2/50") != 0 &&
+            (require_contains(&out, "--%") != 0 || require_contains(&out, "  2/?") != 0)) goto done;
+        stage = "navigate restored matches";
+        clear_capture(&out);
+        if (write_all(master, "N", 1) != 0 || wait_for_redraw(master, &out, "  1/") != 0) goto done;
+        clear_capture(&out);
+        if (write_all(master, "n", 1) != 0 || wait_for_redraw(master, &out, "  2/") != 0) goto done;
+    }
+    if (write_all(master, "qq", 2) != 0) goto done;
+    rc = wait_for_exit(pid, master, &out);
+    pid = -1;
+    if (!terminal_is_cooked(master)) rc = -1;
+done:
+    if (rc != 0) {
+        size_t tail;
+
+        fprintf(stderr, "evicted resize: %s (width=%u format=%d chunk=%lu tabs=%d marks=%lu)\n",
+                stage, (unsigned)size.ws_col, (int)format, (unsigned long)chunk, !before, (unsigned long)marks);
+        tail = out.len > 140 ? 140 : out.len;
+        if (tail) fwrite(out.data + out.len - tail, 1, tail, stderr);
+    }
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    if (master >= 0) close(master);
+    free(data.data);
+    free(out.data);
+    return rc;
+}
+
+static int check_evicted_resize(int compact)
+{
+    size_t budget;
+    int failed;
+
+    budget = compact ? 4096 : 65536;
+    failed = check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 1024, NULL, 0, NULL);
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_RAW, 3, NULL, 0, NULL);
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_RAW, 1024, "xx findfind", 0, " ");
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 1024, "xx findfind", 0, " ");
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 1024, "xx findfind", 1000, " ");
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 509, "xx findfind", 1000, "\t");
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 1, "xx findfind", 1000, "");
+    /* The selected occurrence itself can lie beyond the first read. */
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 7, "xx find", 1000, "find\n");
+    /* A resize to 71 columns moves the whole marked word to a fresh line.
+     * Leave rows below it so both positions are within the viewport. */
+    failed |= check_evicted_passage(budget, MDF_PAGER_FORMAT_TEXT, 127, "xx findfind", 1000,
+                                    "01234567890123456789012345678901234567890123456789012345678901\r\ntail\ntail\n");
+    return failed;
 }
 
 static int check_sparse_read_ahead(int compact)
@@ -3312,7 +3927,7 @@ static int check_sparse_read_ahead(int compact)
         clear_capture(&out);
         if (write_all(master, "G", 1) != 0 || wait_for_redraw(master, &out, "100%") != 0 ||
             require_contains(&out, "VISIBLE") != 0 || write_all(master, "qq", 2) != 0 ||
-            wait_for_exit(pid) != 0 || !terminal_is_cooked(master) || probe->live != 0) goto done;
+            wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master) || probe->live != 0) goto done;
         pid = -1;
         close(master);
         master = -1;
@@ -3432,7 +4047,7 @@ static int check_resize_match_ranks(int compact)
         }
         clear_capture(&out);
         if (write_all(master, "q", 1) != 0 || wait_for_redraw(master, &out, "\033[H") != 0 ||
-            write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+            write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
         pid = -1;
         close(master);
         master = -1;
@@ -3555,7 +4170,7 @@ static int check_cached_search_resize(int compact)
         }
         clear_capture(&out);
         if (write_all(master, "q", 1) != 0 || wait_for_redraw(master, &out, "\033[H") != 0 ||
-            write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+            write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
         pid = -1;
         close(master);
         master = -1;
@@ -3577,7 +4192,64 @@ done:
     return rc;
 }
 
-static int check_cached_document(const char *path, size_t budget, size_t chunk, int styled, int text, int sparse)
+enum cache_fixture { CACHE_FITTING, CACHE_SPARSE, CACHE_LARGE_TABLE };
+
+/* The first adaptive table decision alone exceeds the cache. Later rows
+ * stream in individually. Count source work, independent of CPU speed. */
+static int page_large_table(int master, capture *out, pager_large_source *state)
+{
+    int pass;
+    int page;
+    int step;
+    int fills;
+    size_t seeks;
+    size_t reads;
+    char marker[32];
+
+    if (require_contains(out, "r0000") != 0 || state->bytes_read > 65537) return -1;
+    /* End must resume past the initial overflow, not discard output through
+     * EOF and start the entire document over to recover its last page. */
+    clear_capture(out);
+    if (write_all(master, "G", 1) != 0 || wait_for_redraw(master, out, "r2099") != 0 ||
+        require_contains(out, "100%") != 0 || state->seeks != 1) return -1;
+    reads = state->reads;
+    for (step = 1; step <= 10; step++) {
+        clear_capture(out);
+        snprintf(marker, sizeof(marker), "r%04d", 2099 - step * 9);
+        if (write_all(master, "b", 1) != 0 || wait_for_redraw(master, out, marker) != 0 ||
+            state->reads != reads || state->seeks != 1) return -1;
+    }
+    clear_capture(out);
+    if (write_all(master, "g", 1) != 0 || wait_for_redraw(master, out, "r0000") != 0) return -1;
+    page = 0;
+    for (pass = 0; pass < 3; pass++) {
+        seeks = state->seeks;
+        fills = 0;
+        for (step = 0; step < 190; step++) {
+            reads = state->reads;
+            clear_capture(out);
+            page += pass == 1 ? -1 : 1;
+            /* Nine screen rows, with three header lines before row zero. */
+            snprintf(marker, sizeof(marker), "r%04d", page == 0 ? 0 : page * 9 - 3);
+            if (write_all(master, pass == 1 ? "\033[5~" : "\033[6~", 4) != 0 ||
+                wait_for_redraw(master, out, marker) != 0) return -1;
+            snprintf(marker, sizeof(marker), "r%04d", page * 9 + 5);
+            if (require_contains(out, marker) != 0) return -1;
+            if (state->reads != reads) fills++;
+            /* A 64 KiB window holds over 60 pages. Even allowing overlap
+             * and burst overflow, refills must serve many adjacent pages. */
+            if (fills > 20 || state->seeks - seeks > 10) {
+                fprintf(stderr, "table pass %d page %d: %d refills, %lu replays\n",
+                    pass, page, fills, (unsigned long)(state->seeks - seeks));
+                return -1;
+            }
+        }
+    }
+    return state->content_allocations == 1 && state->peak <= state->allocation_limit ? 0 : -1;
+}
+
+static int check_cached_document(const char *path, size_t budget, size_t chunk, int styled, int text,
+                                 enum cache_fixture fixture)
 {
     static const char keys[] = "GkkkkkkkkkkkkkkkkkkkkjjjjjjjjjjggGkkkkkkkkkkkk";
     struct winsize size;
@@ -3596,7 +4268,7 @@ static int check_cached_document(const char *path, size_t budget, size_t chunk, 
     memset(&out, 0, sizeof(out));
     memset(&size, 0, sizeof(size));
     size.ws_col = 80;
-    size.ws_row = sparse ? 3 : 10;
+    size.ws_row = fixture == CACHE_SPARSE ? 3 : 10;
     master = -1;
     rc = -1;
     phase = -1;
@@ -3636,7 +4308,15 @@ static int check_cached_document(const char *path, size_t budget, size_t chunk, 
         _exit(status == MDF_OK && state->live == 0 && state->content_frees == 1 ? 0 : 1);
     }
     if (wait_for_redraw(master, &out, "\033[H") != 0) goto done;
-    if (sparse) {
+    if (fixture == CACHE_LARGE_TABLE) {
+        stage = "page through an oversized table in both directions without per-page replay";
+        if (page_large_table(master, &out, state) != 0 || write_all(master, "q", 1) != 0 ||
+            wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
+        pid = -1;
+        rc = 0;
+        goto done;
+    }
+    if (fixture == CACHE_SPARSE) {
         stage = "bounded initial input read-ahead retains a sparse document prefix";
         if (require_contains(&out, "--%") != 0) goto done;
         for (i = 0; i < 48; i++) {
@@ -3680,7 +4360,7 @@ static int check_cached_document(const char *path, size_t budget, size_t chunk, 
     }
     clear_capture(&out);
     if (write_all(master, "q", 1) != 0 || wait_for_redraw(master, &out, "\033[H") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
     pid = -1;
     rc = 0;
 done:
@@ -3693,6 +4373,28 @@ done:
     if (master >= 0) close(master);
     munmap(state, sizeof(*state));
     free(out.data);
+    return rc;
+}
+
+static int check_table_paging(void)
+{
+    static const char header[] = "| ID | Label |\n| --- | --- |\n";
+    char path[] = LIBMDF_TEST_SCRATCH_DIR "/pager-table-XXXXXX";
+    char row[80];
+    int fd;
+    int i;
+    int rc;
+
+    fd = mkstemp(path);
+    if (fd < 0) return -1;
+    rc = write_all(fd, header, sizeof(header) - 1);
+    for (i = 0; rc == 0 && i < 2100; i++) {
+        snprintf(row, sizeof(row), "| r%04d | continuous scrolling across a large table |\n", i);
+        rc = write_all(fd, row, strlen(row));
+    }
+    if (close(fd) != 0) rc = -1;
+    if (rc == 0) rc = check_cached_document(path, 65536, 512, 1, 0, CACHE_LARGE_TABLE);
+    unlink(path);
     return rc;
 }
 
@@ -3751,7 +4453,7 @@ static int check_pager_preload(int compact)
         if (close(fd) != 0) { unlink(path); return -1; }
         rc = check_cached_document(path, mode < 4 || mode == 8 ? 0 : (compact ? (mode < 6 ? 1024 : 2048) : 65536),
             mode == 0 ? 1 : (mode == 1 ? 3 : 512), mode == 2 || mode == 7,
-            mode == 3 || mode == 5, mode >= 6 && mode < 8);
+            mode == 3 || mode == 5, mode >= 6 && mode < 8 ? CACHE_SPARSE : CACHE_FITTING);
         unlink(path);
         if (rc != 0) return -1;
     }
@@ -3922,7 +4624,7 @@ static int check_search_numbering_states(int compact)
         clear_capture(&out);
         if (write_all(master, "n", 1) != 0 || wait_for_redraw(master, &out, "  0/0") != 0 ||
             require_contains(&out, "passage00000000") != 0) goto done;
-        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
         pid = -1;
         close(master);
         master = -1;
@@ -4020,7 +4722,7 @@ static int check_search_boundary_documents(void)
         clear_capture(&out);
         stage = "global total survives recovery of evicted initial output";
         if (write_all(master, "g", 1) != 0 || wait_for_redraw(master, &out, expected) != 0) goto done;
-        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+        if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
         pid = -1;
         close(master);
         master = -1;
@@ -4149,7 +4851,7 @@ static int check_wrapped_origin_seams(const char *cmdf, int compact)
         {
             int exited;
 
-            exited = wait_for_exit(pid);
+            exited = wait_for_exit(pid, master, &out);
             pid = -1;
             if (exited != 0 || !terminal_is_cooked(master)) goto done;
         }
@@ -4174,13 +4876,13 @@ done:
     return rc;
 }
 
-static int check_long_query_seams(int compact)
+static int check_long_query_seams(int compact, mdf_pager_format format)
 {
     struct winsize size;
     capture out;
     char path[sizeof(LIBMDF_TEST_SCRATCH_DIR) + 64];
     char query[1201];
-    char record[1250];
+    char record[1256];
     char marker[32];
     int fd;
     int master;
@@ -4190,6 +4892,7 @@ static int check_long_query_seams(int compact)
     const char *stage;
     size_t query_length;
     size_t record_length;
+    size_t prefix;
     unsigned long seed;
     int step;
 
@@ -4198,7 +4901,11 @@ static int check_long_query_seams(int compact)
     size.ws_col = 40;
     size.ws_row = compact ? 2 : 8;
     query_length = compact ? 80 : 1200;
-    record_length = query_length + 50;
+    /* Keep the original hard-wrap fixture in RAW. In TEXT the space
+     * before a long word moves it to the next row. Attach the ID to
+     * that word so every jump still proves which record was selected. */
+    prefix = format == MDF_PAGER_FORMAT_RAW ? 5 : 11;
+    record_length = prefix + query_length + 45;
     memset(query, 'a', query_length);
     query[0] = '~'; query[query_length - 1] = '!'; query[query_length] = '\0';
     path[0] = '\0';
@@ -4209,9 +4916,9 @@ static int check_long_query_seams(int compact)
     if (snprintf(path, sizeof(path), LIBMDF_TEST_SCRATCH_DIR "/pager-long-query-XXXXXX") >= (int)sizeof(path) ||
         (fd = mkstemp(path)) < 0) goto done;
     for (hit = 0; hit < 18; hit++) {
-        snprintf(record, sizeof(record), "ID%02d ", hit);
-        memcpy(record + 5, query, query_length);
-        memset(record + 5 + query_length, 'x', 43);
+        snprintf(record, sizeof(record), format == MDF_PAGER_FORMAT_RAW ? "ID%02d " : "entry ID%02d:", hit);
+        memcpy(record + prefix, query, query_length);
+        memset(record + prefix + query_length, 'x', 43);
         record[record_length - 2] = record[record_length - 1] = '\n';
         if (write_all(fd, record, record_length) != 0) goto done;
     }
@@ -4227,13 +4934,20 @@ static int check_long_query_seams(int compact)
         opts.ansi_mode = MDF_ANSI_OFF;
         cache.cache_budget = compact ? 1024 : 2048;
         mdf_pager_test_allow_small_cache(1);
-        _exit(mdf_pager_file_with_options(path, &opts, MDF_PAGER_FORMAT_TEXT, NULL, &cache) == MDF_OK ? 0 : 1);
+        _exit(mdf_pager_file_with_options(path, &opts, format, NULL, &cache) == MDF_OK ? 0 : 1);
     }
+    /* The status bar leaves a single content row in the compact
+     * viewport. TEXT moves the ID and its attached query together. */
+    stage = "initial viewport before long-query search";
+    if (wait_for_redraw(master, &out, compact && format == MDF_PAGER_FORMAT_TEXT ?
+                        "\033[Hentry\033" : "ID00") != 0) goto done;
     stage = "a query longer than the viewport keeps its global count visible";
-    if (wait_for_redraw(master, &out, "ID00") != 0) goto done;
     clear_capture(&out);
-    if (write_all(master, "/", 1) != 0 || write_all(master, query, query_length) != 0 || write_all(master, "\r", 1) != 0 ||
-        wait_for_redraw(master, &out, "  1/?") != 0) goto done;
+    record[0] = '/';
+    memcpy(record + 1, query, query_length);
+    record[query_length + 1] = '\r';
+    if (write_pty_input(master, &out, record, query_length + 2) != 0 ||
+        wait_for_redraw(master, &out, "  1/?") != 0 || require_contains(&out, "ID00") != 0) goto done;
     for (hit = 1; hit < 18; hit++) {
         clear_capture(&out);
         stage = "forward search preserves long matches straddling cache seams";
@@ -4267,12 +4981,12 @@ static int check_long_query_seams(int compact)
         snprintf(marker, sizeof(marker), "\033[HID%02d", hit);
         if (require_contains(&out, marker) != 0) goto done;
     }
-    if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+    if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
     pid = -1;
     rc = 0;
 done:
     if (rc != 0) {
-        fprintf(stderr, "long-query search failed: %s\n", stage);
+        fprintf(stderr, "long-query search failed (format %d): %s\n", (int)format, stage);
         if (out.data != NULL) fwrite(out.data, 1, out.len, stderr);
     }
     if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
@@ -4361,7 +5075,7 @@ static int check_essay_search_wrap(const char *cmdf, const char *path)
             capture_first_row(&current_row, &out) != 0 || strcmp(current_row.data, last_row.data) != 0) goto done;
         clear_capture(&out);
     }
-    if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+    if (write_all(master, "qq", 2) != 0 || wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
     pid = -1;
     rc = 0;
 done:
@@ -4376,6 +5090,84 @@ done:
     free(last_row.data);
     free(current_row.data);
     return rc;
+}
+
+/* Exercise both CLI adapters through their own controlling terminal. The
+ * screen is wider than -w, so raw, text and Markdown are distinguishable. */
+static int check_pager_formats(const char *cmdf)
+{
+    static const char text[] = "\033[H  # raw heading\033[0m\033[K\r\n  left\033[0m\033[K\r\n  **literal**";
+    static const char raw[] = "\033[H# raw heading left **l\033[0m\r\niteral** right";
+    static const char markdown[] = "\033[H  \033[1;32m#";
+    static const struct {
+        const char *suffix;
+        const char *format;
+        const char *wrap;
+        const char *expected;
+    } cases[] = {
+        {"TxT", "auto", NULL, text}, {"log", "auto", NULL, raw},
+        {"txt", "raw", NULL, raw}, {"md", "text", NULL, text},
+        {"log", "auto", "on", text}, {"txt", "auto", "off", raw},
+        {"txt", "raw", "true", text}, {"log", "text", "false", raw},
+        {"md", "raw", "yes", text}, {"txt", "text", "no", raw},
+        {"Md", "auto", "off", markdown}, {"log", "markdown", "on", markdown}
+    };
+    struct winsize size;
+    char path[sizeof(LIBMDF_TEST_SCRATCH_DIR) + 128];
+    capture out;
+    size_t i;
+    int master;
+    pid_t pid;
+
+    memset(&out, 0, sizeof(out));
+    memset(&size, 0, sizeof(size));
+    size.ws_col = 22;
+    size.ws_row = 9;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if (write_fixture(path, sizeof(path), cases[i].suffix, 0) != 0) return -1;
+        master = -1;
+        pid = forkpty(&master, NULL, NULL, &size);
+        if (pid == 0) {
+            execl(cmdf, cmdf, "-p", "--ansi", "on", "-w", "18", "--margin-left", "2",
+                  "--margin-right", "1", "--pager-format", cases[i].format,
+                  cases[i].wrap ? "--pager-wrap" : path, cases[i].wrap, path, (char *)NULL);
+            _exit(127);
+        }
+        if (pid < 0 || wait_for_redraw(master, &out, cases[i].expected) != 0) goto fail;
+        if (i == 0) {
+            clear_capture(&out);
+            if (write_all(master, "/heading left\r", 14) != 0 ||
+                wait_for_redraw(master, &out, "\033[7mleft\033[27m") != 0 ||
+                require_contains(&out, "\033[7mheading\033[27m") != 0 ||
+                write_all(master, "q", 1) != 0) goto fail;
+        }
+        if (i == 4) {
+            clear_capture(&out);
+            size.ws_col = 14;
+            if (ioctl(master, TIOCSWINSZ, &size) != 0 ||
+                wait_for_redraw(master, &out, "\033[H  # raw\033[0m\033[K\r\n  heading\033[0m\033[K\r\n  left") != 0)
+                goto fail;
+            clear_capture(&out);
+            size.ws_col = 22;
+            if (ioctl(master, TIOCSWINSZ, &size) != 0 || wait_for_redraw(master, &out, text) != 0) goto fail;
+        }
+        if (write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto fail;
+        pid = -1;
+        if (!terminal_is_cooked(master)) goto fail;
+        close(master);
+        clear_capture(&out);
+        unlink(path);
+    }
+    free(out.data);
+    return 0;
+fail:
+    fprintf(stderr, "pager format case %lu failed\n", (unsigned long)i);
+    if (out.data) fwrite(out.data, 1, out.len, stderr);
+    if (pid > 0) { kill(pid, SIGKILL); (void)waitpid(pid, NULL, 0); }
+    if (master >= 0) close(master);
+    unlink(path);
+    free(out.data);
+    return -1;
 }
 
 int main(int argc, char **argv)
@@ -4419,12 +5211,16 @@ int main(int argc, char **argv)
         return check_resize_cache_expansion(strcmp(argv[2], "--resize-expansion-memory") == 0) == 0 ? 0 : 1;
     if (argc == 3 && (strcmp(argv[2], "--repeated-resize") == 0 || strcmp(argv[2], "--repeated-resize-memory") == 0))
         return check_repeated_resize(strcmp(argv[2], "--repeated-resize-memory") == 0) == 0 ? 0 : 1;
+    if (argc == 3 && (strcmp(argv[2], "--evicted-resize") == 0 || strcmp(argv[2], "--evicted-resize-memory") == 0))
+        return check_evicted_resize(strcmp(argv[2], "--evicted-resize-memory") == 0) == 0 ? 0 : 1;
     if (argc == 3 && (strcmp(argv[2], "--sparse-read-ahead") == 0 || strcmp(argv[2], "--sparse-read-ahead-memory") == 0))
         return check_sparse_read_ahead(strcmp(argv[2], "--sparse-read-ahead-memory") == 0) == 0 ? 0 : 1;
     if (argc == 3 && (strcmp(argv[2], "--resize-ranks") == 0 || strcmp(argv[2], "--resize-ranks-memory") == 0))
         return check_resize_match_ranks(strcmp(argv[2], "--resize-ranks-memory") == 0) == 0 ? 0 : 1;
     if (argc == 4 && strcmp(argv[2], "--cached-file") == 0)
-        return check_cached_document(argv[3], 0, 512, 1, 0, 0) == 0 ? 0 : 1;
+        return check_cached_document(argv[3], 0, 512, 1, 0, CACHE_FITTING) == 0 ? 0 : 1;
+    if (argc == 3 && strcmp(argv[2], "--table-paging") == 0)
+        return check_table_paging() == 0 ? 0 : 1;
     if (argc == 3 && (strcmp(argv[2], "--preload") == 0 || strcmp(argv[2], "--preload-memory") == 0))
         return check_pager_preload(strcmp(argv[2], "--preload-memory") == 0) == 0 ? 0 : 1;
     if (argc == 3 && (strcmp(argv[2], "--cached-resize") == 0 || strcmp(argv[2], "--cached-resize-memory") == 0))
@@ -4441,7 +5237,8 @@ int main(int argc, char **argv)
         if (check_generated_search_wrap(strcmp(argv[2], "--search-wrap-memory") == 0) != 0) return 1;
         if (check_search_numbering_states(strcmp(argv[2], "--search-wrap-memory") == 0) != 0) return 1;
         if (check_search_boundary_documents() != 0) return 1;
-        if (check_long_query_seams(strcmp(argv[2], "--search-wrap-memory") == 0) != 0) return 1;
+        if (check_long_query_seams(strcmp(argv[2], "--search-wrap-memory") == 0, MDF_PAGER_FORMAT_RAW) != 0 ||
+            check_long_query_seams(strcmp(argv[2], "--search-wrap-memory") == 0, MDF_PAGER_FORMAT_TEXT) != 0) return 1;
         return check_essay_search_wrap(argv[1], argv[3]) == 0 ? 0 : 1;
     }
     if (argc == 3 && (strcmp(argv[2], "--large-files") == 0 || strcmp(argv[2], "--large-files-memory") == 0))
@@ -4500,15 +5297,21 @@ int main(int argc, char **argv)
     if (snprintf(missing_path, sizeof(missing_path), LIBMDF_TEST_SCRATCH_DIR "/libmdf-pager-missing-XXXXXX") >= (int)sizeof(missing_path) ||
         (fd = mkstemp(missing_path)) < 0 || close(fd) != 0 || unlink(missing_path) != 0) goto done;
 
+    stage = "narrow text margins preserve wide and control glyph rows";
+    if (check_text_rows(0, 0) != 0 || check_text_rows(1, 0) != 0) goto done;
+    stage = "consecutive spaces at the right edge preserve rows and search";
+    if (check_text_rows(0, 1) != 0 || check_text_rows(0, 2) != 0) goto done;
     stage = "overwrite redraw protocol";
     if (check_overwrite_redraws(argv[1]) != 0) goto done;
+    stage = "literal word wrapping, raw screen wrapping and Markdown overrides";
+    if (check_pager_formats(argv[1]) != 0) goto done;
     for (mode = 0; mode < (argc == 4 ? 2 : 4); mode++) {
         stage = "explicit CLI pager text/markdown format, ordinary and incremental";
         pid = start_selected_pager(argv[1], mode & 1 ? text_path : markdown_path,
                                    mode & 1 ? "markdown" : "text", mode & 2, &master);
         if (pid < 0 || wait_for_redraw(master, &out, mode & 1 ? "raw heading" : "# rendered heading") != 0 ||
             (mode & 1 && strstr(out.data, "**literal**") != NULL) ||
-            write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0 || !terminal_is_cooked(master)) goto done;
+            write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0 || !terminal_is_cooked(master)) goto done;
         close(master);
         clear_capture(&out);
     }
@@ -4517,7 +5320,7 @@ int main(int argc, char **argv)
             stage = "Lua pager cancellation and callback error cleanup";
             pid = start_lua_pager(argv[2], argv[3], text_path,
                                   mode == 0 ? "cancel" : (mode == 1 ? "error" : (mode == 2 ? "early" : "oversize")), &master);
-            if (pid < 0 || wait_for_exit(pid) != 0 || wait_for_output(master, &out, 40) != 0 ||
+            if (pid < 0 || wait_for_exit(pid, master, &out) != 0 || wait_for_output(master, &out, 40) != 0 ||
                 require_contains(&out, "LUA_PAGER_DONE") != 0 || !terminal_is_cooked(master)) goto done;
             if (mode != 2 && (require_contains(&out, "\033[?1049h") != 0 ||
                              require_contains(&out, "\033[?1049l") != 0)) goto done;
@@ -4563,7 +5366,7 @@ int main(int argc, char **argv)
             resized.ws_row = 10;
             if (ioctl(master, TIOCSWINSZ, &resized) != 0 || kill(pid, SIGWINCH) != 0) goto done;
         } else if (write_all(master, "/", 1) != 0 || wait_for_marker(master, &out, "  /") != 0) goto done;
-        if (write_all(cancel_fd, "x", 1) != 0 || wait_for_exit(pid) != 0 ||
+        if (write_all(cancel_fd, "x", 1) != 0 || wait_for_exit(pid, master, &out) != 0 ||
             wait_for_marker(master, &out, "\033[?1049l") != 0 || !terminal_is_cooked(master)) goto done;
         close(cancel_fd);
         close(master);
@@ -4578,7 +5381,7 @@ int main(int argc, char **argv)
         stage = "cooperative cancellation before input, during input and during view generation";
         pid = start_cancelable_pager(text_path, 1, mode == 10 ? 1 : (mode >= 8 ? mode & 1 : mode & 2),
                                      phase, pager_format, &master, &cancel_fd);
-        if (pid < 0 || wait_for_exit(pid) != 0 || wait_for_output(master, &out, 40) != 0 ||
+        if (pid < 0 || wait_for_exit(pid, master, &out) != 0 || wait_for_output(master, &out, 40) != 0 ||
             !terminal_is_cooked(master)) goto done;
         if (phase == 2 || phase == 4 || phase == 5) {
             if (require_contains(&out, "\033[?1049h") != 0 || require_contains(&out, "\033[?1049l") != 0 ||
@@ -4715,7 +5518,7 @@ int main(int argc, char **argv)
     stage = "escape exits Japanese search";
     if (write_all(master, "\033", 1) != 0 || wait_for_redraw(master, &out, "line-01") != 0) goto done;
     stage = "escape";
-    if (write_all(master, "\033", 1) != 0 || wait_for_exit(pid) != 0 ||
+    if (write_all(master, "\033", 1) != 0 || wait_for_exit(pid, master, &out) != 0 ||
         wait_for_marker(master, &out, "\033[?1049l") != 0) goto done;
     close(master);
     clear_capture(&out);
@@ -4735,7 +5538,7 @@ int main(int argc, char **argv)
         wait_for_redraw(master, &out, "\316\221\316\222\316\223") != 0) goto done;
     clear_capture(&out);
     stage = "quit Greek search pager";
-    if (write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+    if (write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4776,7 +5579,7 @@ int main(int argc, char **argv)
         wait_for_redraw(master, &out, "\033[7mabc\346\227\245\033[27m") != 0 ||
         require_contains(&out, "\033[7mabc\346\227\245\033[27m") != 0 ||
         write_all(master, "q", 1) != 0 || wait_for_redraw(master, &out, "abc") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4784,7 +5587,7 @@ int main(int argc, char **argv)
     pid = start_pager(argv[1], markdown_path, 1, 0, 0, &master);
     if (pid < 0 || wait_for_marker(master, &out, "rendered heading") != 0 ||
         require_contains(&out, "\033[1;32m# ") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4798,7 +5601,7 @@ int main(int argc, char **argv)
     if (ioctl(master, TIOCSWINSZ, &resized) != 0 || kill(pid, SIGWINCH) != 0 ||
         wait_for_redraw(master, &out, "rendered heading") != 0 ||
         require_contains(&out, "rendered heading") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4810,43 +5613,43 @@ int main(int argc, char **argv)
     resized.ws_col = 80;
     resized.ws_row = 10;
     if (ioctl(master, TIOCSWINSZ, &resized) != 0 || kill(pid, SIGWINCH) != 0 ||
-        wait_for_failure(pid) != 0 || wait_for_marker(master, &out, "\033[?1049l") != 0) goto done;
+        wait_for_failure(pid, master, &out) != 0 || wait_for_marker(master, &out, "\033[?1049l") != 0) goto done;
     close(master);
     clear_capture(&out);
 
     stage = "text invalid theme";
     pid = start_pager_with_theme(text_path, "not-a-theme", &master);
-    if (pid < 0 || wait_for_failure(pid) != 0 || wait_for_output(master, &out, 40) != 0 || out.len != 0) goto done;
+    if (pid < 0 || wait_for_failure(pid, master, &out) != 0 || wait_for_output(master, &out, 40) != 0 || out.len != 0) goto done;
     close(master);
     clear_capture(&out);
 
     stage = "nonregular file";
     pid = start_pager(argv[1], fifo_path, 1, 0, 0, &master);
-    if (pid < 0 || wait_for_failure(pid) != 0 || wait_for_output(master, &out, 40) != 0 || out.len != 0) goto done;
+    if (pid < 0 || wait_for_failure(pid, master, &out) != 0 || wait_for_output(master, &out, 40) != 0 || out.len != 0) goto done;
     close(master);
     clear_capture(&out);
 
     stage = "missing regular file";
     pid = start_pager_with_expected_status(missing_path, MDF_ERROR_IO, &master);
-    if (pid < 0 || wait_for_exit(pid) != 0 || wait_for_output(master, &out, 40) != 0 || out.len != 0) goto done;
+    if (pid < 0 || wait_for_exit(pid, master, &out) != 0 || wait_for_output(master, &out, 40) != 0 || out.len != 0) goto done;
     close(master);
     clear_capture(&out);
 
     stage = "pager source input allocation failure";
     pid = start_pager_source_with_oom(&master);
-    if (pid < 0 || wait_for_exit(pid) != 0 || wait_for_output(master, &out, 40) != 0 || out.len != 0) goto done;
+    if (pid < 0 || wait_for_exit(pid, master, &out) != 0 || wait_for_output(master, &out, 40) != 0 || out.len != 0) goto done;
     close(master);
     clear_capture(&out);
 
     stage = "pager text view allocation failure";
     pid = start_pager_source_with_view_oom(0, &master);
-    if (pid < 0 || wait_for_exit(pid) != 0 || wait_for_marker(master, &out, "\033[?1049l") != 0) goto done;
+    if (pid < 0 || wait_for_exit(pid, master, &out) != 0 || wait_for_marker(master, &out, "\033[?1049l") != 0) goto done;
     close(master);
     clear_capture(&out);
 
     stage = "pager markdown sanitizer allocation failure";
     pid = start_pager_source_with_view_oom(1, &master);
-    if (pid < 0 || wait_for_exit(pid) != 0 || wait_for_marker(master, &out, "\033[?1049l") != 0) goto done;
+    if (pid < 0 || wait_for_exit(pid, master, &out) != 0 || wait_for_marker(master, &out, "\033[?1049l") != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4854,7 +5657,7 @@ int main(int argc, char **argv)
     pid = start_pager(argv[1], nul_path, 1, 0, 0, &master);
     if (pid < 0 || wait_for_marker(master, &out, "Before NUL") != 0 ||
         wait_for_marker(master, &out, "After NUL") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4865,14 +5668,14 @@ int main(int argc, char **argv)
         pid = start_pager_source("stream.md", source_markdown, sizeof(source_markdown) - 1, &master);
         if (pid < 0 || wait_for_marker(master, &out, "Before source NUL") != 0 ||
             wait_for_marker(master, &out, "After source NUL") != 0 ||
-            write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+            write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
         close(master);
         clear_capture(&out);
     }
 
     stage = "write trace rejected";
     pid = start_pager(argv[1], markdown_path, 1, 0, 1, &master);
-    if (pid < 0 || wait_for_failure(pid) != 0 || wait_for_output(master, &out, 40) != 0 || out.len != 0) goto done;
+    if (pid < 0 || wait_for_failure(pid, master, &out) != 0 || wait_for_output(master, &out, 40) != 0 || out.len != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4880,7 +5683,7 @@ int main(int argc, char **argv)
     pid = start_pager(argv[1], markdown_path, 0, 0, 0, &master);
     if (pid < 0 || wait_for_marker(master, &out, "rendered heading") != 0 ||
         require_contains(&out, "\033[1;32m# ") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4891,7 +5694,7 @@ int main(int argc, char **argv)
     pid = start_incremental_pager(argv[1], markdown_path, &master);
     if (pid < 0 || wait_for_marker(master, &out, "rendered heading") != 0 ||
         require_contains(&out, "\033[1;32m# ") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4911,7 +5714,7 @@ int main(int argc, char **argv)
                         "\342\224\200\342\224\200\342\224\200\342\224\200\342\224\254"
                         "\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200"
                         "\342\224\200\342\224\200\342\224\200\342\224\200\342\224\220") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4919,13 +5722,13 @@ int main(int argc, char **argv)
     pid = start_incremental_pager(argv[1], text_path, &master);
     if (pid < 0 || wait_for_marker(master, &out, "left **literal** right") != 0 ||
         strstr(out.data, "\033[1;32m# raw heading") != NULL ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
     stage = "incremental nonregular file";
     pid = start_incremental_pager(argv[1], fifo_path, &master);
-    if (pid < 0 || wait_for_failure(pid) != 0 ||
+    if (pid < 0 || wait_for_failure(pid, master, &out) != 0 ||
         wait_for_marker(master, &out, "--pager requires a named regular input file") != 0 ||
         capture_contains(&out, "\033[?1049h")) goto done;
     close(master);
@@ -4936,7 +5739,7 @@ int main(int argc, char **argv)
     if (pid < 0 || wait_for_marker(master, &out, "molnpolicy") != 0 ||
         wait_for_redraw(master, &out, "molnpolicy") != 0 ||
         require_contains(&out, "\033]8;;https://www.regeringen.se/contentassets/112463c2b5404f84826545ba01967f28/en-molnpolicy-for-sverige--for-okad-sakerhet-effektivitet-och-innovation-i-den-offentliga-forvaltningen1.pdf\033\\") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4950,7 +5753,7 @@ int main(int argc, char **argv)
     if (ioctl(master, TIOCSWINSZ, &resized) != 0 || kill(pid, SIGWINCH) != 0 ||
         wait_for_marker(master, &out, "a\033]8;;\033\\\033[0m\r\n") != 0 ||
         require_contains(&out, "a\033]8;;\033\\\033[0m\r\n") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4965,7 +5768,7 @@ int main(int argc, char **argv)
     if (ioctl(master, TIOCSWINSZ, &resized) != 0 || kill(pid, SIGWINCH) != 0 ||
         wait_for_redraw(master, &out, "\033[35mba") != 0 ||
         require_contains(&out, "\033[35mr\033[0m") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -4991,7 +5794,7 @@ int main(int argc, char **argv)
         elapsed_milliseconds(&resize_started, &resize_finished) < 250 ||
         count_occurrences(out.data, "\033[H") != 1 ||
         require_contains(&out, "line-52") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5006,7 +5809,7 @@ int main(int argc, char **argv)
     if (ioctl(master, TIOCSWINSZ, &resized) != 0 || kill(pid, SIGWINCH) != 0 ||
         wait_for_redraw(master, &out, "line-52") != 0 ||
         require_contains(&out, "line-60") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5025,7 +5828,7 @@ int main(int argc, char **argv)
         write_all(master, "[6~", 3) != 0 ||
         wait_for_redraw(master, &out, "line-07") != 0 ||
         capture_contains(&out, "\033[?1049l") ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5041,7 +5844,7 @@ int main(int argc, char **argv)
     if (ioctl(master, TIOCSWINSZ, &resized) != 0 || kill(pid, SIGWINCH) != 0) goto done;
     if (wait_for_redraw(master, &out, "\033[H01234567890123456789\033[0m\r\n") != 0 ||
         require_contains(&out, "\033[H01234567890123456789\033[0m\r\n") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5054,7 +5857,7 @@ int main(int argc, char **argv)
     resized.ws_row = 10;
     if (ioctl(master, TIOCSWINSZ, &resized) != 0 || kill(pid, SIGWINCH) != 0 ||
         wait_for_marker(master, &out, "\033[H") != 0 || out.len > 16384 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5067,7 +5870,7 @@ int main(int argc, char **argv)
     resized.ws_row = 10;
     if (ioctl(master, TIOCSWINSZ, &resized) != 0 || kill(pid, SIGWINCH) != 0 ||
         wait_for_marker(master, &out, "\033[H") != 0 || out.len > 16384 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5081,7 +5884,7 @@ int main(int argc, char **argv)
     if (ioctl(master, TIOCSWINSZ, &resized) != 0 || kill(pid, SIGWINCH) != 0 ||
         wait_for_marker(master, &out,
                         "\346\227\245\346\234\254\033[0m\r\n\350\252\236\346\227\245\033[0m\r\n\346\234\254\350\252\236") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5090,7 +5893,7 @@ int main(int argc, char **argv)
     if (pid < 0 ||
         wait_for_redraw(master, &out,
                         "\346\227\245\033[0m\r\n \033[0m\r\n") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5100,7 +5903,7 @@ int main(int argc, char **argv)
         wait_for_marker(master, &out, "M-^]52") != 0 ||
         strstr(out.data, "\033]52;c;INJECT\a") != NULL ||
         strstr(out.data, "\23552;c;C1\a") != NULL ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5110,7 +5913,7 @@ int main(int argc, char **argv)
         wait_for_marker(master, &out, "M-^]52") != 0 ||
         strstr(out.data, "\033]52;c;INJECT\a") != NULL ||
         strstr(out.data, "\23552;c;C1\a") != NULL ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5118,7 +5921,7 @@ int main(int argc, char **argv)
     pid = start_pager(argv[1], c1_path, 1, 0, 0, &master);
     if (pid < 0 || wait_for_marker(master, &out, "M-^]52;c;INJECT^G") != 0 ||
         strstr(out.data, "\23552;c;INJECT\a") != NULL ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5127,7 +5930,7 @@ int main(int argc, char **argv)
     if (pid < 0 || wait_for_marker(master, &out, "crlf line") != 0 ||
         wait_for_marker(master, &out, "standalone^Mreturn") != 0 ||
         strstr(out.data, "crlf line^M") != NULL ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5139,7 +5942,7 @@ int main(int argc, char **argv)
         wait_for_marker(master, &out, "^[]52;c") != 0 ||
         require_contains(&out, "^[]52;c") != 0 ||
         strstr(out.data, "\033]52;c;INJECT\a") != NULL ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5148,7 +5951,7 @@ int main(int argc, char **argv)
     if (pid < 0 || wait_for_marker(master, &out, "status fixture") != 0 ||
         wait_for_marker(master, &out, "\346\227\245\346\234\254\350\252\236\346\227\245") != 0 ||
         require_contains(&out, "\346\227\245\346\234\254\350\252\236\346\227\245") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5163,7 +5966,7 @@ int main(int argc, char **argv)
         wait_for_redraw(master, &out, "bar\033[0m\033[7m baz") != 0) goto done;
     clear_capture(&out);
     if (write_all(master, "q", 1) != 0 || wait_for_marker(master, &out, "foo ") != 0 ||
-        write_all(master, "q", 1) != 0 || wait_for_exit(pid) != 0) goto done;
+        write_all(master, "q", 1) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
 
@@ -5186,7 +5989,7 @@ int main(int argc, char **argv)
         wait_for_marker(master, &out, "  /") != 0) goto done;
     stage = "custom allocator enforced query";
     route_allocator->fail_allocations = 1;
-    if (write_all(master, "zqq", 3) != 0 || wait_for_exit(pid) != 0) goto done;
+    if (write_all(master, "zqq", 3) != 0 || wait_for_exit(pid, master, &out) != 0) goto done;
     close(master);
     clear_capture(&out);
     if (munmap(route_allocator, sizeof(*route_allocator)) != 0) goto done;
@@ -5199,7 +6002,7 @@ int main(int argc, char **argv)
     if (route_allocator == MAP_FAILED) goto done;
     memset(route_allocator, 0, sizeof(*route_allocator));
     pid = start_pager_with_handler_install_failure(route_allocator, &master);
-    if (pid < 0 || wait_for_exit(pid) != 0 || wait_for_output(master, &out, 40) != 0 || out.len != 0) goto done;
+    if (pid < 0 || wait_for_exit(pid, master, &out) != 0 || wait_for_output(master, &out, 40) != 0 || out.len != 0) goto done;
     close(master);
     clear_capture(&out);
     if (munmap(route_allocator, sizeof(*route_allocator)) != 0) goto done;
@@ -5208,7 +6011,7 @@ int main(int argc, char **argv)
     stage = "SIGTERM cleanup";
     pid = start_pager(argv[1], text_path, 1, 0, 0, &master);
     if (pid < 0 || wait_for_marker(master, &out, "# raw heading") != 0 ||
-        kill(pid, SIGTERM) != 0 || wait_for_signal(pid, SIGTERM) != 0 ||
+        kill(pid, SIGTERM) != 0 || wait_for_signal(pid, SIGTERM, master, &out) != 0 ||
         wait_for_marker(master, &out, "\033[?1049l") != 0 ||
         !terminal_is_cooked(master)) goto done;
     close(master);
@@ -5217,7 +6020,7 @@ int main(int argc, char **argv)
     stage = "ctrl-c cleanup";
     pid = start_pager(argv[1], text_path, 1, 0, 0, &master);
     if (pid < 0 || wait_for_marker(master, &out, "# raw heading") != 0 ||
-        write_all(master, "\003", 1) != 0 || wait_for_signal(pid, SIGINT) != 0 ||
+        write_all(master, "\003", 1) != 0 || wait_for_signal(pid, SIGINT, master, &out) != 0 ||
         wait_for_marker(master, &out, "\033[?1049l") != 0 ||
         !terminal_is_cooked(master)) goto done;
     close(master);
@@ -5226,7 +6029,7 @@ int main(int argc, char **argv)
     stage = "SIGTSTP cleanup";
     pid = start_pager(argv[1], text_path, 1, 0, 0, &master);
     if (pid < 0 || wait_for_marker(master, &out, "# raw heading") != 0 ||
-        kill(pid, SIGTSTP) != 0 || wait_for_failure(pid) != 0 ||
+        kill(pid, SIGTSTP) != 0 || wait_for_failure(pid, master, &out) != 0 ||
         wait_for_marker(master, &out, "\033[?1049l") != 0 ||
         !terminal_is_cooked(master)) goto done;
     close(master);

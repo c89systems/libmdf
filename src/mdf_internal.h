@@ -73,6 +73,22 @@ typedef struct mdf_ansi_pending_state {
     int heading_style_pending_prefix;
 } mdf_ansi_pending_state;
 
+/* Only the next undecided placement can move on resize. Its origin
+ * excludes every group that has already reached the caller's sink. */
+typedef enum mdf_placement_kind {
+    ANSI_PLACEMENT_NONE,
+    ANSI_LINK_AUTOLINK,
+    ANSI_LINK_FALLBACK
+} mdf_placement_kind;
+
+typedef struct mdf_ansi_placement {
+    char *text;
+    size_t len;
+    size_t cap;
+    mdf_placement_kind kind;
+    mdf_ansi_pending_state origin;
+} mdf_ansi_placement;
+
 /* Constant-size input decision state; never retains an escape payload. */
 typedef struct mdf_plain_filter {
     int mode;
@@ -86,11 +102,28 @@ mdf_status mdf_plain_filter_feed(mdf_plain_filter *state, const char *data, size
                                 mdf_plain_consumer consume, void *userdata);
 mdf_status mdf_plain_filter_finish(mdf_plain_filter *state, mdf_plain_consumer consume, void *userdata);
 
+#define MDF_MAX_LIST_DEPTH 16
+#define MDF_LIST_MARKER_CAPACITY 64
+
+typedef enum mdf_inline_mode {
+    ANSI_TEXT,
+    ANSI_LABEL,
+    ANSI_AFTER_LABEL,
+    ANSI_DESTINATION,
+    ANSI_CODE,
+    ANSI_EMPHASIS,
+    ANSI_ENTITY,
+    ANSI_AUTOLINK,
+    ANSI_CODE_OPEN,
+    ANSI_INLINE_URL_ENTITY
+} mdf_inline_mode;
+
 typedef struct mdf_impl {
     mdf_format format;
     mdf_options opts;
     const mdf_theme_style *theme;
     int theme_name_explicit;
+    int width_explicit;
     mdf_plain_filter plain_tokens;
     char *plain_token_input;
     size_t plain_token_input_len;
@@ -137,17 +170,28 @@ typedef struct mdf_impl {
     int html_title_auto;
     void *html_state;
     int quote_open;
-    int quote_wrap_active;
+    enum {
+        ANSI_QUOTE_INACTIVE,
+        ANSI_QUOTE_OPEN,
+        ANSI_QUOTE_CONTINUATION
+    } quote_wrap_active;
     int quote_depth;
     int quote_text_open;
     int quote_prefix_indent;
+    /* Only lists add gaps between markers. Quote depth itself is unbounded. */
+    int quote_gap_depth[MDF_MAX_LIST_DEPTH];
+    unsigned char quote_gap_width[MDF_MAX_LIST_DEPTH];
+    int quote_gaps;
+    int quote_gap_cols;
+    int quote_gap_min_width;
+    int wrap_list_depth;
     int list_item_open;
-    int list_blank_newline_emitted;
+    int list_blank_covered;
     int suppress_list_hardbreak_space;
     int suppress_list_marker_padding;
     int pending_list_marker;
     int pending_list_marker_quote_context;
-    char pending_list_marker_text[64];
+    char pending_list_marker_text[MDF_LIST_MARKER_CAPACITY];
     size_t pending_list_marker_len;
     int heading_open;
     int heading_level;
@@ -156,6 +200,7 @@ typedef struct mdf_impl {
     int pending_breaks;
     int pending_quote_end;
     int pending_quote_reopen_prefix;
+    int source_hard_break;
     int pending_quote_paragraph_separator;
     int pending_list_quote_blank_indent;
     int code_style_open;
@@ -165,7 +210,11 @@ typedef struct mdf_impl {
     int ansi_pending_left_margin;
     int ansi_suppress_left_margin;
     int ansi_wrap_indent;
-    int ansi_wrap_indent_in_quote;
+    enum {
+        ANSI_NO_QUOTED_LIST,
+        ANSI_QUOTED_MARKER,
+        ANSI_QUOTED_CONTINUATION
+    } ansi_quoted_list;
     int ansi_pending_space;
     int ansi_pending_space_no_split;
     int ansi_pending_space_plain;
@@ -176,7 +225,6 @@ typedef struct mdf_impl {
     int ansi_pending_final_emph_suffix;
     int ansi_pending_final_emph_word_suffix;
     size_t ansi_pending_final_emph_base_len;
-    size_t ansi_pending_final_emph_base_cols;
     const char *ansi_active_inline_style;
     const char *ansi_pending_inline_style;
     char ansi_owned_inline_style[160];
@@ -194,23 +242,40 @@ typedef struct mdf_impl {
     int ansi_link_tail_pending;
     int ansi_line_has_space;
     char ansi_prev_char;
-    int ansi_punct_quote_pending;
-    int ansi_uri_scheme_pending;
+    unsigned char ansi_literal_punct_prefix;
+    unsigned char ansi_punct_pending;
+    unsigned char ansi_punct_len;
+    char ansi_punct_utf8[3];
     int ansi_escape_pending;
-    int ansi_literal_underscore_run;
+    int ansi_construct_overflow;
+    char ansi_emph_marker_pending;
+    unsigned char ansi_emph_following_stars;
+    unsigned char ansi_emph_left;
+    unsigned char ansi_emph_utf8_len;
+    char ansi_emph_utf8[4];
+    int ansi_literal_marker_run;
     mdf_word_storage word;
-    size_t ansi_word_cols;
     int ansi_flushing_word;
     char *pre_code_buf;
     size_t pre_code_len;
     size_t pre_code_cap;
     int pre_code_prefix_state;
+    int pre_code_quote_emitted;
+    size_t pre_code_quote_remaining;
+    size_t pre_code_scanned;
+    size_t pre_code_columns;
+    int pre_code_overlong;
+    int pre_code_can_wrap;
+    int pre_code_elided;
     int pre_code_leading_cols;
     char pre_code_marker[16];
     size_t pre_code_marker_len;
     int pre_code_wrap_indent;
     int table_cell_mode;
-    int inline_mode;
+    int inline_url_bracket; /* Undecided URL text or link in the label store. */
+    /* A link has a single grammar regardless of the surrounding style. */
+    int link_in_emphasis;
+    mdf_inline_mode inline_mode;
     char *inline_text;
     size_t inline_text_len;
     size_t inline_text_cap;
@@ -227,9 +292,9 @@ typedef struct mdf_impl {
     int pending_fallback_exact;
     int pending_wrapped_link_fallback;
     int pending_wrapped_link_outer_paren;
-    int pending_wrapped_link_outer_close;
     int pending_wrapped_link_punct_valid;
     char pending_wrapped_link_punct;
+    char inline_code_recovering;
     char *inline_code;
     size_t inline_code_len;
     size_t inline_code_cap;
@@ -244,49 +309,29 @@ typedef struct mdf_impl {
     int ansi_pending_emit_start_col;
     int ansi_pending_emit_valid;
     int ansi_pending_emit_leading_space;
-    int ansi_pending_autolink_emit_valid;
-    int ansi_pending_fallback_emit_valid;
-    char *ansi_pending_link;
-    size_t ansi_pending_link_len;
-    size_t ansi_pending_link_cap;
-    int ansi_pending_link_kind;
-    int ansi_pending_link_close_len;
-    mdf_ansi_pending_state ansi_pending_link_state;
-    char *ansi_pending_code;
-    size_t ansi_pending_code_len;
-    size_t ansi_pending_code_cap;
-    int ansi_pending_code_valid;
-    int ansi_pending_code_col;
-    int ansi_pending_code_soft_wrap_line;
-    int ansi_pending_code_writing_left_margin;
-    int ansi_pending_code_left_margin;
-    int ansi_pending_code_suppress_left_margin;
-    int ansi_pending_code_space;
-    int ansi_pending_code_space_no_split;
-    int ansi_pending_code_space_plain;
-    int ansi_pending_code_style_reset;
-    const char *ansi_pending_code_inline_style;
-    int ansi_pending_code_quote_text_open;
-    int ansi_pending_code_osc8_active;
-    int ansi_pending_code_osc8_pending_reopen;
-    int ansi_pending_code_line_has_space;
-    char ansi_pending_code_prev_char;
-    int ansi_pending_code_outer_paren_pending;
-    int ansi_pending_code_heading_style_suspended;
-    int ansi_pending_code_heading_style_pending_prefix;
+    mdf_ansi_placement placement;
     mdf_word_storage emph_word;
     char inline_emph_delim;
     int inline_emph_count;
     int inline_emph_close_count;
+    char inline_url_punct[4]; /* One UTF-8 mark after a closing run. */
+    unsigned char inline_url_punct_len;
+    unsigned char inline_url_outer_count; /* Outer markers after that mark. */
     int inline_emph_pending;
     int inline_emph_after_word;
     int inline_emph_parenthesized;
     int inline_emph_streaming;
     int inline_emph_skip_spaces;
     char inline_emph_nested_delim;
+    char inline_emph_parent_delim;
+    unsigned char inline_emph_parent_count;
+    unsigned char inline_emph_parent_committed;
     int inline_emph_nested_count;
+    size_t inline_emph_attached_surplus; /* Literal opener copies on the first attached child. */
     int inline_emph_nested_close_count;
-    int inline_emph_nested_saw_space;
+    unsigned char inline_emph_nested_committed;
+    char inline_emph_nested_left;
+    unsigned int inline_emph_nested_parens;
     char *inline_entity;
     size_t inline_entity_len;
     size_t inline_entity_cap;
@@ -306,43 +351,48 @@ typedef struct mdf_sink_callback_guard {
     mdf_sink *target;
 } mdf_sink_callback_guard;
 
+typedef struct mdf_list_level {
+    /* Source offsets include up to four task or separator bytes beyond
+     * the line prefix. Output offsets use the smaller normalized marker. */
+    unsigned short source;
+    unsigned short content;
+    unsigned char visual;
+    unsigned char padding;
+    int quote_depth;
+    unsigned long next;
+} mdf_list_level;
+
 typedef struct mdf_parser_impl {
     mdf_plain_filter plain_input;
     mdf_options opts;
     mdf_allocator allocator;
     char error[256];
-    int at_line_start;
     int in_code_block;
     int in_indent_code;
-    size_t list_continuation_indent;
-    size_t list_visual_continuation_indent;
-    size_t list_source_indents[16];
-    size_t list_visual_indents[16];
+    mdf_list_level list_stack[MDF_MAX_LIST_DEPTH + 1]; /* level zero is outside any list */
     size_t list_stack_len;
-    size_t ordered_source_indent;
-    unsigned long ordered_next;
-    int ordered_active;
-    int pending_list_item_end;
-    int list_blank_pending;
-    int pending_list_blank_breaks;
-    int list_hard_break_pending;
-    int pending_quoted_list_blank_depth;
-    int pending_bare_quote_blank_depth;
+    enum {
+        LIST_CLOSED,
+        LIST_SOFT_BREAK,
+        LIST_HARD_BREAK,
+        LIST_BLANK_PENDING,
+        LIST_BLOCK_BREAK
+    } list_boundary;
+    int pending_quote_blank_depth;
+    unsigned char pending_quote_blank_padding;
     int prev_quote_depth;
     int prev_quote_line_text;
     int prev_hard_break;
-    int pending_space;
-    char marker[8];
-    size_t marker_len;
     int in_chart_block;
-    int pending_fence;
-    char fence_info[64];
-    size_t fence_info_len;
+    enum { MDF_NO_SLIDE, MDF_SLIDE_BODY, MDF_SLIDE_END } deck_slide;
+    char fence_marker;
+    size_t fence_ticks;
+    FILE *fence_tail;
     int chart_kind;
-    int chart_quote_depth;
-    char *chart_buf;
-    size_t chart_len;
-    size_t chart_cap;
+    int fence_quote_depth;
+    char *fence_buf;
+    size_t fence_len;
+    size_t fence_cap;
     int incremental_limits;
     int retention_limit_exceeded;
     void *stream_state;
@@ -388,11 +438,11 @@ void mdf_sink_callback_guard_init(mdf_sink_callback_guard *guard,
 int mdf_emit_all(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len);
 int mdf_emit_cstr(mdf_impl *impl, mdf_sink *sink, const char *src);
 int mdf_emit_buffer_reset(mdf_impl *impl);
+int mdf_emit_buffer_reserve(mdf_impl *impl, size_t need);
 int mdf_emit_buffer_append(mdf_impl *impl, const char *src, size_t len);
 int mdf_emit_buffer_append_cstr(mdf_impl *impl, const char *src);
 int mdf_emit_buffer_commit(mdf_impl *impl, mdf_sink *sink);
-int ansi_reflow_pending_code(mdf_impl *impl);
-int ansi_reflow_pending_link(mdf_impl *impl);
+int ansi_reflow_placement(mdf_impl *impl, size_t trailing_cols);
 mdf_status mdf_parser_create(const mdf_options *opts, mdf_parser **out);
 void mdf_parser_enable_incremental_limits(mdf_parser *self);
 const mdf_theme_style *mdf_theme_resolve(const char *name);

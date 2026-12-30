@@ -3,6 +3,7 @@ project(libmdf_artifact_checks NONE)
 enable_testing()
 include("${CMAKE_CURRENT_LIST_DIR}/../StableInputs.cmake")
 libmdf_stable_input(CMakeCache.txt check_configuration)
+libmdf_stable_input(CTestTestfile.cmake verification_command)
 get_filename_component(default_source "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(LIBMDF_SOURCE_DIR "${default_source}" CACHE PATH "Owning source checkout")
 set(LIBMDF_DIST_DIR "${LIBMDF_SOURCE_DIR}/dist" CACHE PATH "Artifact directory")
@@ -22,6 +23,15 @@ if(LIBMDF_ARTIFACT_SCOPE STREQUAL "lua")
     "${LIBMDF_DIST_DIR}/libmdf-${version}-1.src.rock" "${LIBMDF_DIST_DIR}/libmdf-${version}-x86_64-linux-gnu.tar.gz"
     "${LIBMDF_SOURCE_DIR}/build/debug/lua-runtime/bin/lua")
 else()
+  # Capture the actual command in the verification prerequisites. An
+  # explicit empty SDK override is invalid, unlike an absent override.
+  foreach(variable MACOSX_DEPLOYMENT_TARGET OSXCROSS_SDKROOT)
+    if(DEFINED ENV{${variable}})
+      list(APPEND environment "${variable}=$ENV{${variable}}")
+    else()
+      list(APPEND environment "--unset=${variable}")
+    endif()
+  endforeach()
   execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${environment}
     "${LIBMDF_SOURCE_DIR}/scripts/release_artifacts.sh" "${LIBMDF_ARTIFACT_SCOPE}"
     RESULT_VARIABLE result OUTPUT_VARIABLE names OUTPUT_STRIP_TRAILING_WHITESPACE)
@@ -63,16 +73,20 @@ file(GLOB_RECURSE scripts CONFIGURE_DEPENDS "${LIBMDF_SOURCE_DIR}/scripts/*.sh" 
   "${LIBMDF_SOURCE_DIR}/docs/*.md"
   "${LIBMDF_SOURCE_DIR}/tests/package-consumer/*")
 if(LIBMDF_ARTIFACT_SCOPE STREQUAL "complete")
-  # Source delivery is checked against checkout inputs as well as archive bytes.
-  file(GLOB root_inputs CONFIGURE_DEPENDS LIST_DIRECTORIES false
-    "${LIBMDF_SOURCE_DIR}/*" "${LIBMDF_SOURCE_DIR}/.[!.]*")
-  list(FILTER root_inputs EXCLUDE REGEX "/\\.git$")
-  foreach(directory assets benchmarks cmake docs examples fuzz include lua parityjudge scripts src testdata tests)
-    file(GLOB_RECURSE source_inputs CONFIGURE_DEPENDS LIST_DIRECTORIES false
-      "${LIBMDF_SOURCE_DIR}/${directory}/*")
-    list(APPEND scripts ${source_inputs})
+  # Depend on the files the source archive comparison checks, including dot directories.
+  execute_process(COMMAND "${LIBMDF_SOURCE_DIR}/scripts/verify_source_archive.sh" --members
+    COMMAND_ERROR_IS_FATAL ANY OUTPUT_VARIABLE source_members OUTPUT_STRIP_TRAILING_WHITESPACE)
+  string(REPLACE "\n" ";" source_members "${source_members}")
+  foreach(path IN LISTS source_members)
+    if(IS_ABSOLUTE "${path}" OR path MATCHES "(^|/)\\.\\.(/|$)")
+      message(FATAL_ERROR "Invalid source archive path: ${path}")
+    endif()
+    set(input "${LIBMDF_SOURCE_DIR}/${path}")
+    if(path MATCHES "^(VERSION|RELEASE_MANIFEST)$" AND NOT EXISTS "${input}")
+      continue()
+    endif()
+    list(APPEND scripts "${input}")
   endforeach()
-  list(APPEND scripts ${root_inputs})
 endif()
 list(APPEND scripts "${LIBMDF_SOURCE_DIR}/README.md"
   "${LIBMDF_SOURCE_DIR}/tests/test_shared_exports.sh" "${LIBMDF_SOURCE_DIR}/CMakeLists.txt")
@@ -84,7 +98,7 @@ add_custom_command(OUTPUT "${stamp}"
   COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${CMAKE_CURRENT_BINARY_DIR}"
     --output-on-failure --stop-on-failure --no-tests=error -j1
   COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"
-  DEPENDS ${artifacts} ${scripts} "${check_configuration}"
+  DEPENDS ${artifacts} ${scripts} "${check_configuration}" "${verification_command}"
     "${CMAKE_CURRENT_LIST_FILE}"
   VERBATIM USES_TERMINAL)
 add_custom_target(verify DEPENDS "${stamp}")

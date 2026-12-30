@@ -109,7 +109,8 @@
       structure:
       [36m-[0m Nested unordered item.
       [36m-[0m Nested item with [4m[1;34ma link[0m
-        ([90mhttps://example.com/nested[0m).
+        ([90mhttps://example.com/neste[0m
+        [90md[0m).
 
     [36m1.[0m Ordered item one.
     [36m2.[0m Ordered item two with a
@@ -154,8 +155,9 @@
 
     [32mint main(void)[0m
     [32m{[0m
-    [32m    const char *boundary = "-…[0m
-    [32m    return boundary[0] ==…[0m
+    [32m    const char *boundary = "--[0m
+    [32m-";[0m
+    [32m    return boundary[0] == '-[0m
     [32m' ? 0 : 1;[0m
     [32m}[0m
 
@@ -165,8 +167,8 @@
     [1;32m# [0m[1;32mPreformatted Text[0m
 
     [32mmake test[0m
-    [32mcmdf --deck --slide-numbe…[0m
-    [32mx fade -o deck.html testd…[0m
+    [32mcmdf --deck --slide-numbers -[0m
+    [32mx fade -o deck.html testdata/[0m
     [32mdeck-corpus/comprehensive.md[0m
     [32mopen deck.html[0m
 
@@ -315,8 +317,10 @@
     separator:
 
     [32mParagraph before a thematic b…[0m
+
     [32m---[0m
-    [32mParagraph after a themati…[0m
+
+    [32mParagraph after a thematic br…[0m
 
     The deck must keep this entire
     fenced block on one slide.
@@ -356,8 +360,8 @@
     [1;32m# [0m[1;32mRaw HTML[0m
 
     <p
-    data-deck-fixture="raw-html">Raw
-    inline HTML is escaped and
+    data-deck-fixture="raw-html">R
+    aw inline HTML is escaped and
     rendered as text according to
     existing HTML renderer
     rules.</p>

@@ -110,7 +110,7 @@ body{background:#000;}
 
 <span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(95,175,215);">1.</span><span style="color:rgb(220,220,220);"> </span></span><span class="mdf-content"><span style="color:rgb(220,220,220);">Ordered item one.</span></span></span>
 <span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(95,175,215);">2.</span><span style="color:rgb(220,220,220);"> </span></span><span class="mdf-content"><span style="color:rgb(220,220,220);">Ordered item two with a longer sentence that should wrap cleanly.</span></span></span>
-<span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(95,175,215);">3.</span><span style="color:rgb(220,220,220);"> </span></span><span class="mdf-content"><span style="color:rgb(220,220,220);">Ordered item three.</span></div></div></div></section>
+<span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(95,175,215);">3.</span><span style="color:rgb(220,220,220);"> </span></span><span class="mdf-content"><span style="color:rgb(220,220,220);">Ordered item three.</span></span></span></div></div></div></section>
 <section class="mdf-slide" data-slide="9" aria-hidden="true"><div class="mdf-slide-content mdf-slide-content-centered"><div class="mdf-slide-header"><span class="mdf-heading" style="color:rgb(255,175,215);font-weight:700;font-size:32pt;font-weight:700;--mdf-heading-indent:2ch;"># Task Lists</span></div><div class="mdf-slide-body"><div class="mdf-slide-body-inner"><span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(95,175,215);">-</span><span style="color:rgb(220,220,220);"> [ ] </span></span><span class="mdf-content"><span style="color:rgb(220,220,220);">Unchecked task item.</span></span></span>
 <span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(95,175,215);">-</span><span style="color:rgb(220,220,220);"> [x] </span></span><span class="mdf-content"><span style="color:rgb(220,220,220);">Checked task item.</span></span></span>
 <span class="mdf-line"><span class="mdf-prefix"><span style="color:rgb(95,175,215);">-</span><span style="color:rgb(220,220,220);"> [ ] </span></span><span class="mdf-content"><span style="color:rgb(220,220,220);">Task item with enough text to wrap across more than one visual line when the browser viewport is narrow.</span></span></span>
@@ -177,7 +177,9 @@ body{background:#000;}
 <section class="mdf-slide" data-slide="20" aria-hidden="true"><div class="mdf-slide-content mdf-slide-content-centered"><div class="mdf-slide-header"><span class="mdf-heading" style="color:rgb(255,175,215);font-weight:700;font-size:32pt;font-weight:700;--mdf-heading-indent:2ch;"># Thematic Break Edge Cases</span></div><div class="mdf-slide-body"><div class="mdf-slide-body-inner"><span style="color:rgb(220,220,220);">The next fenced block contains a line that looks like a slide separator:</span>
 
 <span style="color:rgb(95,95,255);">Paragraph before a thematic break.</span>
+
 <span style="color:rgb(95,95,255);">---</span>
+
 <span style="color:rgb(95,95,255);">Paragraph after a thematic break inside an example.</span>
 
 <span style="color:rgb(220,220,220);">The deck must keep this entire fenced block on one slide.</span></div></div></div></section>

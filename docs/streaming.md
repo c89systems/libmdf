@@ -1,215 +1,155 @@
-# Streaming and rendering decisions
+# Streaming Markdown
 
-ANSI output follows one decision buffer, one emission and one sink write.
-When `write_trace` is configured, its event count, bytes and order describe
-exactly the writes that succeeded. Input fragmentation never supplies a word
-boundary. Source and sink callbacks are synchronous; the application owns any
-nonblocking transport or bounded output queue above this interface.
+Each ANSI output decision triggers one synchronous sink write. The renderer
+makes the decision at the first input byte that fixes the output and its
+placement. A feed can end anywhere, even inside a UTF-8 character.
 
-## Incremental documents
+For example, at width 80 with no margins, a plain paragraph produces these
+writes. Quotes in the table delimit strings.
 
-For an event-loop or another producer that supplies Markdown fragments, keep
-one renderer for one document and use the additive document lifecycle. `feed`
-emits each final renderer decision as it is made. For example, a real input
-space normally closes and emits the preceding word while the renderer retains
-the separator until wrapping decides it. `flush` is an output-neutral
-soft-boundary check: it never emits, resolves input, or acts as EOF. `feed`
-resolves constructs when real input supplies their boundary; `finish_document`
-applies EOF to anything still unfinished and closes output. The one
-bound sink is synchronous and borrowed until it is replaced or the renderer is
-destroyed, so its write callback must accept every complete decision emission
-or fail the document. libmdf deliberately supplies no
-partial-write, nonblocking-FD, or output-queue abstraction; an event-loop host
-owns that bounded transport layer above this API.
+| Input fragment | New writes | Pending decision |
+| --- | --- | --- |
+| `"Hel"` | None | The word can grow. |
+| `"lo "` | `"Hello"` | The separator can become a newline. |
+| `"world"` | None | The second word can grow. |
+| `" "` | `" "`, then `"world"` | The next separator depends on the next word. |
+| EOF | `"\n"` | None |
+
+Prose, list items and emphasis advance at word and inline decisions. A
+style transition can split a word across writes. Each successful
+ANSI write triggers one matching `write_trace` event with the same bytes,
+in order. The sink accepts the whole write or fails the document. libmdf
+never retries a write or revises output.
+
+## Feeding a document
+
+Bind the sink once. Pass each nonempty fragment to `feed` as it arrives.
+Only `finish_document` signals EOF. `flush` leaves every pending decision
+intact and writes nothing.
 
 ```c
 static int stdout_write(void *userdata, const char *src, size_t len)
 {
-    FILE *out = (FILE *)userdata;
-    return fwrite(src, 1, len, out) == len ? 0 : -1;
+    return fwrite(src, 1, len, (FILE *)userdata) == len ? 0 : -1;
 }
 
-mdf_sink sink;
+static mdf_status render_words(mdf *r)
+{
+    mdf_sink sink;
+    mdf_status status;
 
-sink.userdata = stdout;
-sink.write = stdout_write;
-
-renderer->set_sink(renderer, &sink);
-renderer->feed(renderer, "Hello\n\n", 7);
-renderer->flush(renderer);                     /* still not EOF */
-renderer->set_geometry(renderer, 80, 2, 0);    /* next line uses the new margin */
-renderer->feed(renderer, "**world**", 9);
-renderer->finish_document(renderer);           /* the sole EOF operation */
-renderer->begin_document(renderer);            /* now a distinct document may start */
+    sink.userdata = stdout;
+    sink.write = stdout_write;
+    status = r->set_sink(r, &sink);
+    if (status == MDF_OK) status = r->feed(r, "Hel", 3);
+    if (status == MDF_OK) status = r->feed(r, "lo world ", 9);
+    if (status == MDF_OK) status = r->finish_document(r);
+    return status;
+}
 ```
 
-Fragments must be nonempty. After successful finalization, further `feed`,
-`flush`, or `finish_document` calls fail until `begin_document` succeeds.
-Sink failure makes that document failed; libmdf never retries the write or queues
-output. Receiver methods are the persistent-sink API: bind once with `set_sink`,
-then call `render`, `write_token`, `finish`, `feed`, `flush`, or
-`finish_document` without repeating the sink. The explicit free functions such
-as `mdf_render`, `mdf_feed`, and `mdf_finish_document` instead borrow the sink
-only for that call; they never install or replace the receiver binding.
+Call `begin_document` after successful completion to reuse the receiver.
+After failure, reset it before starting again. The caller owns transport,
+queueing and any source needed for a fresh render. See [C ownership](c-api.md)
+and [Lua callbacks](lua.md).
 
-To change total width and both ANSI margins atomically between incremental
-feeds, call `renderer->set_geometry(renderer, width, left, right)` or the free
-function `mdf_set_geometry`. `renderer->set_width` changes only total width and
-keeps the current margins. Both setters preserve the active document, make no
-sink write, and recompute retained inline code/link decisions under the new
-geometry before they emit, including from a `render` source callback. A
-left-margin prefix already written on the current line remains in place, and
-a new margin is never inserted after text already emitted on that line;
-subsequent line prefixes use the new margin. The resulting ANSI content width
-must remain at least three columns. Setting unchanged geometry preserves
-pending decisions. The new geometry also applies to later documents. If
-pending-decision reflow runs out of memory, the previous geometry remains
-configured, but callers must reset and replay the failed document. A
-full-buffer ANSI table uses the geometry in effect when its terminating line,
-EOF or retention limit makes it render, even if geometry changed while rows
-were retained.
-In row-buffered ANSI mode, the header and first body row (or the first two
-headerless rows) emit once their layout can be decided; already-emitted rows
-remain unchanged, while subsequent rows and the closing border refit the
-latest geometry.
+Incremental [HTML](html.md) requires an explicit title. Automatic titles
+require source read-ahead before the document head. [Decks](html.md#slide-decks)
+use the source API and buffer one slide at a time.
 
-Neither setter reflows a completed sink write, so call
-`renderer->reset` and replay caller-owned source for a complete reflow. Reset
-and sink replacement close enabled ANSI terminal state before discarding
-parser state; escape-free renderers discard state without terminal cleanup.
-Reset and sink replacement are rejected while a synchronous `render` call is
-active. A source callback may change geometry for later output. Sink and trace
-callbacks cannot change geometry, reset, or move a live render to a different
-sink. libmdf does not retain completed document input for reflow. If terminal cleanup on the old
-sink fails during replacement, the renderer still discards state and binds the
-new sink; replay remains the caller's responsibility.
+## Retention limits
 
-ANSI and HTML tables retain at most 65536 bytes or 1024 rows before switching
-from full buffering to row streaming. Column widths for ANSI are calculated
-from the completed buffered rows at that point; subsequent rows use those
-widths. The current row continues through the same table, with no repeated
-header or inserted border. HTML retains its browser-managed column layout.
-The limits apply to both source-callback and incremental rendering and are
-currently fixed, with no public configuration option. A single pending row or
-undecided table prefix that cannot fit still fails with `MDF_ERROR_PARSE`.
-Incremental charts retain their 65536-byte limit and fail if it is exceeded.
-These limits count retained decision data, not total allocated memory.
-The incremental lifecycle supports ANSI and HTML documents; HTML callers must
-set an explicit title before the first feed because automatic title detection
-is a one-shot source feature.
-HTML decks accept synchronous source rendering, with one slide buffered at a
-time; manual tokens and incremental feeds are unsupported. See the
-[deck guide](html-slide-deck-mode.md).
+Limits apply per pending decision. They do not cap total memory or the
+interval between writes. For example, a very long word can keep supplying
+bytes after its storage fills, and blank lines can require no output.
 
-## Pending words
+| Input | Retention and overflow |
+| --- | --- |
+| Plain or styled word | 4 KiB in memory by default, then a temporary file up to 1 MiB. Drop excess bytes through the word boundary. |
+| ANSI link label and destination together, inline code span or preformatted text awaiting layout | Up to 1 MiB per decision. Overflow returns `MDF_ERROR_PARSE`. |
+| Full table | At 65,536 bytes or 1,024 rows, emit the buffered rows and continue in row mode. An individual row or candidate prefix that cannot fit returns `MDF_ERROR_PARSE`. |
+| Incremental chart | Up to 65,536 bytes. Overflow returns `MDF_ERROR_PARSE`. |
 
-An undecided ordinary or emphasis word retains up to **4 KiB in memory** by
-default. Larger words use an automatically deleted temporary file containing
-at most **1 MiB**. Filling either limit never forces a rendering decision.
-Once a real boundary or EOF resolves the word, file-backed input replays through
-bounded reads and normal decision emissions, preserving wrapping and styles.
-After the file cap is reached, further bytes of that word are discarded.
-Temporary-file creation or I/O failure returns `MDF_ERROR_IO`.
+Configure an idle renderer with `set_word_buffer(memory_bytes, disable_spooling)`.
+Zero selects 4,096 bytes. The maximum memory setting is 65,536 bytes.
+Disabling spooling drops excess bytes at the memory limit. With spooling,
+the renderer reads the file in bounded chunks once the word resolves.
+File I/O failures return `MDF_ERROR_IO`. Files close on word completion,
+reset, failure or destruction.
 
-Nested emphasis emits decided words at word boundaries, so its storage limits
-apply to each word rather than the complete span. Once nested words have been
-emitted, a missing closing marker ends the style at the outer boundary or EOF;
-the unmatched opener is not reinserted. For example, `*foo _bar baz*` renders as
-`foo bar baz`. Use `*foo \_bar baz*` to request the literal `foo _bar baz`.
+A word storage limit never forces a write. Each part of a word shares its byte
+budget, including a prefix that reaches the sink before a style change or
+a rejected link. The parser still reads delimiters in discarded text.
+Only retained bytes affect layout. A fixed emission buffer must fit each
+individual write.
 
-Configure an idle renderer with
-`renderer->set_word_buffer(renderer, memory_bytes, disable_spooling)`:
-zero selects 4096 bytes, and the largest accepted memory limit is 65536 bytes.
-With spooling disabled, a word retains only its memory-limit prefix and drops
-excess bytes until its normal boundary. For example:
+## Layout and resizing
 
-```c
-renderer->set_word_buffer(renderer, 8192, 0); /* spool beyond 8 KiB */
-renderer->set_word_buffer(renderer, 4096, 1); /* truncate beyond 4 KiB */
-```
+`set_geometry(width, left, right)` changes width and margins together.
+`set_width` keeps the margins. Leave at least three content columns.
+Both setters preserve the document and write nothing. Pending code and links
+use the new geometry. The current line keeps any prefix already on the sink.
+Subsequent lines and documents use the new margins. If reflow runs out of
+memory, the previous geometry remains in effect and the document fails.
 
-Lua handles and document streams provide `:set_word_buffer(bytes, disabled)`.
-Files close on word completion, reset, rendering failure and destruction.
-These are pending-word limits; inline syntax decisions, table modes and the
-per-instance emission buffer retain their separate contracts. A fixed emission
-buffer must still fit each individual decision emission.
+A source callback can change geometry. Sink and trace callbacks cannot
+change geometry, replace the sink or reset the renderer. Reset and sink
+replacement also require any synchronous render call to return first.
+Both close active terminal styles before discarding state. If terminal
+cleanup fails during replacement, the new sink still takes effect.
 
-## Tables and terminal links
+Headings, quotes and lists reserve columns for their prefixes. If a hanging
+indent leaves no space, the renderer drops it. Each continuation advances
+by at least one base character and its combining marks, even when mandatory
+quote markers or a wide character force an overrun. Fenced code wraps at
+delimiters and uses an ellipsis for oversized segments. A fence belongs
+to the quote and list that open it.
 
-Table cells render an escaped pipe (`\|`) as a literal `|`, including inside
-inline code. Other code backslashes remain literal, as do pipe escapes in
-code outside tables.
+Full tables use the geometry at the end of the table, EOF or the retention
+limit. Select `cmdf --table-buffer row` or set `table_buffer_mode` to emit
+the header and first body row together, or the first two headerless rows.
+Each subsequent row emits at its line boundary. Rows and the closing
+border use the geometry in effect when they emit. HTML leaves column
+layout to the browser. Inside a table cell, `\|` represents a literal pipe
+even in inline code.
 
-ANSI link wrapping considers the final label word together with attached
-closing parentheses and punctuation. With OSC8 enabled, literal parentheses
-outside the Markdown label remain outside the hyperlink, and enclosing
-emphasis, heading, and blockquote styles resume after the link. These
-decisions are preserved across fragmented input and line wraps.
+## Inline decisions
 
-Without OSC8, destinations are printed after the label. When `margin_right` is
-zero, visible URLs outside table cells remain byte-contiguous: no newline,
-indentation or style reset is inserted inside a URL. The terminal wraps long
-URLs naturally, allowing direct terminals to detect the complete address. This
-applies regardless of the left margin; natural continuation rows have no
-inserted left margin.
-Styled URLs follow the same rule. For recognized URL words, emphasis resets
-are deferred until the complete word has been emitted.
-Set `width` to the terminal's physical column count so subsequent words wrap
-from the actual cursor, including delayed wrapping at an exact right edge.
-A positive right margin retains hard URL wrapping. OSC8 remains optional and
-off by default in the library.
+- A delimiter run may need the next Unicode character. At most three bytes
+  of an incomplete character wait for the next feed. A period before a
+  capital stays within the word, as in `x.USB`.
+- Emphasis supports three levels. A nonbreaking space allows a new style
+  but keeps both sides in one layout word. Unicode punctuation and symbols
+  affect which markers open or close a span.
+- Operators between spaces and underscores within identifiers stay literal.
+  Escape ambiguous markers with a backslash. Once a word reaches the sink,
+  the renderer cannot insert an unmatched opener before it.
+- A soft break in a quote releases the word and can continue emphasis.
+  A heading ends that inline context. Inline code keeps its contents literal.
+  After code or a link the enclosing style resumes.
 
-`cmdf --osc8 auto` and `mdf_detect_osc8_support()` use environment hints.
-When specific terminal identifiers are absent, `TERM=xterm` and `xterm-*`
-(including `xterm-256color`) provide an optimistic compatibility fallback.
-This also works over SSH without forwarding `TERM_PROGRAM` or `VTE_VERSION`:
-[OpenSSH forwards TERM for terminal sessions by default](https://man.openbsd.org/ssh_config#SendEnv).
-Specific terminal information, including old VTE versions, retains precedence;
-`OSC8=0` disables automatic OSC8, and `--osc8 off` disables it explicitly.
-Detection performs no terminal I/O and is a heuristic rather than capability
-negotiation. ANSI destination policy still keeps ordinary pipes escape-free.
+## Links
 
-Plain-text link detection also depends on the terminal and multiplexer. tmux
-pane redraws can prevent an outer terminal from joining a wrapped address even
-when libmdf emitted its bytes contiguously. Use `cmdf --osc8 on` for explicit
-hyperlink targets through a supporting tmux/terminal combination. tmux 3.4 and
-newer support OSC8; `hyperlinks` must be enabled in tmux's `terminal-features`
-for the outer terminal. This is separate from libmdf's zero-right-margin
-byte/layout contract.
+A Markdown label can mix styles, as in `[This **is** a link](https://example.com)`.
+Only visible columns count toward its width. HTML uses one anchor per link.
+With OSC8, the terminal receives the full target even when an autolink label
+needs an ellipsis. The label and ellipsis share one write with complete UTF-8
+characters. Without OSC8, a Markdown link shows its target in parentheses.
 
-Literal U+00A0 NO-BREAK SPACE is preserved in ANSI and HTML, keeping its
-non-breaking meaning in browser layout and copied text. Go replaces this
-character with an ordinary space during final emission, and its oversized-NBSP
-word layout also differs. Parity checks original C output and traces across
-source fragments, then checks a separate input copy with only NBSP changed to
-SPACE for final-output comparison under the existing parity rules. The rest of
-the document stays in that control comparison; original C emissions keep their
-exact trace comparison because Go's emission grouping also differs.
-Native goldens and fragmented-input sink/trace tests assert libmdf's original
-bytes and wrapping; no renderer output or actual trace is normalized.
+Outside tables, a zero right margin keeps visible URLs byte-contiguous for
+terminal autowrap. Set the width to the physical terminal width for accurate
+cursor tracking. A positive right margin requires hard wrapping.
 
-The Go `mdf` implementation is the behavioral reference for ANSI streaming.
-Plain intraword underscores remain literal, including repeated runs in
-identifiers and math-like text such as `$I_{k,j}(F)$`. Go instead changes some
-of these underscores to spaces or interprets them as emphasis. The affected
-named fixtures have exact ANSI/HTML goldens and fragmented sink/trace coverage;
-this does not add a math renderer or change the nested-emphasis recovery rule.
-Zero-right-margin URL layout intentionally differs: native tests pin contiguous
-URI bytes and following cursor layout, while corpus checks compare fragmented
-C output and emissions against whole-source C rendering for URI-bearing ANSI
-documents. The nested-emphasis recovery rule described above also takes
-precedence over Go and is pinned by native sink/trace tests. Other cases retain
-Go as the comparison oracle. The remaining documented exceptions cover narrow
-URI wrapping (libmdf keeps `://` atomic rather than rendering a scheme followed
-by a wrapped `//host`),
-escaped pipes inside table code spans, and correct Markdown link-label handling
-where Go is known to be wrong. The link-label exception
-keeps styled labels inside their OSC8 hyperlink and follows CommonMark for
-unequal emphasis delimiters. These remaining exceptions are listed in
-`testdata/goldens/libmdf/PARITY_EXCLUSIONS.txt` and protected by matching
-libmdf goldens; ANSI/trace entries require styled and boring exact outputs at
-each excluded width, and HTML entries require exact HTML outputs.
+Bare addresses start with `http://`, `https://`, `ftp://`, `git://`, `//`
+or `www.` at a word boundary. Matching uses ASCII case folding and at most
+eight prefix bytes. A dotted path such as `example.com/docs` wraps like
+ordinary text. Wrapping cannot create an address inside a word.
 
-HTML output is streamed, but byte-for-byte streaming parity with the Go CLI is
-not a supported contract. HTML tables rely on browser layout rather than ANSI
-alignment.
+Unicode whitespace ends an address. Brackets can enclose an IPv6 host or
+appear in a query. An adjacent Markdown link starts a separate label.
+Emphasis can enclose a whole address, as in `*https://example.com*`.
+Stars and underscores inside it are literal. A closing run may precede
+one trailing punctuation character. If the address continues, the markers
+stay in the address. Overlapping styles and ambiguous punctuation inside
+bare addresses have no special support. Use an explicit link for a styled
+label. See [terminal detection](cli.md#terminal-links).

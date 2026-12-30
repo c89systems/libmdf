@@ -11,6 +11,8 @@ sdk_archive="$dist/libmdf-$version-x86_64-linux-gnu.tar.gz"
 lua_root="$root/build/debug/lua-runtime"
 test -x "$lua_root/bin/lua" || { printf 'Prepare the native Lua interpreter with make build-debug\n' >&2; exit 1; }
 for file in "$archive" "$rockspec" "$srcrock" "$sdk_archive"; do test -f "$file"; done
+"$root/scripts/require_build_path.sh" --verification-input "$dist"
+"$root/scripts/require_build_path.sh" "$work"
 rm -rf -- "$work"
 mkdir -p "$work/archive" "$work/srcrock" "$work/sdk" "$work/tree"
 mkdir -p "$work/scratch"
@@ -35,7 +37,7 @@ tar -C "$work/sdk" -xzf "$sdk_archive"
 sdk="$work/sdk/libmdf-$version-x86_64-linux-gnu"
 runtime_env=$("$root/scripts/bootlin_x86_runtime.sh")
 eval "$runtime_env"
-(cd "$dist" && luarocks --lua-dir "$lua_root" --lua-version 5.5 --tree "$work/tree" install "$srcrock" \
+(cd -P "$dist" && luarocks --lua-dir "$lua_root" --lua-version 5.5 --tree "$work/tree" install "$srcrock" \
   MDF_DIR="$sdk" CC="$LIBMDF_BOOTLIN_CC" LD="$LIBMDF_BOOTLIN_CC" CFLAGS='-O2 -fPIC -Wall -Wextra -Werror' \
   LDFLAGS="-Wl,--disable-new-dtags,-rpath,$sdk/lib" LUA_INCDIR="$lua_root/include")
 LUA_PATH="$work/tree/share/lua/5.5/?.lua;;" LUA_CPATH="$work/tree/lib/lua/5.5/?.so;;" \

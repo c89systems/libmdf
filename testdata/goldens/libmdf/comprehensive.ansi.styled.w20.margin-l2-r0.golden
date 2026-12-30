@@ -236,10 +236,10 @@
 
   [32mint main(void)[0m
   [32m{[0m
-  [32m    const char …--[0m
-  [32m";[0m
-  [32m    return boun…0][0m
-  [32m == '-' ? 0 : 1;[0m
+  [32m    const char *b…[0m
+  [32m--";[0m
+  [32m    return bounda…[0m
+  [32m0] == '-' ? 0 : 1;[0m
   [32m}[0m
 
   The fenced [35m---[0m
@@ -531,7 +531,6 @@
 
   [36m1.[0m API options
      initialized by
-     
      [35mmdf_options_in…[0m
      .
   [36m2.[0m CLI validates
@@ -542,7 +541,6 @@
      output remains
      unchanged.
   [36m4.[0m
-     
      [35mMDF_FORMAT_HTM…[0m
      emits deck
      shell, CSS, and
@@ -567,9 +565,11 @@
   like a slide
   separator:
 
-  [32mParagraph befor…[0m
+  [32mParagraph before …[0m
+
   [32m---[0m
-  [32mParagraph after…[0m
+
+  [32mParagraph after a…[0m
 
   The deck must keep
   this entire fenced
@@ -638,7 +638,8 @@
   rules.</p>
 
   <details>
-  <summary>Disclosure
+  <summary>Disclosur
+  e
   content</summary>
   This is
   intentionally

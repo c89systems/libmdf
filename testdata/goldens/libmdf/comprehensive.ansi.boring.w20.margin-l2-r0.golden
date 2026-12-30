@@ -236,10 +236,10 @@
 
   int main(void)
   {
-      const char …--
-  ";
-      return boun…0]
-   == '-' ? 0 : 1;
+      const char *b…
+  --";
+      return bounda…
+  0] == '-' ? 0 : 1;
   }
 
   The fenced ---
@@ -531,7 +531,6 @@
 
   1. API options
      initialized by
-     
      mdf_options_in…
      .
   2. CLI validates
@@ -542,7 +541,6 @@
      output remains
      unchanged.
   4.
-     
      MDF_FORMAT_HTM…
      emits deck
      shell, CSS, and
@@ -567,9 +565,11 @@
   like a slide
   separator:
 
-  Paragraph befor…
+  Paragraph before …
+
   ---
-  Paragraph after…
+
+  Paragraph after a…
 
   The deck must keep
   this entire fenced
@@ -638,7 +638,8 @@
   rules.</p>
 
   <details>
-  <summary>Disclosure
+  <summary>Disclosur
+  e
   content</summary>
   This is
   intentionally

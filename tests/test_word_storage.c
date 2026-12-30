@@ -118,7 +118,7 @@ static int exercise(size_t limit, int disable_spooling, size_t total_input)
                    a.peak <= 2 * (limit + 1),
                    "word storage stays within the configured memory capacity");
     if (expected < maximum) expected++;
-    fails += check(mdf_word_insert(impl, &word, 0, "*", 1) == 0 &&
+    fails += check(mdf_word_insert_markers(impl, &word, 0, 0, '*', 1) == 0 &&
                    mdf_word_byte(impl, &word, 0) == '*' && word.len == expected,
                    "inline prefix insertion preserves the storage cap");
     fails += check(mdf_word_erase(impl, &word, 0, 1) == 0 && word.len == expected - 1,
@@ -148,6 +148,103 @@ static int count_write(void *context, const char *data, size_t len)
     (void)data;
     (void)len;
     return 0;
+}
+
+static int html_asset_worker(void)
+{
+    static const char *const assets[] = {
+        "JetBrainsMono-Regular.woff2", "JetBrainsMono-Italic.woff2", "c89-mark.svg", "c89-systems.svg"
+    };
+    static const char markdown[] = "# Worker\n";
+    char directory[] = "worker-font-assets.XXXXXX";
+    char path[128];
+    char regular_uri[128];
+    char italic_uri[128];
+    word_allocator allocation;
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *renderer;
+    mdf_status st;
+    size_t dump_live;
+    size_t i;
+    int fails;
+
+    if (mkdtemp(directory) == NULL) return 1;
+    memset(&allocation, 0, sizeof(allocation));
+    mdf_options_init(&opts);
+    opts.allocator.userdata = &allocation;
+    opts.allocator.alloc = word_alloc;
+    opts.allocator.free = word_free;
+    allocation.maximum = 16u * 1024u;
+    opts.html_font_uri = "https://example.com/fonts/";
+    opts.html_font_regular_uri = "regular.woff2";
+    opts.html_font_italic_uri = "italic.woff2";
+    renderer = NULL;
+    st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
+    fails = check(st == MDF_OK && !allocation.rejected,
+                  "explicit font faces need no base URI workspace");
+    if (renderer != NULL) renderer->destroy(renderer);
+    fails += check(allocation.live == 0, "explicit font configuration releases memory");
+
+    opts.html_font_regular_uri = NULL;
+    opts.html_font_italic_uri = NULL;
+    allocation.rejected = 0;
+    renderer = NULL;
+    st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
+    fails += check(st == MDF_OK && !allocation.rejected,
+                   "short font base URI fits a bounded allocator");
+    if (renderer != NULL) renderer->destroy(renderer);
+    fails += check(allocation.live == 0, "derived font configuration releases memory");
+
+    opts.html_font_uri = NULL;
+    opts.html_c89 = 1;
+    opts.html_dump_font = 1;
+    opts.html_font_dump_path = directory;
+    allocation.maximum = 8u * 1024u - 1;
+    allocation.rejected = 0;
+    renderer = NULL;
+    st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
+    fails += check(st == MDF_ERROR_NOMEM && renderer == NULL && allocation.rejected,
+                  "HTML path scratch uses the configured allocator");
+    if (renderer != NULL) renderer->destroy(renderer);
+    fails += check(allocation.live == 0, "failed HTML configuration releases allocated memory");
+    for (i = 0; i < sizeof(assets) / sizeof(assets[0]); i++) {
+        snprintf(path, sizeof(path), "%s/%s", directory, assets[i]);
+        fails += check(access(path, F_OK) != 0, "scratch allocation failure leaves asset destinations untouched");
+    }
+
+    renderer = NULL;
+    allocation.maximum = 16u * 1024u;
+    allocation.rejected = 0;
+    sink.userdata = NULL;
+    sink.write = count_write;
+    st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
+    dump_live = allocation.live;
+    if (st == MDF_OK) st = mdf_set_html_title(renderer, "Worker");
+    if (st == MDF_OK) st = mdf_feed(renderer, markdown, sizeof(markdown) - 1, &sink);
+    if (st == MDF_OK) st = mdf_finish_document(renderer, &sink);
+    fails += check(st == MDF_OK && !allocation.rejected,
+                   "HTML font and branding setup fits the allocator on a default worker stack");
+    if (renderer != NULL) renderer->destroy(renderer);
+    fails += check(allocation.live == 0, "destroy releases HTML renderer memory");
+
+    snprintf(regular_uri, sizeof(regular_uri), "%s/%s", directory, assets[0]);
+    snprintf(italic_uri, sizeof(italic_uri), "%s/%s", directory, assets[1]);
+    opts.html_dump_font = 0;
+    opts.html_font_regular_uri = regular_uri;
+    opts.html_font_italic_uri = italic_uri;
+    renderer = NULL;
+    st = mdf_create(MDF_FORMAT_HTML, &opts, &renderer);
+    fails += check(st == MDF_OK && allocation.live == dump_live,
+                   "font dumping retains only the same memory as equivalent external font references");
+    if (renderer != NULL) renderer->destroy(renderer);
+    fails += check(allocation.live == 0, "destroy releases external font configuration");
+    for (i = 0; i < sizeof(assets) / sizeof(assets[0]); i++) {
+        snprintf(path, sizeof(path), "%s/%s", directory, assets[i]);
+        fails += check(unlink(path) == 0, "HTML configuration dumped the expected asset");
+    }
+    fails += check(rmdir(directory) == 0, "worker asset fixture is clean");
+    return fails;
 }
 
 static int configure(void)
@@ -662,7 +759,7 @@ static int renderer_source_failure(int emphasis)
     return fails;
 }
 
-static int incremental_parser_failure(int emphasis)
+static int incremental_parser_failure(int emphasis, int pending_label)
 {
     render_capture *c;
     mdf *r;
@@ -686,7 +783,13 @@ static int incremental_parser_failure(int emphasis)
     length = emphasis ? 5002 : 5000;
     memset(input, 'x', length);
     if (emphasis) memcpy(input, "**", 2);
-    input[length++] = '\n';
+    if (pending_label) {
+        /* A bracket after an address can still belong to a multiline
+         * link label, so both word stores have a real pending decision. */
+        memcpy(input + (emphasis ? 2 : 0), "https://a.com/", 14);
+        memcpy(input + length, "[notes", 6);
+        length += 6;
+    }
     st = r->feed(r, input, length);
     file = emphasis ? impl->emph_word.file : impl->word.file;
     fails += check(st == MDF_OK && file != NULL && c->xs == 0,
@@ -696,6 +799,19 @@ static int incremental_parser_failure(int emphasis)
     fails += check(r->feed(r, NULL, 0) == MDF_ERROR_INVALID && fd >= 0 &&
                    fcntl(fd, F_GETFD) >= 0 && c->writes == writes,
                    "a recoverable invalid feed leaves undecided storage and output intact");
+    st = r->feed(r, "\n", 1);
+    fails += check(st == MDF_OK && !c->bad && c->writes == c->traces,
+                   "soft break preserves sink and trace identity");
+    if (pending_label) {
+        fails += check(c->writes == writes && c->xs == 0 && fd >= 0 && fcntl(fd, F_GETFD) >= 0,
+                       "a pending link label retains its undecided word across a soft break");
+    } else {
+        errno = 0;
+        fails += check(c->xs == 5000 && c->writes > writes && fd >= 0 &&
+                       fcntl(fd, F_GETFD) == -1 && errno == EBADF,
+                       "a soft break immediately emits and releases the complete spooled word");
+        writes = c->writes;
+    }
     length = 70000;
     memset(input, 'h', length);
     input[0] = '|';
@@ -707,7 +823,7 @@ static int incremental_parser_failure(int emphasis)
     fails += check(fd >= 0 && fcntl(fd, F_GETFD) == -1 && errno == EBADF &&
                    impl->word.file == NULL && impl->emph_word.file == NULL,
                    "terminal incremental parse failure closes pending spools before returning");
-    fails += check(c->writes == writes && c->xs == 0 && !c->bad && c->writes == c->traces,
+    fails += check(c->writes == writes && c->xs == (pending_label ? 0u : 5000u) && !c->bad && c->writes == c->traces,
                    "parser failure emits no undecided word and preserves sink/trace identity");
     fails += check(r->feed(r, "retry", 5) == MDF_ERROR_INVALID &&
                    r->flush(r) == MDF_ERROR_INVALID && r->finish_document(r) == MDF_ERROR_INVALID &&
@@ -849,6 +965,290 @@ static int nested_replay_styles(int token_input)
     return fails;
 }
 
+static int attached_cutoffs(void)
+{
+    static const struct {
+        const char *markdown;
+        const char *visible;
+    } cases[] = {
+        {"https://example.org/R&D/_private", "https://example.org/R&D/_private"},
+        {"http://example.org/_private", "http://example.org/_private"},
+        {"www.a*b*/_private", "www.a*b*/_private"},
+        {"www.a/_private?q=**docs**", "www.a/_private?q=**docs**"},
+        {"www.a/_private?q=**docs*", "www.a/_private?q=**docs*"},
+        {"www.a/_foo*bar_", "www.a/_foo*bar_"},
+        {"https://*a*.com/foo[12345]abc", "https://*a*.com/foo[12345]abc"},
+        {"www.a*b*/path[key]tail", "www.a*b*/path[key]tail"},
+        {"www.a/*[0]", "www.a/*[0]"},
+        {"www.a/?q=*foo*&a[]=1", "www.a/?q=*foo*&a[]=1"},
+        {"www.a/?q=*foo*&a=*b*&item[key]=1", "www.a/?q=*foo*&a=*b*&item[key]=1"},
+        {"**https://example.com/path**", "https://example.com/path"},
+        {"**www.a/?file=*.txt**", "www.a/?file=*.txt"},
+        {"**www.a/?q=_docs_**", "www.a/?q=_docs_"},
+        {"**www.a/?q=*docs*&x=1**", "www.a/?q=*docs*&x=1"},
+        {"**www.a/_private?q=*docs***", "www.a/_private?q=*docs*"},
+        {"**www.a/*.txt?q=_private**", "www.a/*.txt?q=_private"},
+        {"**www.a/_private?q=*.txt**", "www.a/_private?q=*.txt"},
+        {"**www.a/?q=_docs**", "www.a/?q=_docs"},
+        {"__www.a/*docs*__", "www.a/*docs*"},
+        {"www.a/__file_name", "www.a/__file_name"},
+        {"www.a/__file_name__", "www.a/__file_name__"},
+        {"www.a/(wow!)/more", "www.a/(wow!)/more"},
+        {"http://example.org/(wow!)/more", "http://example.org/(wow!)/more"},
+        {"www.a?q=*abc*&z=*_*.txt", "www.a?q=*abc*&z=*_*.txt"},
+        {"www.a?q=_abc*.txt", "www.a?q=_abc*.txt"},
+        {"www.a?q=*.txt", "www.a?q=*.txt"},
+        {"www.a*b*?q=*.txt", "www.a*b*?q=*.txt"},
+        {"www.a?q=*b*&k=*.txt", "www.a?q=*b*&k=*.txt"},
+        {"www.a**_b_c**/d", "www.a**_b_c**/d"},
+        {"www.a**_b_c_**/d", "www.a**_b_c_**/d"},
+        {"www.a**__bc**/d", "www.a**__bc**/d"},
+        {"*ab*cd*ef*", "abcdef"},
+        {"**ab**cd**ef**", "abcdef"},
+        {"*ab*cd*ef*gh*ij*", "abcdefghij"},
+        {"*ab**cd*ef", "abcdef"},
+        {"*ab**cd**ef**gh**", "abcdefgh"},
+        {"_Note:_important_,", "Note:important,"},
+        {"**\\_**abcdef", "_abcdef"},
+        {"abc(*def*)", "abc(def)"},
+        {"abc(*def*)(*ghi*)", "abc(def)(ghi)"},
+        {"abc(__def__)(**ghi**)", "abc(def)(ghi)"},
+        {"__\\*__abcdef", "*abcdef"},
+        {"**\\_first\\_**", "_first_"},
+        {"**\\_Note:**important**,please**", "_Note:important,please"},
+        {"***\"**$10**\"***", "\"$10\""},
+        {"a*b*cdefgh*ij*", "abcdefghij"},
+        {"a*b*cdefgh**ij**kl", "abcdefghijkl"},
+        {"a*b*cdefgh*ij**kl*mn", "abcdefghijklmn"},
+        {"a*b*cdefgh*ij*&amp;kl", "abcdefghij&kl"},
+        {"https://x/z(*a*bc)/xyz", "https://x/z(*a*bc)/xyz"},
+        {"https://x*y*/z(*abc*)/xyz", "https://x*y*/z(*abc*)/xyz"},
+        {"https://x*y*/z(_abc_)/xyz", "https://x*y*/z(_abc_)/xyz"}
+    };
+    render_capture *c;
+    mdf_sink sink;
+    mdf *r;
+    mdf_status st;
+    size_t i;
+    size_t limit;
+    const char *p;
+    int fails;
+
+    c = (render_capture *)calloc(1, sizeof(*c));
+    if (c == NULL) return 1;
+    fails = 0;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (limit = 4; limit <= strlen(cases[i].visible); limit++) {
+            memset(c, 0, sizeof(*c));
+            c->output = (char *)calloc(1, 1);
+            c->cap = 1;
+            if (c->output == NULL) { fails++; break; }
+            r = render_create(c, &sink, 80, 0, 0, limit, 1);
+            if (r == NULL) { free(c->output); fails++; break; }
+            st = MDF_OK;
+            for (p = cases[i].markdown; st == MDF_OK && *p; p++) st = r->feed(r, p, 1);
+            if (st == MDF_OK) st = r->feed(r, " ", 1);
+            if (st == MDF_OK && (c->len != limit + 2 || memcmp(c->output + 2, cases[i].visible, limit))) {
+                fprintf(stderr, "cutoff %lu for %s at space got [%s]\n",
+                        (unsigned long)limit, cases[i].markdown, c->output);
+                fails++;
+            }
+            if (st == MDF_OK) st = r->feed(r, "next", 4);
+            if (st == MDF_OK) st = r->finish_document(r);
+            fails += check(st == MDF_OK && !c->bad && c->writes == c->traces &&
+                           c->len == limit + 8 && strcmp(c->output + limit + 2, " next\n") == 0,
+                           "cutoff preserves the next separator, word and traces");
+            r->destroy(r);
+            free(c->cuts);
+            free(c->output);
+        }
+    }
+    free(c);
+    return fails;
+}
+
+static int attached_word_storage(void)
+{
+    static const struct {
+        size_t memory;
+        int disable;
+        const char *prefix;
+        size_t padding;
+        const char *tail;
+        const char *expected;
+        size_t writes;
+        const char *decided;
+    } cases[] = {
+        {0, 0, "**a**", MDF_WORD_FILE_MAX - 2, "é", "zzzz after\n", 0, ""},
+        {6, 1, "**a**", 4, "é", "  azzzz after\n", 0, ""},
+        {6, 1, "**a**", 3, "é", "  azzzé after\n", 0, ""},
+        {6, 1, "**a**", 3, "界", "  azzz after\n", 0, ""},
+        {6, 1, "**a**", 2, "😀", "  azz after\n", 0, ""},
+        {12, 1, "see\302\240", 0, "https://x/a*b*c", "  see\302\240https:/ after\n", 0, ""},
+        {12, 1, "see&nbsp;", 0, "www.x/a*b*c", "  see www.x/a* after\n", 0, ""},
+        {0, 0, "//b?", MDF_WORD_FILE_MAX, "q.xyz", "zzzz after\n", 0, ""},
+        {12, 1, "//b?", 4, "q.xyZ", "  //b?zzzzq.xy after\n", 0, ""},
+        {4, 0, "//b!", 8, "q.xyz", "  //b!zzzzzzzzq.xyz after\n", 0, ""},
+        {4, 0, "//b?", 8, "q", "  //b?zzzzzzzzq after\n", 0, ""},
+        {12, 1, "a*b*d*c*", 6, "XY!", "  abdczzzzzzXY after\n", 3, "  abdc"},
+        {12, 1, "a*b*d**c**", 6, "XY", "  abdczzzzzzXY after\n", 3, "  abdc"},
+        {12, 1, "a*b*d***c***", 6, "XY", "  abdczzzzzzXY after\n", 3, "  abdc"},
+        {3, 1, "abc:", 0, "_foo_", "  abcfoo aft\n", 2, "  abc"},
+        {3, 1, "abc,", 0, "__foo__", "  abcfoo aft\n", 2, "  abc"},
+        {3, 1, "abc;", 0, "_foo_", "  abcfoo aft\n", 2, "  abc"},
+        {3, 1, "abc", 0, "_foo_", "  abc aft\n", 0, ""},
+        {3, 0, "abc:", 0, "_foo_", "  abc:foo after\n", 3, "  abc:"},
+        {12, 1, "a*b*:_c_", 6, "XY", "  ab:czzzzzzXY after\n", 3, "  ab:"},
+        {12, 1, "a*b*d_c_", 4, "XYZ", "  abd_c_zzzzXY after\n", 2, "  ab"},
+        {12, 1, "a*b*d*c**e*", 5, "XYZ", "  abdcezzzzzXY after\n", 4, "  abdce"},
+        {4, 0, "a*b*d*c*z*e*", 4, "XY", "  abdczezzzzXY after\n", 4, "  abdcze"},
+        {12, 1, "a*b*d*c*", 0, ".io/path!", "  abdc.io/path after\n", 3, "  abdc"},
+        {12, 1, "a*b*", 6, "&amp;Y", "&Y after\n", 2, "  ab"},
+        {12, 1, "a*b*", 6, "\\!Y", "!Y after\n", 2, "  ab"},
+        {12, 1, "a*b*", 6, "&amp;&amp;&amp;&amp;Z", "&&&& after\n", 2, "  ab"},
+        {12, 1, "a*b*", 6, "&amp;.yz/extra", "&.yz after\n", 2, "  ab"},
+        {12, 1, "a*b*", 6, "&amp;.y/z", "&.y/ after\n", 2, "  ab"},
+        {46, 1, "a*b*", 40, "&amp;z\\!Y", "&z!Y after\n", 2, "  ab"},
+        {4, 0, "a*b*", 0, "&amp;12345678901234567890123456789012345678\\!",
+         "&12345678901234567890123456789012345678! after\n", 2, "  ab"},
+        {0, 0, "*ab*cd*ef*", MDF_WORD_FILE_MAX - 7, "XY", "zX after\n", 3, "  abcdef"},
+        {0, 0, "a*b*d*c*", MDF_WORD_FILE_MAX - 6, "XY", "XY after\n", 3, "  abdc"},
+        {0, 0, "a*b*", MDF_WORD_FILE_MAX - 6, "&amp;Y", "&Y after\n", 2, "  ab"}
+    };
+    render_capture *c;
+    mdf_sink sink;
+    mdf *r;
+    mdf_status st;
+    size_t i;
+    size_t n;
+    const char *p;
+    int fails;
+
+    c = (render_capture *)calloc(1, sizeof(*c));
+    if (c == NULL) return 1;
+    fails = 0;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if (memory_checks && cases[i].padding > MDF_WORD_MEMORY_DEFAULT) continue;
+        memset(c, 0, sizeof(*c));
+        c->output = (char *)calloc(1, 1);
+        c->cap = 1;
+        if (c->output == NULL) { fails++; break; }
+        r = render_create(c, &sink, 80, 0, 0, cases[i].memory, cases[i].disable);
+        if (r == NULL) { free(c->output); fails++; break; }
+        st = r->feed(r, cases[i].prefix, strlen(cases[i].prefix));
+        for (n = 0; st == MDF_OK && n < cases[i].padding; n++)
+            st = r->feed(r, "z", 1);
+        for (p = cases[i].tail; st == MDF_OK && *p; p++) st = r->feed(r, p, 1);
+        fails += check(st == MDF_OK && c->writes == cases[i].writes && c->traces == c->writes &&
+                       strcmp(c->output, cases[i].decided) == 0,
+                       "only resolved emphasis and punctuation emit before the final space");
+        if (st == MDF_OK) st = r->feed(r, " after", 6);
+        if (st == MDF_OK) st = r->finish_document(r);
+        if (cases[i].padding == MDF_WORD_FILE_MAX) {
+            fails += check(c->len == MDF_WORD_FILE_MAX + 9 && memcmp(c->output, "  //b?", 6) == 0 &&
+                           memchr(c->output, '\n', MDF_WORD_FILE_MAX + 2) == NULL,
+                           "a recognized URL keeps one contiguous bounded word past the spool cap");
+        }
+        n = strlen(cases[i].expected);
+        fails += check(st == MDF_OK && !c->bad && c->writes == c->traces && c->len >= n &&
+                       strcmp(c->output + c->len - n, cases[i].expected) == 0,
+                       "attached emphasis charges decoded bytes and resumes after the word limit");
+        r->destroy(r);
+        free(c->cuts);
+        free(c->output);
+    }
+    free(c);
+    return fails;
+}
+
+static int attached_url_storage(void)
+{
+    static const struct {
+        size_t length;
+        size_t retained;
+        size_t fragment;
+        int disable_spooling;
+        int multiple;
+    } cases[] = {
+        {2 * MDF_WORD_MEMORY_DEFAULT, 2 * MDF_WORD_MEMORY_DEFAULT, 1, 0, 0},
+        {2 * MDF_WORD_MEMORY_DEFAULT, MDF_WORD_MEMORY_DEFAULT, 4096, 1, 0},
+        {2 * MDF_WORD_MEMORY_DEFAULT, MDF_WORD_MEMORY_DEFAULT, 1, 1, 1},
+        {MDF_WORD_FILE_MAX + 32, MDF_WORD_FILE_MAX, 4096, 0, 0},
+        {MDF_WORD_FILE_MAX + 32, MDF_WORD_FILE_MAX, 4096, 0, 1}
+    };
+    static const char following[] = " after\n";
+    render_capture *c;
+    char *input;
+    mdf_options opts;
+    mdf_sink sink;
+    mdf *r;
+    mdf_status st;
+    size_t i;
+    size_t off;
+    size_t count;
+    size_t length;
+    int fails;
+
+    c = (render_capture *)calloc(1, sizeof(*c));
+    input = (char *)malloc(MDF_WORD_FILE_MAX + 36);
+    if (c == NULL || input == NULL) { free(c); free(input); return 1; }
+    fails = 0;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if (memory_checks && cases[i].length > MDF_WORD_MEMORY_DEFAULT * 2) continue;
+        memset(c, 0, sizeof(*c));
+        c->output = (char *)calloc(1, 1);
+        c->cap = 1;
+        if (c->output == NULL) { fails++; break; }
+        length = cases[i].length;
+        memset(input, 'x', length);
+        memcpy(input, "https://", 8);
+        if (cases[i].multiple) memcpy(input + 9, "*x*x*x*", 7);
+        else memcpy(input + MDF_WORD_MEMORY_DEFAULT, "*x*", 3);
+        mdf_options_init(&opts);
+        opts.ansi_mode = MDF_ANSI_ON;
+        opts.osc8 = 0;
+        opts.width = 80;
+        opts.write_trace.userdata = c;
+        opts.write_trace.emit = render_trace;
+        sink.userdata = c;
+        sink.write = render_write;
+        r = NULL;
+        st = mdf_create(MDF_FORMAT_ANSI, &opts, &r);
+        if (st == MDF_OK) st = r->set_sink(r, &sink);
+        if (st == MDF_OK) st = r->set_word_buffer(r, 0, cases[i].disable_spooling);
+        for (off = 0; st == MDF_OK && off < length; off += count) {
+            count = length - off;
+            if (count > cases[i].fragment) count = cases[i].fragment;
+            st = r->feed(r, input + off, count);
+        }
+        fails += check(st == MDF_OK && c->writes == 0 && c->traces == c->writes,
+                       "literal URL markers never commit a partial word");
+        if (st == MDF_OK) st = r->feed(r, following, sizeof(following) - 1);
+        if (st == MDF_OK) st = r->finish_document(r);
+        fails += check(st == MDF_OK && !c->bad && !c->nul_output && c->writes == c->traces,
+                       "attached URL finishes within the default emission limit with exact traces");
+        fails += check(c->len == cases[i].retained + sizeof(following) - 1 &&
+                       !memcmp(c->output, input, cases[i].retained),
+                       "literal URL markers consume the same quota as any other visible byte");
+        if (st == MDF_OK) {
+            fails += check(c->len >= 8 && memcmp(c->output, "https://", 8) == 0 &&
+                           memchr(c->output, '\033', c->len) == NULL,
+                           "retained URL bytes contain no terminal style escapes");
+            fails += check(c->len >= sizeof(following) - 1 &&
+                           strchr(c->output, ' ') == c->output + c->len - (sizeof(following) - 1) &&
+                           strchr(c->output, '\n') == c->output + c->len - 1 &&
+                           strcmp(c->output + c->len - (sizeof(following) - 1), following) == 0,
+                           "spool replay leaves the URL contiguous and resumes with the next word");
+        }
+        if (r != NULL) r->destroy(r);
+        free(c->cuts);
+        free(c->output);
+    }
+    free(input);
+    free(c);
+    return fails;
+}
+
 static void *worker(void *unused)
 {
     static const size_t limits[] = {1, 7, MDF_WORD_MEMORY_DEFAULT, MDF_WORD_MEMORY_MAX};
@@ -857,16 +1257,22 @@ static void *worker(void *unused)
 
     (void)unused;
     fails = configure();
+    fails += html_asset_worker();
     fails += nested_replay_styles(0);
     fails += nested_replay_styles(1);
+    fails += attached_cutoffs();
+    fails += attached_word_storage();
+    fails += attached_url_storage();
     fails += osc8_suffix_read_failure();
     if (!memory_checks) fails += compare_layout();
     fails += reader_and_failures();
     fails += renderer_file_failure();
     fails += renderer_source_failure(0);
     fails += renderer_source_failure(1);
-    fails += incremental_parser_failure(0);
-    fails += incremental_parser_failure(1);
+    fails += incremental_parser_failure(0, 0);
+    fails += incremental_parser_failure(1, 0);
+    fails += incremental_parser_failure(0, 1);
+    fails += incremental_parser_failure(1, 1);
     for (i = 0; i < 4; i++) fails += renderer_bounds(0, (int)i);
     fails += renderer_bounds(1, 0);
     fails += renderer_bounds(0, 4);

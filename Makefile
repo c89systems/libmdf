@@ -1,11 +1,9 @@
-PREFIX ?= /usr/local
-BINDIR ?= $(PREFIX)/bin
 CMAKE_BUILD_PARALLEL_LEVEL ?= 2
 export CMAKE_BUILD_PARALLEL_LEVEL
 .NOTPARALLEL:
-.PHONY: test-release
+.PHONY: test-release test-musl
 
-.PHONY: help tools-native tools-cross build build-debug build-release install test test-debug check-native check-clean test-all test-hardening valgrind fuzz fuzz-smoke fuzz-long parity parity-quick parity-full parity-ansi parity-ansi-quick parity-html parity-html-quick parity-stream parity-stream-quick parity-ansi-stream parity-ansi-stream-quick parity-lua lua-test lua-rock lua-env benchmark benchmark-cmdf bench-check golden-update golden-test cmdf-golden-update cmdf-golden-test format format-check shell-check package package-source package-checksums package-verify verify-release-privacy verify-release-archives release-lua-artifacts verify-lua-artifacts cross-build release-matrix prerelease prerelease-hardening release lifecycle-version-contract print-release-version finalize-slice test-install-tree example-smoke-local clean clean-dist
+.PHONY: help tools-native tools-cross build build-debug build-release install test test-debug check-native check-clean test-all test-corpus valgrind fuzz fuzz-smoke fuzz-long lua-test lua-rock lua-env benchmark benchmark-cmdf bench-check golden-update golden-test cmdf-golden-update cmdf-golden-test format format-check shell-check package package-source package-checksums package-verify verify-release-privacy verify-release-archives release-lua-artifacts verify-lua-artifacts cross-build release-matrix prerelease prerelease-hardening release lifecycle-version-contract print-release-version finalize-slice test-install-tree example-smoke-local clean clean-dist
 
 help:
 	@printf '%s\n' \
@@ -13,19 +11,20 @@ help:
 	  '  make tools-native            Explicitly prepare pinned GNU/musl/AFL++ tooling' \
 	  '  make tools-cross             Explicitly prepare the declared target tools' \
 	  '  make build                   Build the static native musl CLI' \
-	  '  make build-debug             Build native tests, Go parity tools and Lua facade' \
+	  '  make build-debug             Build native tests and Lua facade' \
 	  '  make build-release           Build native Release libraries and static CLI' \
-	  '  make install                 Install static cmdf using PREFIX/BINDIR/DESTDIR' \
-	  '  make test                    Force the native CTest suite' \
+	  '  make install                 Install static cmdf in ~/.local/bin or /usr/local/bin as root' \
+	  '                               Override with PREFIX/BINDIR or stage with DESTDIR' \
+	  '  make test                    Run the fast native development suite' \
 	  '  make test-release            Test the canonical native Release build' \
-	  '  make check-native            Reuse unchanged native suite success' \
+	  '  make test-musl               Exercise rendering on a default musl worker thread' \
+	  '  make check-native            Run the full native Debug suite' \
 	  '  make check-clean             Invalidate local suite success records' \
-	  '  make test-all                Native checks, memory, fuzz and quick parity' \
-	  '  make test-hardening          Native checks, memory, fuzz and full parity' \
+	  '  make test-corpus             Check widths, table layouts and themes' \
+	  '  make test-all                Native corpus, musl, memory and fuzz checks' \
 	  '  make valgrind                Check the existing native Debug producer' \
-	  '  make fuzz-smoke              Check AFL failure gates and native fuzz smoke' \
+	  '  make fuzz-smoke              Run bounded AFL++ fuzzing on the renderer corpus' \
 	  '  make fuzz / fuzz-long        Run fresh bounded fuzz jobs' \
-	  '  make parity / parity-quick   Full / bounded Go parity CTest suites' \
 	  '  make lua-test / lua-rock     Verify the installed-SDK facade / build a local rock' \
 	  '  make benchmark               Measure C/Lua API ANSI and HTML medians' \
 	  '  make benchmark-cmdf          Measure C/Lua CLI ANSI, HTML and deck medians' \
@@ -36,11 +35,13 @@ help:
 	  '  make package                 Build/reuse selected binary archive producers' \
 	  '  make package-verify          Verify the binary rehearsal through CTest' \
 	  '  make package-source          Archive committed source inputs' \
-	  '  make prerelease              Incremental binary/Lua preparation and verification' \
+	  '  make prerelease              Incremental correctness and binary/Lua verification' \
+	  '  make prerelease-hardening    Run extended parity and benchmark checks' \
 	  '  make release                 Require signed/tagged default-branch HEAD; clean and verify' \
 	  '  make clean                   Remove owned build/dist/extraction state; preserve shared caches'
 
 tools-native:
+	@scripts/require_build_path.sh --toolchain-cache
 	@scripts/cpkt-toolchains.sh ensure x86_64-linux-gnu
 	@scripts/cpkt-toolchains.sh ensure x86_64-linux-musl
 	@scripts/cpkt-aflpp.sh ensure
@@ -57,8 +58,6 @@ build-debug:
 build-release:
 	@scripts/build.sh x86_64-linux-gnu-release
 
-install: export PREFIX := $(PREFIX)
-install: export BINDIR := $(BINDIR)
 install:
 	@scripts/install_cmdf.sh
 
@@ -66,8 +65,10 @@ test test-debug:
 	@scripts/test.sh debug
 
 test-release:
-	@scripts/build.sh x86_64-linux-gnu-release
-	@ctest --test-dir build/x86_64-linux-gnu-release --output-on-failure --stop-on-failure --no-tests=error -j1 -LE memory
+	@scripts/build.sh x86_64-linux-gnu-release --target check-native
+
+test-musl:
+	@LIBMDF_BUILD_MUSL_WORKER_TEST=ON scripts/build.sh x86_64-linux-musl-release --target check-native
 
 check-native:
 	@scripts/build.sh debug --target check-native
@@ -75,9 +76,10 @@ check-native:
 check-clean:
 	@scripts/invalidate_checks.sh
 
-test-all: check-native valgrind fuzz-smoke parity-quick
+test-all: check-native test-musl valgrind fuzz-smoke
 
-test-hardening: check-native valgrind fuzz-smoke parity
+test-corpus:
+	@scripts/build.sh debug --target check-corpus
 
 valgrind:
 	@scripts/build.sh debug --target check-memory
@@ -90,29 +92,6 @@ fuzz:
 
 fuzz-long:
 	@scripts/fuzz.sh long
-
-parity parity-full: parity-ansi parity-html parity-stream parity-lua
-parity-quick: parity-ansi-quick parity-html-quick parity-stream-quick
-
-parity-ansi:
-	@scripts/build.sh debug --target check-parity-ansi
-
-parity-html:
-	@scripts/build.sh debug --target check-parity-html
-
-parity-stream parity-ansi-stream:
-	@scripts/build.sh debug --target check-parity-stream
-
-parity-ansi-quick:
-	@scripts/build.sh debug --target check-quick-parity-ansi
-
-parity-html-quick:
-	@scripts/build.sh debug --target check-quick-parity-html
-
-parity-stream-quick parity-ansi-stream-quick:
-	@scripts/build.sh debug --target check-quick-parity-stream
-
-parity-lua: check-native
 
 lua-test:
 	@scripts/lua_test.sh
@@ -136,7 +115,7 @@ golden-update:
 	@scripts/update_libmdf_goldens.sh
 
 golden-test: build-debug
-	@ctest --test-dir build/debug -R '^libmdf_goldens$$' --output-on-failure --stop-on-failure --no-tests=error -j1
+	@ctest --test-dir build/debug -R '^(libmdf_goldens|test_contracts)$$' --output-on-failure --stop-on-failure --no-tests=error -j1
 
 cmdf-golden-update:
 	@scripts/update_cmdf_goldens.sh
@@ -182,8 +161,12 @@ cross-build:
 
 release-matrix: package release-lua-artifacts package-verify verify-lua-artifacts
 
-prerelease prerelease-hardening:
+prerelease:
 	@scripts/release.sh prepare
+
+prerelease-hardening: test-corpus
+	@ctest --test-dir build/debug --output-on-failure --stop-on-failure --no-tests=error -j1 -R '^benchmark_gate$$'
+	@scripts/check_benchmark.sh
 
 release:
 	@scripts/release.sh final

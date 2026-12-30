@@ -1,32 +1,56 @@
 #include "render_internal.h"
 
+#include <limits.h>
+#include <stdint.h>
+
 #define MDF_TABLE_CELL_RENDER_WIDTH 1000000000
 
+/* Keep source tab stops across containers. A tab immediately after
+ * '>' contributes one separator column and up to three spaces to
+ * the inner prefix. Further indentation uses local tab stops. */
+typedef struct prefix_cursor {
+    unsigned char column;
+    unsigned char extra;
+} prefix_cursor;
+
+static void advance_prefix(prefix_cursor *cursor, char ch)
+{
+    cursor->extra = ch == '\t' ? 3 - cursor->column : 0;
+    if (ch != '\r') cursor->column = (cursor->column + 1 + cursor->extra) % 4;
+}
+
+enum list_prefix_kind { LIST_PREFIX_NONE, LIST_PREFIX_ITEM, LIST_PREFIX_TASK_BODY };
+#define LIST_PREFIX_PADDING_LIMIT 4u
+
 struct parse_state {
+    prefix_cursor cursor;
     char prefix[256];
     size_t prefix_len;
-    int at_line_start;
+    size_t fence_close_ticks;
+    size_t fence_tail_len;
+    size_t fence_tail_records;
+    char fence_tail_byte;
+    int fence_info_overflow;
+    int fence_close_padding;
+    int fence_quotes;
+    int fence_quote_space;
     int decided;
     int mode;
     int heading_level;
-    int thematic_possible;
-    char thematic_char;
-    int thematic_count;
-    int list_task_probe;
+    size_t thematic_count;
+    enum list_prefix_kind list_prefix;
     int list_item_start_pending;
-    int pending_task_space;
     int pending_soft_space;
     int hard_break;
     size_t trailing_spaces;
     char immediate_spaces[64];
     size_t immediate_spaces_len;
-    char list_marker[32];
+    char list_marker[MDF_LIST_MARKER_CAPACITY];
     size_t list_marker_len;
-    int list_marker_quote_context;
-    char task[4];
-    size_t task_len;
     int quote_depth;
     int pending_quote_depth;
+    unsigned char quote_padding_pending;
+    size_t quote_parent; /* innermost list enclosing a quote on this line */
 };
 
 typedef struct frontmatter_filter {
@@ -40,18 +64,57 @@ typedef struct frontmatter_filter {
 static mdf_status feed_parse_bytes(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, const char *buf, size_t n);
 static mdf_status flush_pending_list_item_end(mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink);
 static mdf_status flush_pending_list_blank_breaks(mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink);
-static mdf_status flush_pending_bare_quote_blank(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int keep_quote);
+static mdf_status flush_pending_quote_blank(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int keep_quote);
+
+static mdf_list_level *current_list(mdf_parser_impl *impl)
+{
+    return &impl->list_stack[impl->list_stack_len];
+}
+
+/* List levels belong to the quote in which they opened, even when
+ * a table or code block has already emitted that quote's last line. */
+static void trim_quote_lists(mdf_parser_impl *impl, int depth)
+{
+    while (current_list(impl)->quote_depth > depth) impl->list_stack_len--;
+}
+
+/* Look up the container without consuming it. A quote, fence or table
+ * prefix may still turn out to be ordinary text in the current item. */
+static mdf_list_level *list_container(mdf_parser_impl *impl, int depth, size_t indent)
+{
+    mdf_list_level *list;
+
+    list = current_list(impl);
+    while (list->quote_depth > depth || (list->quote_depth == depth && list->content > indent))
+        list--;
+    return list->quote_depth == depth ? list : impl->list_stack;
+}
+
+/* A new block ends lists inside its quote, but a quote that is
+ * itself list content still needs the containing item's indent. */
+static mdf_status end_block_lists(mdf_parser_impl *impl, const parse_state *ps, mdf_renderer *renderer, mdf_sink *sink)
+{
+    impl->list_stack_len = ps->quote_parent;
+    return flush_pending_list_item_end(impl, renderer, sink);
+}
+
+static void close_fence_tail(mdf_parser_impl *impl)
+{
+    if (impl->fence_tail != NULL) {
+        fclose(impl->fence_tail);
+        impl->fence_tail = NULL;
+    }
+}
 
 static void parse_reset_line(parse_state *ps, mdf_parser_impl *impl)
 {
     int pending_soft_space;
 
     impl->prev_hard_break = ps->hard_break;
+    close_fence_tail(impl);
     pending_soft_space = ps->pending_soft_space;
     memset(ps, 0, sizeof(*ps));
     ps->pending_soft_space = pending_soft_space;
-    ps->at_line_start = 1;
-    ps->thematic_possible = 1;
 }
 
 static int ascii_lower_char(int c)
@@ -264,40 +327,13 @@ static int chart_info_kind(const char *src, size_t len)
     return kind | flags;
 }
 
-static int chart_append(mdf_parser_impl *impl, const char *src, size_t len)
+/* An opening line and a chart body never coexist. Release a long
+ * opening line as soon as its last possible interpretation settles. */
+static void release_fence_buffer(mdf_parser_impl *impl)
 {
-    char *next;
-    size_t need;
-    size_t cap;
-
-    if (len == 0) {
-        return 0;
-    }
-    if (impl->incremental_limits &&
-        len > MDF_MAX_RETAINED_CONSTRUCT_BYTES - impl->chart_len) {
-        impl->retention_limit_exceeded = 1;
-        return -1;
-    }
-    if (impl->chart_len + len + 1 < impl->chart_len) {
-        return -1;
-    }
-    need = impl->chart_len + len + 1;
-    if (need > impl->chart_cap) {
-        cap = impl->chart_cap == 0 ? 256 : impl->chart_cap;
-        while (cap < need) {
-            cap *= 2;
-        }
-        next = (char *)mdf_realloc_mem(&impl->allocator, impl->chart_buf, impl->chart_cap, cap);
-        if (next == NULL) {
-            return -1;
-        }
-        impl->chart_buf = next;
-        impl->chart_cap = cap;
-    }
-    memcpy(impl->chart_buf + impl->chart_len, src, len);
-    impl->chart_len += len;
-    impl->chart_buf[impl->chart_len] = '\0';
-    return 0;
+    mdf_free_mem(&impl->allocator, impl->fence_buf, impl->fence_cap);
+    impl->fence_buf = NULL;
+    impl->fence_len = impl->fence_cap = 0;
 }
 
 static int fm_append(frontmatter_filter *fm, const char *src, size_t len)
@@ -385,6 +421,22 @@ static int frontmatter_opening_prefix_possible(const char *src, size_t len)
 #define TABLE_MAX_COLUMNS 32u
 #define TABLE_MAX_RETAINED_ROWS 1024u
 
+typedef struct table_row {
+    char *data;
+    size_t len;
+} table_row;
+
+typedef struct table_prefix {
+    size_t start;
+    size_t block_start;
+    size_t columns;
+    prefix_cursor cursor;
+    size_t level;
+    size_t indent;
+    int depth;
+    size_t cell_start;
+} table_prefix;
+
 typedef struct table_filter {
     mdf_allocator *allocator;
     int state;
@@ -392,23 +444,21 @@ typedef struct table_filter {
     char *line;
     size_t line_len;
     size_t line_cap;
-    size_t *line_chunk_offsets;
-    size_t line_chunk_len;
-    size_t line_chunk_cap;
     char *header;
     size_t header_len;
-    char *delimiter;
-    size_t delimiter_len;
-    char **rows;
-    size_t *row_lens;
+    size_t header_cap;
+    table_row *rows;
     size_t rows_len;
     size_t rows_cap;
     int align[TABLE_MAX_COLUMNS];
     size_t cols;
     int truncated_columns;
     size_t indent_prefix;
+    size_t list_depth;
     size_t quote_content_indent;
     int quote_prefix;
+    table_prefix prefix;
+    size_t header_start;
     int has_header;
     int row_streaming;
     size_t row_widths[TABLE_MAX_COLUMNS];
@@ -419,8 +469,6 @@ typedef struct table_filter {
     size_t retained_bytes;
     int retention_limit_exceeded;
 } table_filter;
-
-#define TABLE_FILTER_STATE_PREFIX_PRELUDE 4
 
 static void table_filter_init(table_filter *tf, mdf_allocator *allocator)
 {
@@ -434,38 +482,33 @@ static void table_filter_clear_rows(table_filter *tf)
     size_t i;
 
     for (i = 0; i < tf->rows_len; i++) {
-        tf->retained_bytes -= tf->row_lens[i];
-        mdf_free_mem(tf->allocator, tf->rows[i], tf->row_lens[i] + 1);
+        tf->retained_bytes -= tf->rows[i].len;
+        mdf_free_mem(tf->allocator, tf->rows[i].data, tf->rows[i].len + 1);
     }
     tf->rows_len = 0;
 }
 
 static void table_filter_clear_header(table_filter *tf)
 {
-    mdf_free_mem(tf->allocator, tf->header, tf->header_len + 1);
-    mdf_free_mem(tf->allocator, tf->delimiter, tf->delimiter_len + 1);
-    tf->retained_bytes -= tf->header_len + tf->delimiter_len;
+    mdf_free_mem(tf->allocator, tf->header, tf->header_cap);
+    tf->retained_bytes -= tf->header_len;
     tf->header = NULL;
     tf->header_len = 0;
-    tf->delimiter = NULL;
-    tf->delimiter_len = 0;
+    tf->header_cap = 0;
 }
 
 static void table_filter_destroy(table_filter *tf)
 {
     table_filter_clear_rows(tf);
     mdf_free_mem(tf->allocator, tf->line, tf->line_cap);
-    mdf_free_mem(tf->allocator, tf->line_chunk_offsets, tf->line_chunk_cap * sizeof(tf->line_chunk_offsets[0]));
-    mdf_free_mem(tf->allocator, tf->header, tf->header_len + 1);
-    mdf_free_mem(tf->allocator, tf->delimiter, tf->delimiter_len + 1);
+    table_filter_clear_header(tf);
     mdf_free_mem(tf->allocator, tf->rows, tf->rows_cap * sizeof(tf->rows[0]));
-    mdf_free_mem(tf->allocator, tf->row_lens, tf->rows_cap * sizeof(tf->row_lens[0]));
     mdf_free_mem(tf->allocator, tf->row_natural_widths,
                  3 * tf->row_natural_widths_cap * sizeof(tf->row_natural_widths[0]));
     memset(tf, 0, sizeof(*tf));
 }
 
-static int table_filter_append_mem(table_filter *tf, char **buf, size_t *len, size_t *cap, const char *src, size_t n)
+static int parser_buf_append(mdf_allocator *allocator, char **buf, size_t *len, size_t *cap, const char *src, size_t n)
 {
     char *next;
     size_t new_cap;
@@ -480,7 +523,7 @@ static int table_filter_append_mem(table_filter *tf, char **buf, size_t *len, si
         while (new_cap < need) {
             new_cap *= 2;
         }
-        next = (char *)mdf_realloc_mem(tf->allocator, *buf, *cap, new_cap);
+        next = (char *)mdf_realloc_mem(allocator, *buf, *cap, new_cap);
         if (next == NULL) {
             return -1;
         }
@@ -493,13 +536,23 @@ static int table_filter_append_mem(table_filter *tf, char **buf, size_t *len, si
     return 0;
 }
 
+static int fence_append(mdf_parser_impl *impl, const char *src, size_t len)
+{
+    if (impl->in_chart_block && impl->incremental_limits &&
+        len > MDF_MAX_RETAINED_CONSTRUCT_BYTES - impl->fence_len) {
+        impl->retention_limit_exceeded = 1;
+        return -1;
+    }
+    return parser_buf_append(&impl->allocator, &impl->fence_buf, &impl->fence_len, &impl->fence_cap, src, len);
+}
+
 static int table_filter_append_line(table_filter *tf, const char *src, size_t n)
 {
     if (n > MDF_MAX_RETAINED_CONSTRUCT_BYTES - tf->retained_bytes) {
         tf->retention_limit_exceeded = 1;
         return -1;
     }
-    if (table_filter_append_mem(tf, &tf->line, &tf->line_len, &tf->line_cap, src, n) != 0) {
+    if (parser_buf_append(tf->allocator, &tf->line, &tf->line_len, &tf->line_cap, src, n) != 0) {
         return -1;
     }
     tf->retained_bytes += n;
@@ -509,201 +562,39 @@ static int table_filter_append_line(table_filter *tf, const char *src, size_t n)
 static void table_filter_reset_line(table_filter *tf)
 {
     tf->retained_bytes -= tf->line_len;
-    tf->retained_bytes -= tf->line_chunk_len * sizeof(tf->line_chunk_offsets[0]);
     tf->line_len = 0;
-    tf->line_chunk_len = 0;
 }
 
-static int table_filter_note_chunk_offset(table_filter *tf)
+/* Every source byte was charged on input. Transfer that charge to
+ * the completed row, releasing only stripped quote/indent bytes. */
+static int table_filter_add_row(table_filter *tf, const char *src, size_t n, size_t *source_len)
 {
-    size_t *next;
-    size_t new_cap;
+    table_row *row;
 
-    if (tf->line_len == 0) {
-        return 0;
-    }
-    if (tf->line_chunk_len > 0 && tf->line_chunk_offsets[tf->line_chunk_len - 1] == tf->line_len) {
-        return 0;
-    }
-    if (sizeof(tf->line_chunk_offsets[0]) > MDF_MAX_RETAINED_CONSTRUCT_BYTES - tf->retained_bytes) {
-        tf->retention_limit_exceeded = 1;
-        return -1;
-    }
-    if (tf->line_chunk_len == tf->line_chunk_cap) {
-        new_cap = tf->line_chunk_cap == 0 ? 8 : tf->line_chunk_cap * 2;
-        next = (size_t *)mdf_realloc_mem(tf->allocator,
-                                         tf->line_chunk_offsets,
-                                         tf->line_chunk_cap * sizeof(tf->line_chunk_offsets[0]),
-                                         new_cap * sizeof(tf->line_chunk_offsets[0]));
-        if (next == NULL) {
-            return -1;
-        }
-        tf->line_chunk_offsets = next;
-        tf->line_chunk_cap = new_cap;
-    }
-    tf->line_chunk_offsets[tf->line_chunk_len++] = tf->line_len;
-    tf->retained_bytes += sizeof(tf->line_chunk_offsets[0]);
-    return 0;
-}
+    if (tf->rows_len == tf->rows_cap) {
+        size_t cap;
+        table_row *rows;
 
-static int table_filter_has_chunk_offset(const table_filter *tf, size_t offset)
-{
-    size_t lo;
-    size_t hi;
-
-    lo = 0;
-    hi = tf->line_chunk_len;
-    while (lo < hi) {
-        size_t mid;
-        size_t value;
-
-        mid = lo + (hi - lo) / 2;
-        value = tf->line_chunk_offsets[mid];
-        if (value == offset) {
-            return 1;
-        }
-        if (value < offset) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
+        cap = tf->rows_cap ? tf->rows_cap * 2 : 8;
+        rows = (table_row *)mdf_realloc_mem(tf->allocator, tf->rows, tf->rows_cap * sizeof(*rows), cap * sizeof(*rows));
+        if (!rows) return -1;
+        tf->rows = rows;
+        tf->rows_cap = cap;
     }
-    return 0;
-}
-
-/*
- * pkt.systems/mdf v0.7.0 still drops every second contiguous wide rune when
- * adjacent 3-byte UTF-8 runes are split 2+1 across successive chunks inside an
- * active table row. The parity oracle is the Go module, so match that behavior
- * here until upstream changes again.
- */
-static void table_filter_apply_go_chunk_utf8_loss(table_filter *tf)
-{
-    size_t i;
-    size_t input_len;
-    size_t out_len;
-    int prev_split_kind;
-
-    if (tf->line_chunk_len == 0 || tf->line_len == 0) {
-        return;
+    row = &tf->rows[tf->rows_len];
+    if (src == tf->header && n + 1 == tf->header_cap) {
+        row->data = tf->header;
+        tf->header = NULL;
+    } else {
+        row->data = (char *)mdf_alloc(tf->allocator, n + 1);
+        if (!row->data) return -1;
+        memcpy(row->data, src, n);
+        row->data[n] = '\0';
     }
-    input_len = tf->line_len;
-    out_len = 0;
-    prev_split_kind = 0;
-    i = 0;
-    while (i < tf->line_len) {
-        unsigned long cp;
-        size_t adv;
-        int start_boundary;
-        int split12;
-        int split21;
-
-        adv = utf8_decode_codepoint(tf->line + i, tf->line_len - i, &cp);
-        if (adv == 0) {
-            adv = 1;
-            start_boundary = 0;
-            split12 = 0;
-            split21 = 0;
-        } else {
-            start_boundary = table_filter_has_chunk_offset(tf, i);
-            split12 = adv == 3 &&
-                      utf8_display_width(cp) == 2 &&
-                      !start_boundary &&
-                      table_filter_has_chunk_offset(tf, i + 1) &&
-                      !table_filter_has_chunk_offset(tf, i + 2);
-            split21 = adv == 3 &&
-                      utf8_display_width(cp) == 2 &&
-                      !start_boundary &&
-                      !table_filter_has_chunk_offset(tf, i + 1) &&
-                      table_filter_has_chunk_offset(tf, i + 2);
-        }
-        if (adv == 3 &&
-            utf8_display_width(cp) == 2 &&
-            ((prev_split_kind == 2 && !start_boundary) ||
-             (prev_split_kind == 1 && !start_boundary && !split12 && !split21))) {
-            prev_split_kind = 0;
-            i += adv;
-            continue;
-        }
-        if (out_len != i) {
-            memmove(tf->line + out_len, tf->line + i, adv);
-        }
-        out_len += adv;
-        if (split21) {
-            prev_split_kind = 2;
-        } else if (split12) {
-            prev_split_kind = 1;
-        } else {
-            prev_split_kind = 0;
-        }
-        i += adv;
-    }
-    tf->retained_bytes -= input_len - out_len;
-    tf->line_len = out_len;
-    tf->line[out_len] = '\0';
-}
-
-static int table_filter_set_copy(table_filter *tf, char **dst, size_t *dst_len, const char *src, size_t n)
-{
-    char *copy;
-
-    if (n > MDF_MAX_RETAINED_CONSTRUCT_BYTES - (tf->retained_bytes - *dst_len)) {
-        tf->retention_limit_exceeded = 1;
-        return -1;
-    }
-    copy = (char *)mdf_alloc(tf->allocator, n + 1);
-    if (copy == NULL) {
-        return -1;
-    }
-    memcpy(copy, src, n);
-    copy[n] = '\0';
-    mdf_free_mem(tf->allocator, *dst, *dst_len + 1);
-    tf->retained_bytes -= *dst_len;
-    *dst = copy;
-    *dst_len = n;
-    tf->retained_bytes += n;
-    return 0;
-}
-
-static int table_filter_add_row(table_filter *tf, const char *src, size_t n)
-{
-    char **next_rows;
-    size_t *next_lens;
-    char *copy;
-    size_t new_cap;
-
-    if (n > MDF_MAX_RETAINED_CONSTRUCT_BYTES - tf->retained_bytes) {
-        tf->retention_limit_exceeded = 1;
-        return -1;
-    }
-    if (tf->rows_len == TABLE_MAX_RETAINED_ROWS) {
-        tf->retention_limit_exceeded = 1;
-        return -1;
-    }
-    if (tf->rows_len + 1 > tf->rows_cap) {
-        new_cap = tf->rows_cap == 0 ? 8 : tf->rows_cap * 2;
-        next_rows = (char **)mdf_realloc_mem(tf->allocator, tf->rows, tf->rows_cap * sizeof(tf->rows[0]), new_cap * sizeof(tf->rows[0]));
-        if (next_rows == NULL) {
-            return -1;
-        }
-        tf->rows = next_rows;
-        next_lens = (size_t *)mdf_realloc_mem(tf->allocator, tf->row_lens, tf->rows_cap * sizeof(tf->row_lens[0]), new_cap * sizeof(tf->row_lens[0]));
-        if (next_lens == NULL) {
-            return -1;
-        }
-        tf->row_lens = next_lens;
-        tf->rows_cap = new_cap;
-    }
-    copy = (char *)mdf_alloc(tf->allocator, n + 1);
-    if (copy == NULL) {
-        return -1;
-    }
-    memcpy(copy, src, n);
-    copy[n] = '\0';
-    tf->rows[tf->rows_len] = copy;
-    tf->row_lens[tf->rows_len] = n;
+    row->len = n;
     tf->rows_len++;
-    tf->retained_bytes += n;
+    tf->retained_bytes -= *source_len - n;
+    *source_len = 0;
     return 0;
 }
 
@@ -755,19 +646,6 @@ static int table_row_bounds(const char *line, size_t len, size_t *start, size_t 
         return e > s;
     }
     return 0;
-}
-
-static int table_delimited_bounds(const char *line, size_t len, size_t *start, size_t *end)
-{
-    size_t s;
-    size_t e;
-
-    if (!table_row_bounds(line, len, &s, &e)) {
-        return 0;
-    }
-    *start = s;
-    *end = e;
-    return 1;
 }
 
 static int table_is_ascii_letter(char c)
@@ -1188,7 +1066,7 @@ static size_t table_count_cells(const char *line, size_t len)
     size_t i;
     size_t count;
 
-    if (!table_delimited_bounds(line, len, &start, &end)) {
+    if (!table_row_bounds(line, len, &start, &end)) {
         return 0;
     }
     count = 1;
@@ -1203,25 +1081,6 @@ static size_t table_count_cells(const char *line, size_t len)
     return count;
 }
 
-static int table_quote_content(const char *line, size_t len, const char **out, size_t *out_len)
-{
-    size_t s;
-    size_t e;
-
-    s = table_trim_left(line, 0, len);
-    e = table_trim_right(line, s, len);
-    if (s >= e || line[s] != '>') {
-        return 0;
-    }
-    s++;
-    if (s < e && line[s] == ' ') {
-        s++;
-    }
-    *out = line + s;
-    *out_len = e - s;
-    return 1;
-}
-
 static void table_cell_bounds_clamped(const char *line, size_t len, size_t cell, int clamp_tail, size_t *out_start, size_t *out_end)
 {
     size_t start;
@@ -1232,7 +1091,7 @@ static void table_cell_bounds_clamped(const char *line, size_t len, size_t cell,
 
     *out_start = 0;
     *out_end = 0;
-    if (!table_delimited_bounds(line, len, &start, &end)) {
+    if (!table_row_bounds(line, len, &start, &end)) {
         return;
     }
     c = 0;
@@ -1276,9 +1135,6 @@ static int table_parse_delimiter(table_filter *tf, const char *line, size_t len,
     int left;
     int right;
 
-    if (cols == 0 || table_count_cells(line, len) != cols) {
-        return 0;
-    }
     parse_cols = cols > TABLE_MAX_COLUMNS ? TABLE_MAX_COLUMNS : cols;
     for (i = 0; i < parse_cols; i++) {
         table_cell_bounds(line, len, i, &s, &e);
@@ -1357,30 +1213,6 @@ static void table_fit_widths(size_t *widths, const size_t *mins, size_t cols, in
     }
 }
 
-static int table_render_cell_split_cost(mdf_renderer *renderer, const char *line, size_t len, size_t cell, size_t width, int *out_cost);
-
-static int table_column_split_cost(table_filter *tf, mdf_renderer *renderer, size_t col, size_t width)
-{
-    size_t i;
-    int cost;
-    int cell_cost;
-
-    cost = 0;
-    if (tf->has_header) {
-        if (table_render_cell_split_cost(renderer, tf->header, tf->header_len, col, width, &cell_cost) != 0) {
-            return -1;
-        }
-        cost += cell_cost;
-    }
-    for (i = 0; i < tf->rows_len; i++) {
-        if (table_render_cell_split_cost(renderer, tf->rows[i], tf->row_lens[i], col, width, &cell_cost) != 0) {
-            return -1;
-        }
-        cost += cell_cost;
-    }
-    return cost;
-}
-
 typedef struct table_mem_sink {
     mdf_allocator *allocator;
     int oom;
@@ -1410,19 +1242,15 @@ typedef struct table_text_line {
 typedef struct table_rendered_cell {
     char *buf;
     size_t len;
-    char *plain;
-    size_t plain_len;
-    size_t plain_cap;
+    size_t cap;
     table_text_piece *pieces;
     size_t piece_count;
     size_t piece_cap;
     table_text_line *lines;
     size_t line_count;
     size_t line_cap;
-    size_t *line_widths;
 } table_rendered_cell;
 
-static int table_buf_append(mdf_allocator *allocator, char **buf, size_t *len, size_t *cap, const char *src, size_t n);
 static int table_ansi_seq_is_reset(const char *s, size_t len);
 
 static char *table_strdup_span(mdf_allocator *allocator, const char *src, size_t len)
@@ -1494,20 +1322,6 @@ static int table_cell_append_line(mdf_allocator *allocator, table_rendered_cell 
 static void table_text_line_destroy(mdf_allocator *allocator, table_text_line *line)
 {
     mdf_free_mem(allocator, line->pieces, line->piece_cap * sizeof(line->pieces[0]));
-    memset(line, 0, sizeof(*line));
-}
-
-static void table_cell_pop_last_line(mdf_allocator *allocator, table_rendered_cell *cell, table_text_line *out)
-{
-    table_text_line *line;
-
-    if (cell->line_count == 0) {
-        return;
-    }
-    table_text_line_destroy(allocator, out);
-    cell->line_count--;
-    line = &cell->lines[cell->line_count];
-    *out = *line;
     memset(line, 0, sizeof(*line));
 }
 
@@ -1584,122 +1398,6 @@ static int table_nbsp_entity_len(const char *s, size_t len)
     return 0;
 }
 
-static int table_cell_needs_autolink_close(const char *src, size_t len)
-{
-    size_t i;
-    size_t ticks;
-    int escape;
-    int in_code;
-    int link_text_depth;
-    int link_url_depth;
-    int link_url_quote;
-    int pending_link_close;
-    int in_autolink;
-
-    escape = 0;
-    in_code = 0;
-    link_text_depth = 0;
-    link_url_depth = 0;
-    link_url_quote = 0;
-    pending_link_close = 0;
-    in_autolink = 0;
-    i = 0;
-    while (i < len) {
-        if (escape) {
-            escape = 0;
-            i++;
-            continue;
-        }
-        if (src[i] == '\\') {
-            escape = 1;
-            i++;
-            continue;
-        }
-        if (in_code) {
-            if (src[i] == '`') {
-                ticks = table_count_backtick_run(src + i, len - i);
-                if (ticks == 1) {
-                    in_code = 0;
-                }
-                i += ticks;
-                continue;
-            }
-            i++;
-            continue;
-        }
-        if (src[i] == '`') {
-            ticks = table_count_backtick_run(src + i, len - i);
-            if (ticks == 1) {
-                in_code = 1;
-            }
-            i += ticks;
-            continue;
-        }
-        if (in_autolink) {
-            if (src[i] == '>') {
-                in_autolink = 0;
-            } else if (src[i] == ' ' || src[i] == '\t' || src[i] == '\n' || src[i] == '\r') {
-                in_autolink = 0;
-            }
-            i++;
-            continue;
-        }
-        if (link_url_depth > 0) {
-            if (link_url_quote != 0) {
-                if (src[i] == link_url_quote) {
-                    link_url_quote = 0;
-                }
-                i++;
-                continue;
-            }
-            if (src[i] == '"' || src[i] == '\'') {
-                link_url_quote = (unsigned char)src[i];
-                i++;
-                continue;
-            }
-            if (src[i] == '(') {
-                link_url_depth++;
-            } else if (src[i] == ')') {
-                link_url_depth--;
-            }
-            i++;
-            continue;
-        }
-        if (link_text_depth > 0) {
-            if (src[i] == '[') {
-                link_text_depth++;
-            } else if (src[i] == ']') {
-                link_text_depth--;
-                if (link_text_depth == 0) {
-                    pending_link_close = 1;
-                }
-            }
-            i++;
-            continue;
-        }
-        if (pending_link_close) {
-            pending_link_close = 0;
-            if (src[i] == '(') {
-                link_url_depth = 1;
-                i++;
-                continue;
-            }
-        }
-        if (src[i] == '[') {
-            link_text_depth = 1;
-            i++;
-            continue;
-        }
-        if (src[i] == '<') {
-            in_autolink = 1;
-            i++;
-            continue;
-        }
-        i++;
-    }
-    return in_autolink;
-}
-
 static int table_copy_cell_markdown(mdf_allocator *allocator, const char *src, size_t len, char **out, size_t *out_len)
 {
     char *buf;
@@ -1726,7 +1424,7 @@ static int table_copy_cell_markdown(mdf_allocator *allocator, const char *src, s
                        table_has_closing_backtick_run(src + i + ticks, len - i - ticks, ticks)) {
                 code_ticks = ticks;
             }
-            if (table_buf_append(allocator, &buf, &dst_len, &cap, src + i, ticks) != 0) {
+            if (parser_buf_append(allocator, &buf, &dst_len, &cap, src + i, ticks) != 0) {
                 mdf_free_mem(allocator, buf, cap);
                 return -1;
             }
@@ -1744,14 +1442,14 @@ static int table_copy_cell_markdown(mdf_allocator *allocator, const char *src, s
         }
         ent_len = table_nbsp_entity_len(src + i, len - i);
         if (ent_len > 0) {
-            if (table_buf_append(allocator, &buf, &dst_len, &cap, nbsp, 2) != 0) {
+            if (parser_buf_append(allocator, &buf, &dst_len, &cap, nbsp, 2) != 0) {
                 mdf_free_mem(allocator, buf, cap);
                 return -1;
             }
             i += (size_t)ent_len;
             continue;
         }
-        if (table_buf_append(allocator, &buf, &dst_len, &cap, src + i, 1) != 0) {
+        if (parser_buf_append(allocator, &buf, &dst_len, &cap, src + i, 1) != 0) {
             mdf_free_mem(allocator, buf, cap);
             return -1;
         }
@@ -1765,20 +1463,32 @@ static int table_copy_cell_markdown(mdf_allocator *allocator, const char *src, s
         buf[0] = '\0';
         cap = 1;
     }
-    if (table_cell_needs_autolink_close(buf, dst_len)) {
-        if (table_buf_append(allocator, &buf, &dst_len, &cap, ">", 1) != 0) {
-            mdf_free_mem(allocator, buf, cap);
-            return -1;
-        }
-    }
     *out = buf;
     *out_len = dst_len;
     return 0;
 }
 
+/* Only the table splitter knows whether a literal <x|y> straddles
+ * a separator. An incomplete angle at the end of a cell is ordinary
+ * text unless the adjacent cell contains the matching name and '>'. */
+static int table_split_angle(const char *src, size_t len, size_t remaining)
+{
+    size_t i;
+
+    if (len < 2 || remaining <= len + 2 || src[len] != '|') return 0;
+    i = len;
+    while (i && (table_is_ascii_letter(src[i - 1]) || table_is_ascii_digit(src[i - 1]))) i--;
+    if (!i || i == len || src[i - 1] != '<' || !table_is_ascii_letter(src[i]) ||
+        (i > 1 && !table_is_ascii_whitespace(src[i - 2]))) return 0;
+    i = len + 1;
+    while (i < remaining && (table_is_ascii_letter(src[i]) || table_is_ascii_digit(src[i]))) i++;
+    return i > len + 1 && i < remaining && src[i] == '>';
+}
+
 static int table_render_cell_markdown_to_ansi(mdf_impl *impl,
                                               const char *src,
                                               size_t len,
+                                              size_t remaining,
                                               int osc8,
                                               table_mem_sink *mem)
 {
@@ -1828,10 +1538,10 @@ static int table_render_cell_markdown_to_ansi(mdf_impl *impl,
     if (st == MDF_OK) {
         st = tmp->write_token(tmp, &tok);
     }
-    if (st == MDF_OK) {
-        tok.type = MDF_TOKEN_DOCUMENT_END;
-        tok.text = NULL;
-        tok.len = 0;
+    if (st == MDF_OK && ((mdf_impl *)tmp->impl)->inline_mode == ANSI_AUTOLINK &&
+        !((mdf_impl *)tmp->impl)->link_in_emphasis && table_split_angle(src, len, remaining)) {
+        tok.text = ">";
+        tok.len = 1;
         st = tmp->write_token(tmp, &tok);
     }
     if (st == MDF_OK) {
@@ -1851,6 +1561,26 @@ static int table_render_cell_markdown_to_ansi(mdf_impl *impl,
     while (mem->len > 0 && mem->buf[mem->len - 1] == '\n') {
         mem->len--;
         mem->buf[mem->len] = '\0';
+    }
+    return 0;
+}
+
+static int table_add_piece(mdf_allocator *allocator, table_rendered_cell *cell, const char *text,
+                           size_t len, size_t width, int space, const char *style, size_t style_len)
+{
+    table_text_piece piece;
+
+    memset(&piece, 0, sizeof(piece));
+    piece.text = text;
+    piece.len = len;
+    piece.width = width;
+    piece.space = space;
+    piece.style_len = style_len;
+    piece.style = table_strdup_span(allocator, style, style_len);
+    if (!piece.style) return -1;
+    if (table_piece_append(allocator, &cell->pieces, &cell->piece_count, &cell->piece_cap, &piece) != 0) {
+        mdf_free_mem(allocator, piece.style, style_len + 1);
+        return -1;
     }
     return 0;
 }
@@ -1911,26 +1641,8 @@ static int table_parse_text_pieces(mdf_allocator *allocator, table_rendered_cell
             part_start = i;
             part_width = 0;
         } else if (space != in_space) {
-            table_text_piece piece;
-
-            piece.text = src + part_start;
-            piece.len = i - part_start;
-            piece.style = table_strdup_span(allocator, style, style_len);
-            if (piece.style == NULL) {
-                return -1;
-            }
-            piece.style_len = style_len;
-            piece.width = part_width;
-            piece.space = in_space;
-            piece.wrapped_split = 0;
-            piece.wrapped_word = 0;
-            if (table_piece_append(allocator, &cell->pieces, &cell->piece_count, &cell->piece_cap, &piece) != 0) {
-                mdf_free_mem(allocator, piece.style, style_len + 1);
-                return -1;
-            }
-            if (table_buf_append(allocator, &cell->plain, &cell->plain_len, &cell->plain_cap, piece.text, piece.len) != 0) {
-                return -1;
-            }
+            if (table_add_piece(allocator, cell, src + part_start, i - part_start,
+                                part_width, in_space, style, style_len) != 0) return -1;
             in_space = space;
             part_start = i;
             part_width = 0;
@@ -1938,29 +1650,9 @@ static int table_parse_text_pieces(mdf_allocator *allocator, table_rendered_cell
         part_width += utf8_display_width(cp);
         i += adv;
     }
-    if (i > part_start || (len == 0 && in_space >= 0)) {
-        table_text_piece piece;
-
-        piece.text = src + part_start;
-        piece.len = i - part_start;
-        piece.style = table_strdup_span(allocator, style, style_len);
-        if (piece.style == NULL) {
-            return -1;
-        }
-        piece.style_len = style_len;
-        piece.width = part_width;
-        piece.space = in_space > 0;
-        piece.wrapped_split = 0;
-        piece.wrapped_word = 0;
-        if (table_piece_append(allocator, &cell->pieces, &cell->piece_count, &cell->piece_cap, &piece) != 0) {
-            mdf_free_mem(allocator, piece.style, style_len + 1);
-            return -1;
-        }
-        if (table_buf_append(allocator, &cell->plain, &cell->plain_len, &cell->plain_cap, piece.text, piece.len) != 0) {
-            return -1;
-        }
-    }
-    return 0;
+    if (i == part_start) return 0;
+    return table_add_piece(allocator, cell, src + part_start, i - part_start,
+                           part_width, in_space > 0, style, style_len);
 }
 
 static size_t table_osc_seq_len(const char *s, size_t len)
@@ -2032,7 +1724,7 @@ static int table_parse_styled_cell(mdf_allocator *allocator, table_rendered_cell
                 if (style != NULL) {
                     style[0] = '\0';
                 }
-            } else if (table_buf_append(allocator, &style, &style_len, &style_cap, cell->buf + i, seq_len) != 0) {
+            } else if (parser_buf_append(allocator, &style, &style_len, &style_cap, cell->buf + i, seq_len) != 0) {
                 mdf_free_mem(allocator, style, style_cap);
                 return -1;
             }
@@ -2066,7 +1758,7 @@ static int table_parse_styled_cell(mdf_allocator *allocator, table_rendered_cell
                         return -1;
                     }
                 }
-                if (table_buf_append(allocator, &style, &style_len, &style_cap, cell->buf + i, seq_len) != 0) {
+                if (parser_buf_append(allocator, &style, &style_len, &style_cap, cell->buf + i, seq_len) != 0) {
                     mdf_free_mem(allocator, style, style_cap);
                     return -1;
                 }
@@ -2087,14 +1779,11 @@ static int table_parse_styled_cell(mdf_allocator *allocator, table_rendered_cell
     return 0;
 }
 
-static int table_wrap_piece_word(mdf_allocator *allocator, table_rendered_cell *cell, table_text_piece *pieces, size_t piece_count, size_t width)
+static int table_wrap_piece_word(mdf_allocator *allocator, table_rendered_cell *cell,
+                                 table_text_line *current, table_text_piece *pieces, size_t piece_count, size_t width)
 {
-    table_text_line current;
     size_t i;
-    int rc;
 
-    memset(&current, 0, sizeof(current));
-    rc = -1;
     for (i = 0; i < piece_count; i++) {
         size_t off;
         size_t run_start;
@@ -2116,8 +1805,8 @@ static int table_wrap_piece_word(mdf_allocator *allocator, table_rendered_cell *
             }
             w = utf8_display_width(cp);
             if (width > 0 &&
-                current.width + run_width + w > width &&
-                (current.width > 0 || run_width > 0)) {
+                current->width + run_width + w > width &&
+                (current->width > 0 || run_width > 0)) {
                 table_text_piece chunk;
 
                 if (off > run_start) {
@@ -2127,12 +1816,12 @@ static int table_wrap_piece_word(mdf_allocator *allocator, table_rendered_cell *
                     chunk.width = run_width;
                     chunk.wrapped_split = chunk.len != piece->len;
                     chunk.wrapped_word = 1;
-                    if (table_line_append_piece(allocator, &current, &chunk) != 0) {
-                        goto done;
+                    if (table_line_append_piece(allocator, current, &chunk) != 0) {
+                        return -1;
                     }
                 }
-                if (table_cell_append_line(allocator, cell, &current) != 0) {
-                    goto done;
+                if (table_cell_append_line(allocator, cell, current) != 0) {
+                    return -1;
                 }
                 run_start = off;
                 run_width = 0;
@@ -2149,171 +1838,67 @@ static int table_wrap_piece_word(mdf_allocator *allocator, table_rendered_cell *
             chunk.width = run_width;
             chunk.wrapped_split = chunk.len != piece->len;
             chunk.wrapped_word = 1;
-            if (table_line_append_piece(allocator, &current, &chunk) != 0) {
-                goto done;
+            if (table_line_append_piece(allocator, current, &chunk) != 0) {
+                return -1;
             }
         }
     }
-    if (current.piece_count > 0 || cell->line_count == 0) {
-        if (table_cell_append_line(allocator, cell, &current) != 0) {
-            goto done;
-        }
-    }
-    rc = 0;
-
-done:
-    table_text_line_destroy(allocator, &current);
-    return rc;
+    return 0;
 }
 
+/* Borrow both runs directly from the cell. The final word takes the
+ * same path as every earlier word, including its style transitions. */
 static int table_wrap_styled_cell(mdf_allocator *allocator, table_rendered_cell *cell, size_t width)
 {
-    table_text_piece *separator;
-    table_text_piece *word;
-    size_t sep_count;
-    size_t sep_cap;
-    size_t word_count;
-    size_t word_cap;
-    size_t sep_width;
-    size_t word_width;
     table_text_line current;
+    table_text_piece *pieces;
     size_t i;
-    int saw_word;
-    int rc;
+    size_t gap;
+    size_t word;
+    size_t gap_width;
+    size_t word_width;
 
-    separator = NULL;
-    word = NULL;
-    sep_count = 0;
-    sep_cap = 0;
-    word_count = 0;
-    word_cap = 0;
-    sep_width = 0;
-    word_width = 0;
-    saw_word = 0;
-    rc = -1;
     memset(&current, 0, sizeof(current));
-    for (i = 0; i < cell->piece_count; i++) {
-        table_text_piece *piece;
-
-        piece = &cell->pieces[i];
-        if (piece->space) {
-            if (word_count > 0) {
-                size_t preserve_separator;
-                size_t j;
-
-                preserve_separator = !saw_word && sep_count > 0;
-                if (width == 0) {
-                    if ((current.width > 0 || preserve_separator) && sep_count > 0) {
-                        for (j = 0; j < sep_count; j++) {
-                            if (table_line_append_piece(allocator, &current, &separator[j]) != 0) goto done;
-                        }
-                    }
-                    for (j = 0; j < word_count; j++) {
-                        if (table_line_append_piece(allocator, &current, &word[j]) != 0) goto done;
-                    }
-                } else if (current.width > 0 && current.width + sep_width + word_width <= width) {
-                    for (j = 0; j < sep_count; j++) {
-                        if (table_line_append_piece(allocator, &current, &separator[j]) != 0) goto done;
-                    }
-                    for (j = 0; j < word_count; j++) {
-                        if (table_line_append_piece(allocator, &current, &word[j]) != 0) goto done;
-                    }
-                } else {
-                    if (current.width > 0) {
-                        if (table_cell_append_line(allocator, cell, &current) != 0) goto done;
-                    }
-                    if (preserve_separator) {
-                        for (j = 0; j < sep_count; j++) {
-                            if (table_line_append_piece(allocator, &current, &separator[j]) != 0) goto done;
-                        }
-                    }
-                    if (word_width <= width || width == 0) {
-                        for (j = 0; j < word_count; j++) {
-                            if (table_line_append_piece(allocator, &current, &word[j]) != 0) goto done;
-                        }
-                    } else {
-                        if (current.width > 0) {
-                            if (table_cell_append_line(allocator, cell, &current) != 0) goto done;
-                        }
-                        if (table_wrap_piece_word(allocator, cell, word, word_count, width) != 0) goto done;
-                        table_cell_pop_last_line(allocator, cell, &current);
-                    }
-                }
-                saw_word = 1;
-                sep_count = 0;
-                sep_width = 0;
-                word_count = 0;
-                word_width = 0;
-            }
-            if (table_piece_append(allocator, &separator, &sep_count, &sep_cap, piece) != 0) goto done;
-            sep_width += piece->width;
-            continue;
+    pieces = cell->pieces;
+    i = 0;
+    while (i < cell->piece_count) {
+        gap = i;
+        gap_width = 0;
+        while (i < cell->piece_count && pieces[i].space) gap_width += pieces[i++].width;
+        if (i == cell->piece_count) break;
+        word = i;
+        word_width = 0;
+        while (i < cell->piece_count && !pieces[i].space) word_width += pieces[i++].width;
+        if (width && current.width && current.width + gap_width + word_width > width) {
+            if (table_cell_append_line(allocator, cell, &current) != 0) goto fail;
         }
-        if (table_piece_append(allocator, &word, &word_count, &word_cap, piece) != 0) goto done;
-        word_width += piece->width;
-    }
-    if (word_count > 0) {
-        size_t preserve_separator;
-        size_t j;
-
-        preserve_separator = !saw_word && sep_count > 0;
-        if (width == 0) {
-            if ((current.width > 0 || preserve_separator) && sep_count > 0) {
-                for (j = 0; j < sep_count; j++) {
-                    if (table_line_append_piece(allocator, &current, &separator[j]) != 0) goto done;
-                }
+        if (current.width || !gap) {
+            for (; gap < word; gap++) {
+                if (table_line_append_piece(allocator, &current, pieces + gap) != 0) goto fail;
             }
-            for (j = 0; j < word_count; j++) {
-                if (table_line_append_piece(allocator, &current, &word[j]) != 0) goto done;
-            }
-        } else if (current.width > 0 && current.width + sep_width + word_width <= width) {
-            for (j = 0; j < sep_count; j++) {
-                if (table_line_append_piece(allocator, &current, &separator[j]) != 0) goto done;
-            }
-            for (j = 0; j < word_count; j++) {
-                if (table_line_append_piece(allocator, &current, &word[j]) != 0) goto done;
-            }
+        }
+        if (width && word_width > width) {
+            if (current.width && table_cell_append_line(allocator, cell, &current) != 0) goto fail;
+            if (table_wrap_piece_word(allocator, cell, &current, pieces + word, i - word, width) != 0) goto fail;
         } else {
-            if (current.width > 0) {
-                if (table_cell_append_line(allocator, cell, &current) != 0) goto done;
-            }
-            if (preserve_separator) {
-                for (j = 0; j < sep_count; j++) {
-                    if (table_line_append_piece(allocator, &current, &separator[j]) != 0) goto done;
-                }
-            }
-            if (word_width <= width || width == 0) {
-                for (j = 0; j < word_count; j++) {
-                    if (table_line_append_piece(allocator, &current, &word[j]) != 0) goto done;
-                }
-            } else {
-                if (current.width > 0) {
-                    if (table_cell_append_line(allocator, cell, &current) != 0) goto done;
-                }
-                if (table_wrap_piece_word(allocator, cell, word, word_count, width) != 0) goto done;
-                table_cell_pop_last_line(allocator, cell, &current);
+            for (; word < i; word++) {
+                if (table_line_append_piece(allocator, &current, pieces + word) != 0) goto fail;
             }
         }
-        saw_word = 1;
     }
-    if (current.piece_count > 0 || (cell->line_count == 0 && !saw_word)) {
-        if (table_cell_append_line(allocator, cell, &current) != 0) goto done;
-    }
-    rc = 0;
-
-done:
+    if ((current.piece_count || !cell->line_count) &&
+        table_cell_append_line(allocator, cell, &current) != 0) goto fail;
+    return 0;
+fail:
     table_text_line_destroy(allocator, &current);
-    mdf_free_mem(allocator, separator, sep_cap * sizeof(separator[0]));
-    mdf_free_mem(allocator, word, word_cap * sizeof(word[0]));
-    return rc;
+    return -1;
 }
 
 static void table_rendered_cell_destroy(mdf_allocator *allocator, table_rendered_cell *cell)
 {
     size_t i;
 
-    mdf_free_mem(allocator, cell->buf, cell->len + 1);
-    mdf_free_mem(allocator, cell->plain, cell->plain_len + 1);
+    mdf_free_mem(allocator, cell->buf, cell->cap);
     for (i = 0; i < cell->piece_count; i++) {
         mdf_free_mem(allocator, cell->pieces[i].style, cell->pieces[i].style_len + 1);
     }
@@ -2322,7 +1907,6 @@ static void table_rendered_cell_destroy(mdf_allocator *allocator, table_rendered
         mdf_free_mem(allocator, cell->lines[i].pieces, cell->lines[i].piece_cap * sizeof(cell->lines[i].pieces[0]));
     }
     mdf_free_mem(allocator, cell->lines, cell->line_cap * sizeof(cell->lines[0]));
-    mdf_free_mem(allocator, cell->line_widths, cell->line_count * sizeof(cell->line_widths[0]));
     memset(cell, 0, sizeof(*cell));
 }
 
@@ -2331,35 +1915,7 @@ static int table_ansi_seq_is_reset(const char *s, size_t len)
     return len == 4 && s[0] == '\033' && s[1] == '[' && s[2] == '0' && s[3] == 'm';
 }
 
-static int table_buf_append(mdf_allocator *allocator, char **buf, size_t *len, size_t *cap, const char *src, size_t n)
-{
-    char *next;
-    size_t new_cap;
-    size_t need;
-
-    if (n > ((size_t)-1) - *len - 1) {
-        return -1;
-    }
-    need = *len + n + 1;
-    if (need > *cap) {
-        new_cap = *cap == 0 ? 128 : *cap;
-        while (new_cap < need) {
-            new_cap *= 2;
-        }
-        next = (char *)mdf_realloc_mem(allocator, *buf, *cap, new_cap);
-        if (next == NULL) {
-            return -1;
-        }
-        *buf = next;
-        *cap = new_cap;
-    }
-    memcpy(*buf + *len, src, n);
-    *len += n;
-    (*buf)[*len] = '\0';
-    return 0;
-}
-
-static int table_normalize_ansi_lines(mdf_allocator *allocator, char **buf, size_t *len)
+static int table_normalize_ansi_lines(mdf_allocator *allocator, char **buf, size_t *len, size_t *cap)
 {
     char *out;
     size_t out_len;
@@ -2389,7 +1945,7 @@ static int table_normalize_ansi_lines(mdf_allocator *allocator, char **buf, size
                 break;
             }
             seq_len = seq_end - i + 1;
-            if (table_buf_append(allocator, &out, &out_len, &out_cap, *buf + i, seq_len) != 0) {
+            if (parser_buf_append(allocator, &out, &out_len, &out_cap, *buf + i, seq_len) != 0) {
                 goto nomem;
             }
             if ((*buf)[seq_end] == 'm') {
@@ -2398,7 +1954,7 @@ static int table_normalize_ansi_lines(mdf_allocator *allocator, char **buf, size
                     if (active != NULL) {
                         active[0] = '\0';
                     }
-                } else if (table_buf_append(allocator, &active, &active_len, &active_cap, *buf + i, seq_len) != 0) {
+                } else if (parser_buf_append(allocator, &active, &active_len, &active_cap, *buf + i, seq_len) != 0) {
                     goto nomem;
                 }
             }
@@ -2406,19 +1962,19 @@ static int table_normalize_ansi_lines(mdf_allocator *allocator, char **buf, size
             continue;
         }
         if ((*buf)[i] == '\n') {
-            if (active_len > 0 && table_buf_append(allocator, &out, &out_len, &out_cap, "\033[0m", 4) != 0) {
+            if (active_len > 0 && parser_buf_append(allocator, &out, &out_len, &out_cap, "\033[0m", 4) != 0) {
                 goto nomem;
             }
-            if (table_buf_append(allocator, &out, &out_len, &out_cap, *buf + i, 1) != 0) {
+            if (parser_buf_append(allocator, &out, &out_len, &out_cap, *buf + i, 1) != 0) {
                 goto nomem;
             }
-            if (active_len > 0 && table_buf_append(allocator, &out, &out_len, &out_cap, active, active_len) != 0) {
+            if (active_len > 0 && parser_buf_append(allocator, &out, &out_len, &out_cap, active, active_len) != 0) {
                 goto nomem;
             }
             i++;
             continue;
         }
-        if (table_buf_append(allocator, &out, &out_len, &out_cap, *buf + i, 1) != 0) {
+        if (parser_buf_append(allocator, &out, &out_len, &out_cap, *buf + i, 1) != 0) {
             goto nomem;
         }
         i++;
@@ -2432,7 +1988,8 @@ static int table_normalize_ansi_lines(mdf_allocator *allocator, char **buf, size
         out_len = 0;
         out_cap = 1;
     }
-    mdf_free_mem(allocator, *buf, *len + 1);
+    mdf_free_mem(allocator, *buf, *cap);
+    *cap = out_cap;
     *buf = out;
     *len = out_len;
     mdf_free_mem(allocator, active, active_cap);
@@ -2444,64 +2001,47 @@ nomem:
     return -1;
 }
 
-static size_t table_visible_word_min_width_ansi(const char *s, size_t len)
+typedef struct table_word_histogram {
+    uint64_t *counts;
+    size_t limit;
+    uint64_t cost;
+    uint64_t active;
+    uint64_t overflow;
+} table_word_histogram;
+
+static void table_count_word(table_word_histogram *histogram, size_t width)
+{
+    uint64_t excess;
+
+    if (histogram == NULL || width == 0) return;
+    if (width <= histogram->limit) {
+        histogram->counts[width]++;
+        return;
+    }
+    excess = width - histogram->limit;
+    histogram->cost += 1000 + excess * excess;
+    histogram->active++;
+    histogram->overflow += excess;
+}
+
+/* Styles can divide a word, but only a separator ends it. The same
+ * pieces determine the width allocation and the subsequent line cuts. */
+static size_t table_measure_word_widths(const table_rendered_cell *cell, table_word_histogram *histogram)
 {
     size_t i;
     size_t word;
-    size_t max_word;
-    size_t adv;
-    unsigned long cp;
+    size_t widest;
 
-    max_word = 1;
-    word = 0;
+    widest = 1;
     i = 0;
-    while (i < len) {
-        if ((unsigned char)s[i] == 0x1b) {
-            if (i + 1 < len && s[i + 1] == '[') {
-                i += 2;
-                while (i < len && (s[i] < '@' || s[i] > '~')) {
-                    i++;
-                }
-                if (i < len) {
-                    i++;
-                }
-                continue;
-            }
-            if (i + 1 < len && s[i + 1] == ']') {
-                i += 2;
-                while (i < len) {
-                    if (s[i] == '\a') {
-                        i++;
-                        break;
-                    }
-                    if ((unsigned char)s[i] == 0x1b && i + 1 < len && s[i + 1] == '\\') {
-                        i += 2;
-                        break;
-                    }
-                    i++;
-                }
-                continue;
-            }
-        }
-        if (s[i] == ' ' || s[i] == '\t' || s[i] == '\n') {
-            if (word > max_word) {
-                max_word = word;
-            }
-            word = 0;
-            i++;
-            continue;
-        }
-        adv = utf8_decode_codepoint(s + i, len - i, &cp);
-        if (adv == 0) {
-            break;
-        }
-        word += utf8_display_width(cp);
-        i += adv;
+    while (i < cell->piece_count) {
+        while (i < cell->piece_count && cell->pieces[i].space) i++;
+        word = 0;
+        while (i < cell->piece_count && !cell->pieces[i].space) word += cell->pieces[i++].width;
+        table_count_word(histogram, word);
+        if (word > widest) widest = word;
     }
-    if (word > max_word) {
-        max_word = word;
-    }
-    return max_word;
+    return widest;
 }
 
 static int table_piece_contains_nbsp(const table_text_piece *piece)
@@ -2589,174 +2129,34 @@ static size_t table_rendered_cell_break_min_width(const table_rendered_cell *cel
     return width;
 }
 
-static int table_collect_word_widths_ansi(mdf_allocator *allocator, const char *s, size_t len, size_t **out_widths, size_t *out_count, size_t *out_cap)
-{
-    size_t *widths;
-    size_t count;
-    size_t cap;
-    size_t i;
-    size_t word;
-    size_t adv;
-    unsigned long cp;
-
-    widths = NULL;
-    count = 0;
-    cap = 0;
-    word = 0;
-    i = 0;
-    while (i < len) {
-        if ((unsigned char)s[i] == 0x1b) {
-            if (i + 1 < len && s[i + 1] == '[') {
-                i += 2;
-                while (i < len && (s[i] < '@' || s[i] > '~')) {
-                    i++;
-                }
-                if (i < len) {
-                    i++;
-                }
-                continue;
-            }
-            if (i + 1 < len && s[i + 1] == ']') {
-                i += 2;
-                while (i < len) {
-                    if (s[i] == '\a') {
-                        i++;
-                        break;
-                    }
-                    if ((unsigned char)s[i] == 0x1b && i + 1 < len && s[i + 1] == '\\') {
-                        i += 2;
-                        break;
-                    }
-                    i++;
-                }
-                continue;
-            }
-        }
-        if (s[i] == ' ' || s[i] == '\t' || s[i] == '\n') {
-            if (word > 0) {
-                size_t *next;
-                size_t new_cap;
-
-                if (count == cap) {
-                    new_cap = cap == 0 ? 8 : cap * 2;
-                    next = (size_t *)mdf_realloc_mem(allocator, widths, cap * sizeof(widths[0]), new_cap * sizeof(widths[0]));
-                    if (next == NULL) {
-                        mdf_free_mem(allocator, widths, cap * sizeof(widths[0]));
-                        return -1;
-                    }
-                    widths = next;
-                    cap = new_cap;
-                }
-                widths[count++] = word;
-                word = 0;
-            }
-            i++;
-            continue;
-        }
-        adv = utf8_decode_codepoint(s + i, len - i, &cp);
-        if (adv == 0) {
-            break;
-        }
-        word += utf8_display_width(cp);
-        i += adv;
-    }
-    if (word > 0) {
-        size_t *next;
-        size_t new_cap;
-
-        if (count == cap) {
-            new_cap = cap == 0 ? 8 : cap * 2;
-            next = (size_t *)mdf_realloc_mem(allocator, widths, cap * sizeof(widths[0]), new_cap * sizeof(widths[0]));
-            if (next == NULL) {
-                mdf_free_mem(allocator, widths, cap * sizeof(widths[0]));
-                return -1;
-            }
-            widths = next;
-            cap = new_cap;
-        }
-        widths[count++] = word;
-    }
-    *out_widths = widths;
-    *out_count = count;
-    *out_cap = cap;
-    return 0;
-}
-
 static int table_render_cell_ansi(mdf_renderer *renderer, const char *line, size_t len, size_t cell, size_t width, int clamp_tail, table_rendered_cell *out)
 {
     mdf_impl *impl;
     table_mem_sink mem;
     size_t s;
     size_t e;
-    size_t *widths;
-
-    memset(out, 0, sizeof(*out));
-    table_cell_bounds_clamped(line, len, cell, clamp_tail, &s, &e);
-    if (e <= s) {
-        out->buf = (char *)mdf_alloc(&((mdf_impl *)renderer->impl)->allocator, 1);
-        if (out->buf == NULL) {
-            return -1;
-        }
-        out->buf[0] = '\0';
-        out->len = 0;
-        out->plain = (char *)mdf_alloc(&((mdf_impl *)renderer->impl)->allocator, 1);
-        if (out->plain == NULL) {
-            mdf_free_mem(&((mdf_impl *)renderer->impl)->allocator, out->buf, 1);
-            memset(out, 0, sizeof(*out));
-            return -1;
-        }
-        out->plain[0] = '\0';
-        out->plain_len = 0;
-        out->plain_cap = 1;
-        out->line_count = 1;
-        widths = (size_t *)mdf_alloc(&((mdf_impl *)renderer->impl)->allocator, sizeof(size_t));
-        if (widths == NULL) {
-            mdf_free_mem(&((mdf_impl *)renderer->impl)->allocator, out->buf, 1);
-            mdf_free_mem(&((mdf_impl *)renderer->impl)->allocator, out->plain, 1);
-            mdf_free_mem(&((mdf_impl *)renderer->impl)->allocator, widths, sizeof(size_t));
-            memset(out, 0, sizeof(*out));
-            return -1;
-        }
-        widths[0] = 0;
-        out->line_widths = widths;
-        out->lines = (table_text_line *)mdf_alloc(&((mdf_impl *)renderer->impl)->allocator, sizeof(table_text_line));
-        if (out->lines == NULL) {
-            table_rendered_cell_destroy(&((mdf_impl *)renderer->impl)->allocator, out);
-            return -1;
-        }
-        memset(out->lines, 0, sizeof(table_text_line));
-        out->line_cap = 1;
-        return 0;
-    }
 
     impl = (mdf_impl *)renderer->impl;
-    if (table_render_cell_markdown_to_ansi(impl, line + s, e - s, impl->opts.osc8, &mem) != 0) {
-        return -1;
+    memset(out, 0, sizeof(*out));
+    table_cell_bounds_clamped(line, len, cell, clamp_tail, &s, &e);
+    if (e > s) {
+        if (table_render_cell_markdown_to_ansi(impl, line + s, e - s, len - s, impl->opts.osc8, &mem) != 0)
+            return -1;
+        if (mem.len && memchr(mem.buf, '\n', mem.len) &&
+            table_normalize_ansi_lines(&impl->allocator, &mem.buf, &mem.len, &mem.cap) != 0) {
+            table_mem_sink_release(&mem);
+            return -1;
+        }
+        out->buf = mem.buf;
+        out->len = mem.len;
+        out->cap = mem.cap;
+        if (table_parse_styled_cell(&impl->allocator, out) != 0) goto fail;
     }
-    if (table_normalize_ansi_lines(&impl->allocator, &mem.buf, &mem.len) != 0) {
-        table_mem_sink_release(&mem);
-        return -1;
-    }
-    out->buf = mem.buf;
-    out->len = mem.len;
-    if (table_parse_styled_cell(&impl->allocator, out) != 0) {
-        table_rendered_cell_destroy(&impl->allocator, out);
-        return -1;
-    }
-    if (table_wrap_styled_cell(&impl->allocator, out, width) != 0) {
-        table_rendered_cell_destroy(&impl->allocator, out);
-        return -1;
-    }
-    widths = (size_t *)mdf_alloc(&impl->allocator, out->line_count * sizeof(size_t));
-    if (widths == NULL) {
-        table_rendered_cell_destroy(&impl->allocator, out);
-        return -1;
-    }
-    for (e = 0; e < out->line_count; e++) {
-        widths[e] = out->lines[e].width;
-    }
-    out->line_widths = widths;
+    if (table_wrap_styled_cell(&impl->allocator, out, width) != 0) goto fail;
     return 0;
+fail:
+    table_rendered_cell_destroy(&impl->allocator, out);
+    return -1;
 }
 
 static void table_html_apply_quote_text(mdf_impl *impl, html_state *state)
@@ -2809,7 +2209,7 @@ static int table_render_cell_html(mdf_renderer *renderer, const char *line, size
     impl = (mdf_impl *)renderer->impl;
     save_boring = impl->opts.boring;
     impl->opts.boring = 0;
-    if (table_render_cell_markdown_to_ansi(impl, line + s, e - s, 1, &mem) != 0) {
+    if (table_render_cell_markdown_to_ansi(impl, line + s, e - s, len - s, 1, &mem) != 0) {
         impl->opts.boring = save_boring;
         return -1;
     }
@@ -2848,11 +2248,11 @@ static int table_render_cell_metrics(mdf_renderer *renderer, const char *line, s
     }
     max_width = 1;
     for (i = 0; i < rendered.line_count; i++) {
-        if (rendered.line_widths[i] > max_width) {
-            max_width = rendered.line_widths[i];
+        if (rendered.lines[i].width > max_width) {
+            max_width = rendered.lines[i].width;
         }
     }
-    max_word = table_visible_word_min_width_ansi(rendered.plain, rendered.plain_len);
+    max_word = table_measure_word_widths(&rendered, NULL);
     min_break = table_rendered_cell_break_min_width(&rendered);
     table_rendered_cell_destroy(&impl->allocator, &rendered);
     *natural = max_width;
@@ -2861,65 +2261,81 @@ static int table_render_cell_metrics(mdf_renderer *renderer, const char *line, s
     return 0;
 }
 
-static int table_render_cell_split_cost(mdf_renderer *renderer, const char *line, size_t len, size_t cell, size_t width, int *out_cost)
+static int table_count_cell_words(mdf_renderer *renderer, const char *line, size_t len, size_t cell,
+                                  table_word_histogram *histogram)
 {
-    mdf_impl *impl;
     table_rendered_cell rendered;
-    size_t *word_widths;
-    size_t word_count;
-    size_t word_cap;
-    size_t i;
-    int cost;
 
-    impl = (mdf_impl *)renderer->impl;
     if (table_render_cell_ansi(renderer, line, len, cell, 0, 0, &rendered) != 0) {
         return -1;
     }
-    word_widths = NULL;
-    word_count = 0;
-    word_cap = 0;
-    if (table_collect_word_widths_ansi(&impl->allocator, rendered.plain, rendered.plain_len, &word_widths, &word_count, &word_cap) != 0) {
-        table_rendered_cell_destroy(&impl->allocator, &rendered);
-        return -1;
-    }
-    cost = 0;
-    for (i = 0; i < word_count; i++) {
-        if (word_widths[i] > width) {
-            size_t overflow;
-
-            overflow = word_widths[i] - width;
-            cost += 1000 + (int)(overflow * overflow);
-        }
-    }
-    mdf_free_mem(&impl->allocator, word_widths, word_cap * sizeof(word_widths[0]));
-    table_rendered_cell_destroy(&impl->allocator, &rendered);
-    *out_cost = cost;
+    table_measure_word_widths(&rendered, histogram);
+    table_rendered_cell_destroy(&((mdf_impl *)renderer->impl)->allocator, &rendered);
     return 0;
 }
 
-static int table_allocate_constrained_widths(table_filter *tf, mdf_renderer *renderer, size_t *widths, const size_t *natural, const size_t *break_mins, size_t cols, int max_width)
+static int table_column_split_costs(table_filter *tf, mdf_renderer *renderer,
+                                    size_t col, uint64_t *costs, size_t limit)
 {
+    table_word_histogram histogram;
+    size_t i;
+
+    /* Wider words already overflow at the widest reachable candidate. */
+    memset(&histogram, 0, sizeof(histogram));
+    histogram.counts = costs;
+    histogram.limit = limit;
+    if (tf->has_header &&
+        table_count_cell_words(renderer, tf->header, tf->header_len, col, &histogram) != 0) {
+        return -1;
+    }
+    for (i = 0; i < tf->rows_len; i++) {
+        if (table_count_cell_words(renderer, tf->rows[i].data, tf->rows[i].len, col, &histogram) != 0) {
+            return -1;
+        }
+    }
+    for (i = limit; i > 0; i--) {
+        uint64_t entering;
+
+        entering = costs[i];
+        costs[i] = histogram.cost;
+        histogram.active += entering;
+        /* Narrowing by one increases each overflow square by 2x + 1 and
+         * incurs the fixed split penalty only for newly overflowing words. */
+        histogram.cost += 2 * histogram.overflow + histogram.active + 1000 * entering;
+        histogram.overflow += histogram.active;
+    }
+    return 0;
+}
+
+static int table_allocate_constrained_widths(table_filter *tf, mdf_renderer *renderer,
+                                             size_t *widths, const size_t *natural,
+                                             const size_t *preferred_mins, const size_t *break_mins,
+                                             int max_width)
+{
+    mdf_impl *impl;
+    uint64_t *costs[TABLE_MAX_COLUMNS];
+    size_t limits[TABLE_MAX_COLUMNS];
+    size_t cols;
     size_t i;
     size_t budget;
     size_t total;
     size_t remaining;
     size_t idx;
-    int best_reduction;
-    int best_current_cost;
-    int current_cost;
-    int next_cost;
-    int reduction;
+    uint64_t best_reduction;
+    uint64_t best_current_cost;
     size_t best_target;
+    int result;
 
+    impl = (mdf_impl *)renderer->impl;
+    cols = tf->cols;
     if (max_width <= 0 || cols == 0) {
         return 0;
     }
     for (i = 0; i < cols; i++) {
         widths[i] = break_mins[i] > 1 ? break_mins[i] : 1;
     }
-    budget = (size_t)max_width > table_wire_overhead(cols, ((mdf_impl *)renderer->impl)->opts.table_wire_mode) ?
-             (size_t)max_width - table_wire_overhead(cols, ((mdf_impl *)renderer->impl)->opts.table_wire_mode) :
-             0;
+    budget = table_wire_overhead(cols, impl->opts.table_wire_mode);
+    budget = (size_t)max_width > budget ? (size_t)max_width - budget : 0;
     total = 0;
     for (i = 0; i < cols; i++) {
         total += widths[i];
@@ -2927,21 +2343,35 @@ static int table_allocate_constrained_widths(table_filter *tf, mdf_renderer *ren
     if (budget <= total) {
         return 0;
     }
+    memset(costs, 0, sizeof(costs));
     remaining = budget - total;
+    result = -1;
+    for (i = 0; i < cols; i++) {
+        size_t bytes;
+
+        if (widths[i] >= preferred_mins[i]) continue;
+        limits[i] = widths[i] + remaining;
+        if (limits[i] > preferred_mins[i]) limits[i] = preferred_mins[i];
+        if (limits[i] >= SIZE_MAX / sizeof(costs[i][0])) goto done;
+        bytes = (limits[i] + 1) * sizeof(costs[i][0]);
+        costs[i] = (uint64_t *)mdf_alloc(&impl->allocator, bytes);
+        if (costs[i] == NULL) goto done;
+        memset(costs[i], 0, bytes);
+        if (table_column_split_costs(tf, renderer, i, costs[i], limits[i]) != 0) goto done;
+    }
     while (remaining > 0) {
         idx = cols;
         best_reduction = 0;
         best_current_cost = 0;
         for (i = 0; i < cols; i++) {
-            if (widths[i] >= natural[i]) {
+            uint64_t current_cost;
+            uint64_t reduction;
+
+            if (widths[i] >= natural[i] || widths[i] >= preferred_mins[i]) {
                 continue;
             }
-            current_cost = table_column_split_cost(tf, renderer, i, widths[i]);
-            next_cost = table_column_split_cost(tf, renderer, i, widths[i] + 1);
-            if (current_cost < 0 || next_cost < 0) {
-                return -1;
-            }
-            reduction = current_cost - next_cost;
+            current_cost = costs[i][widths[i]];
+            reduction = current_cost - costs[i][widths[i] + 1];
             if (reduction > 0 &&
                 (idx == cols || reduction > best_reduction ||
                  (reduction == best_reduction && current_cost > best_current_cost))) {
@@ -2965,7 +2395,14 @@ static int table_allocate_constrained_widths(table_filter *tf, mdf_renderer *ren
         widths[idx]++;
         remaining--;
     }
-    return 0;
+    result = 0;
+done:
+    for (i = 0; i < cols; i++) {
+        if (costs[i] != NULL) {
+            mdf_free_mem(&impl->allocator, costs[i], (limits[i] + 1) * sizeof(costs[i][0]));
+        }
+    }
+    return result;
 }
 
 static int table_write_repeat(mdf_impl *impl, mdf_sink *sink, const char *s, size_t n)
@@ -3066,32 +2503,52 @@ static table_wire_chars table_wire_chars_for(mdf_table_wire_mode wire)
     return chars;
 }
 
-static int table_render_prefix(mdf_impl *impl, mdf_sink *sink, size_t indent_prefix, size_t quote_content_indent, int quote_prefix)
+typedef struct table_line_layout {
+    size_t before_quotes;
+    size_t after_quotes;
+    int available;
+} table_line_layout;
+
+/* Keep the header's list ownership across resizes. Measure and print
+ * the same optional padding, reserving a column after the markers. */
+static table_line_layout table_plan_line(const mdf_impl *impl, const table_filter *tf)
 {
-    if (ansi_ensure_left_margin(impl, sink) != 0) {
-        return -1;
-    }
-    if (indent_prefix > 0 && !quote_prefix) {
-        if (table_write_repeat(impl, sink, " ", indent_prefix) != 0) {
-            return -1;
-        }
-    }
-    if (!quote_prefix) {
-        return 0;
-    }
-    if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, mdf_theme_quote(impl)) != 0) return -1;
-    if (mdf_emit_cstr(impl, sink, ">") != 0) return -1;
-    if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
-    if (mdf_emit_cstr(impl, sink, " ") != 0) return -1;
-    if (quote_content_indent > 0) {
-        if (table_write_repeat(impl, sink, " ", quote_content_indent) != 0) {
-            return -1;
-        }
-    }
-    return 0;
+    table_line_layout line;
+    int room;
+
+    line.before_quotes = tf->indent_prefix;
+    line.after_quotes = tf->quote_content_indent;
+    line.available = impl->opts.width;
+    if (line.available <= 0) return line;
+    room = line.available - impl->opts.margin_left - 2 * tf->quote_prefix - mdf_quote_gap_columns(impl);
+    if (room < 1) room = 1;
+    if (line.before_quotes >= (size_t)room) line.before_quotes = 0;
+    room -= (int)line.before_quotes;
+    if (line.after_quotes >= (size_t)room) line.after_quotes = 0;
+    line.available = room - (int)line.after_quotes;
+    return line;
 }
 
-static int table_render_border(mdf_impl *impl, mdf_allocator *allocator, mdf_sink *sink, const size_t *widths, size_t cols, int kind, size_t indent_prefix, size_t quote_content_indent, int quote_prefix)
+static int table_render_prefix(mdf_impl *impl, mdf_sink *sink, const table_filter *tf)
+{
+    table_line_layout line;
+    int depth;
+
+    if (ansi_ensure_left_margin(impl, sink) != 0) return -1;
+    if (!tf->indent_prefix && !tf->quote_prefix) return 0;
+    line = table_plan_line(impl, tf);
+    if (table_write_repeat(impl, sink, " ", line.before_quotes) != 0) return -1;
+    for (depth = 0; depth < tf->quote_prefix; depth++) {
+        if (table_write_repeat(impl, sink, " ", mdf_quote_gap(impl, depth)) != 0) return -1;
+        if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, mdf_theme_quote(impl)) != 0) return -1;
+        if (mdf_emit_cstr(impl, sink, ">") != 0) return -1;
+        if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
+        if (mdf_emit_cstr(impl, sink, " ") != 0) return -1;
+    }
+    return table_write_repeat(impl, sink, " ", line.after_quotes);
+}
+
+static int table_render_border(mdf_impl *impl, mdf_sink *sink, const table_filter *tf, int kind)
 {
     size_t i;
     const char *left;
@@ -3111,34 +2568,36 @@ static int table_render_border(mdf_impl *impl, mdf_allocator *allocator, mdf_sin
     mid = kind == 0 ? chars.top_mid : kind == 1 ? chars.mid_mid : chars.bottom_mid;
     right = kind == 0 ? chars.top_right : kind == 1 ? chars.mid_right : chars.bottom_right;
     horizontal = chars.horizontal;
-    if (table_render_prefix(impl, sink, indent_prefix, quote_content_indent, quote_prefix) != 0) return -1;
+    if (table_render_prefix(impl, sink, tf) != 0) return -1;
     if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, mdf_theme_table_wire(impl)) != 0) return -1;
     buf = NULL;
     len = 0;
     cap = 0;
-    if (table_buf_append(allocator, &buf, &len, &cap, left, strlen(left)) != 0) {
-        mdf_free_mem(allocator, buf, cap);
+    if (parser_buf_append(&impl->allocator, &buf, &len, &cap, left, strlen(left)) != 0) {
+        mdf_free_mem(&impl->allocator, buf, cap);
         return -1;
     }
-    for (i = 0; i < cols; i++) {
+    for (i = 0; i < tf->cols; i++) {
         size_t j;
+        const char *edge;
 
-        for (j = 0; j < widths[i] + 2; j++) {
-            if (table_buf_append(allocator, &buf, &len, &cap, horizontal, strlen(horizontal)) != 0) {
-                mdf_free_mem(allocator, buf, cap);
+        edge = i + 1 == tf->cols ? right : mid;
+        for (j = 0; j < tf->row_widths[i] + 2; j++) {
+            if (parser_buf_append(&impl->allocator, &buf, &len, &cap, horizontal, strlen(horizontal)) != 0) {
+                mdf_free_mem(&impl->allocator, buf, cap);
                 return -1;
             }
         }
-        if (table_buf_append(allocator, &buf, &len, &cap, i + 1 == cols ? right : mid, strlen(i + 1 == cols ? right : mid)) != 0) {
-            mdf_free_mem(allocator, buf, cap);
+        if (parser_buf_append(&impl->allocator, &buf, &len, &cap, edge, strlen(edge)) != 0) {
+            mdf_free_mem(&impl->allocator, buf, cap);
             return -1;
         }
     }
     if (mdf_emit_all(impl, sink, buf, len) != 0) {
-        mdf_free_mem(allocator, buf, cap);
+        mdf_free_mem(&impl->allocator, buf, cap);
         return -1;
     }
-    mdf_free_mem(allocator, buf, cap);
+    mdf_free_mem(&impl->allocator, buf, cap);
     if (MDF_ANSI_STYLED(impl) && mdf_emit_cstr(impl, sink, "\033[0m") != 0) return -1;
     if (mdf_emit_cstr(impl, sink, "\n") != 0) return -1;
     ansi_reset_line_output_state(impl);
@@ -3347,7 +2806,8 @@ static int table_piece_is_link_fallback_delim(mdf_impl *impl, const table_render
     return 0;
 }
 
-static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, table_rendered_cell *cells, const size_t *widths, const int *align, size_t cols, int header, size_t line_idx, size_t indent_prefix, size_t quote_content_indent, int quote_prefix)
+static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, const table_filter *tf,
+                                 table_rendered_cell *cells, int header, size_t line_idx)
 {
     size_t i;
     size_t w;
@@ -3367,10 +2827,10 @@ static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, table_rendered_
     char combo_styles[2][128];
     int combo_style_idx;
 
-    if (table_render_prefix(impl, sink, indent_prefix, quote_content_indent, quote_prefix) != 0) return -1;
+    if (table_render_prefix(impl, sink, tf) != 0) return -1;
     wire_style = mdf_theme_table_wire(impl);
     header_style = mdf_theme_table_header(impl);
-    quote_text_style = (MDF_ANSI_STYLED(impl) && quote_prefix) ? mdf_theme_quote_text(impl) : "";
+    quote_text_style = (MDF_ANSI_STYLED(impl) && tf->quote_prefix) ? mdf_theme_quote_text(impl) : "";
     wire_style_len = strlen(wire_style);
     header_style_len = strlen(header_style);
     quote_text_style_len = strlen(quote_text_style);
@@ -3379,7 +2839,7 @@ static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, table_rendered_
     current_style = NULL;
     current_len = 0;
     combo_style_idx = 0;
-    for (i = 0; i < cols; i++) {
+    for (i = 0; i < tf->cols; i++) {
         table_text_line *line;
         size_t j;
 
@@ -3387,15 +2847,15 @@ static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, table_rendered_
         w = 0;
         if (line_idx < cells[i].line_count) {
             line = &cells[i].lines[line_idx];
-            w = cells[i].line_widths[line_idx];
+            w = cells[i].lines[line_idx].width;
         }
-        pad = widths[i] > w ? widths[i] - w : 0;
+        pad = tf->row_widths[i] > w ? tf->row_widths[i] - w : 0;
         left = 0;
         right = pad;
-        if (align[i] == 1) {
+        if (tf->align[i] == 1) {
             left = pad;
             right = 0;
-        } else if (align[i] == 2) {
+        } else if (tf->align[i] == 2) {
             left = pad / 2;
             right = pad - left;
         }
@@ -3483,7 +2943,8 @@ static int table_render_row_line(mdf_impl *impl, mdf_sink *sink, table_rendered_
     return 0;
 }
 
-static int table_render_row(mdf_renderer *renderer, mdf_sink *sink, const char *line, size_t len, const size_t *widths, const int *align, size_t cols, int header, int clamp_tail, size_t indent_prefix, size_t quote_content_indent, int quote_prefix)
+static int table_render_row(mdf_renderer *renderer, mdf_sink *sink, const table_filter *tf,
+                            const char *line, size_t len, int header, int clamp_tail)
 {
     mdf_impl *impl;
     table_rendered_cell cells[TABLE_MAX_COLUMNS];
@@ -3494,8 +2955,8 @@ static int table_render_row(mdf_renderer *renderer, mdf_sink *sink, const char *
     memset(cells, 0, sizeof(cells));
 
     height = 1;
-    for (i = 0; i < cols; i++) {
-        if (table_render_cell_ansi(renderer, line, len, i, widths[i], clamp_tail && i + 1 == cols, &cells[i]) != 0) {
+    for (i = 0; i < tf->cols; i++) {
+        if (table_render_cell_ansi(renderer, line, len, i, tf->row_widths[i], clamp_tail && i + 1 == tf->cols, &cells[i]) != 0) {
             size_t j;
 
             for (j = 0; j < i; j++) {
@@ -3508,47 +2969,25 @@ static int table_render_row(mdf_renderer *renderer, mdf_sink *sink, const char *
         }
     }
     for (i = 0; i < height; i++) {
-        if (table_render_row_line(impl, sink, cells, widths, align, cols, header, i, indent_prefix, quote_content_indent, quote_prefix) != 0) {
+        if (table_render_row_line(impl, sink, tf, cells, header, i) != 0) {
             size_t j;
 
-            for (j = 0; j < cols; j++) {
+            for (j = 0; j < tf->cols; j++) {
                 table_rendered_cell_destroy(&impl->allocator, &cells[j]);
             }
             return -1;
         }
     }
-    for (i = 0; i < cols; i++) {
+    for (i = 0; i < tf->cols; i++) {
         table_rendered_cell_destroy(&impl->allocator, &cells[i]);
     }
     return 0;
 }
 
-static int table_available_width(mdf_impl *impl, table_filter *tf)
-{
-    int prefix_width;
-
-    if (impl->opts.width <= 0) {
-        return impl->opts.width;
-    }
-    prefix_width = impl->opts.margin_left;
-    if (tf->quote_prefix) {
-        prefix_width += 2;
-        prefix_width += (int)tf->quote_content_indent;
-    } else {
-        prefix_width += (int)tf->indent_prefix;
-    }
-    if (prefix_width >= impl->opts.width) {
-        return 1;
-    }
-    return impl->opts.width - prefix_width;
-}
-
-static mdf_status table_compute_ansi_widths(table_filter *tf, mdf_renderer *renderer,
-                                            size_t *widths, size_t *natural_out,
-                                            size_t *preferred_mins_out,
-                                            size_t *break_mins_out)
+static mdf_status table_compute_ansi_widths(table_filter *tf, mdf_renderer *renderer, int streaming)
 {
     mdf_impl *impl;
+    size_t *widths;
     size_t natural[TABLE_MAX_COLUMNS];
     size_t preferred_mins[TABLE_MAX_COLUMNS];
     size_t break_mins[TABLE_MAX_COLUMNS];
@@ -3558,7 +2997,8 @@ static mdf_status table_compute_ansi_widths(table_filter *tf, mdf_renderer *rend
     int avail_width;
 
     impl = (mdf_impl *)renderer->impl;
-    memset(widths, 0, TABLE_MAX_COLUMNS * sizeof(widths[0]));
+    widths = tf->row_widths;
+    memset(widths, 0, sizeof(tf->row_widths));
     memset(natural, 0, sizeof(natural));
     memset(preferred_mins, 0, sizeof(preferred_mins));
     memset(break_mins, 0, sizeof(break_mins));
@@ -3573,7 +3013,7 @@ static mdf_status table_compute_ansi_widths(table_filter *tf, mdf_renderer *rend
             size_t min_w;
             size_t row_break_min;
 
-            if (table_render_cell_metrics(renderer, tf->rows[i], tf->row_lens[i], c, &w, &min_w, &row_break_min) != 0) {
+            if (table_render_cell_metrics(renderer, tf->rows[i].data, tf->rows[i].len, c, &w, &min_w, &row_break_min) != 0) {
                 return impl->word_error != MDF_OK ? impl->word_error : MDF_ERROR_NOMEM;
             }
             if (w > widths[c]) {
@@ -3594,19 +3034,19 @@ static mdf_status table_compute_ansi_widths(table_filter *tf, mdf_renderer *rend
             preferred_mins[c] = 1;
         }
     }
-    if (natural_out != NULL) {
-        memcpy(natural_out, natural, tf->cols * sizeof(natural[0]));
+    avail_width = table_plan_line(impl, tf).available;
+    if (streaming) {
+        size_t stride;
+
+        stride = tf->row_natural_widths_cap;
+        memcpy(tf->row_natural_widths, natural, tf->cols * sizeof(size_t));
+        memcpy(tf->row_natural_widths + stride, preferred_mins, tf->cols * sizeof(size_t));
+        memcpy(tf->row_natural_widths + 2 * stride, break_mins, tf->cols * sizeof(size_t));
+        tf->row_available_width = avail_width;
     }
-    if (preferred_mins_out != NULL) {
-        memcpy(preferred_mins_out, preferred_mins, tf->cols * sizeof(preferred_mins[0]));
-    }
-    if (break_mins_out != NULL) {
-        memcpy(break_mins_out, break_mins, tf->cols * sizeof(break_mins[0]));
-    }
-    avail_width = table_available_width(impl, tf);
     table_fit_widths(widths, preferred_mins, tf->cols, avail_width, impl->opts.table_wire_mode);
     if (avail_width > 0 && table_total_width(widths, tf->cols, impl->opts.table_wire_mode) > (size_t)avail_width) {
-        if (table_allocate_constrained_widths(tf, renderer, widths, natural, break_mins, tf->cols, avail_width) != 0) {
+        if (table_allocate_constrained_widths(tf, renderer, widths, natural, preferred_mins, break_mins, avail_width) != 0) {
             return impl->word_error != MDF_OK ? impl->word_error : MDF_ERROR_NOMEM;
         }
     }
@@ -3616,39 +3056,15 @@ static mdf_status table_compute_ansi_widths(table_filter *tf, mdf_renderer *rend
 static void table_finish_ansi_state(mdf_impl *impl)
 {
     impl->quote_open = 0;
-    impl->quote_wrap_active = 0;
+    impl->quote_wrap_active = ANSI_QUOTE_INACTIVE;
     impl->quote_prefix_indent = 0;
     ansi_reset_line_output_state(impl);
     mdf_word_clear(&impl->word);
     impl->pending_breaks = 1;
+    impl->suppress_list_hardbreak_space = impl->ansi_quoted_list != 0;
 }
 
-static mdf_status table_render_ansi(table_filter *tf, mdf_renderer *renderer, mdf_sink *sink)
-{
-    mdf_impl *impl;
-    size_t widths[TABLE_MAX_COLUMNS];
-    size_t i;
-    mdf_status st;
-
-    impl = (mdf_impl *)renderer->impl;
-    if (ansi_flush_pending_breaks(impl, sink) != 0) return MDF_ERROR_IO;
-    if (ansi_flush_pending_space(impl, sink) != 0) return MDF_ERROR_IO;
-    st = table_compute_ansi_widths(tf, renderer, widths, NULL, NULL, NULL);
-    if (st != MDF_OK) return st;
-    if (table_render_border(impl, &impl->allocator, sink, widths, tf->cols, 0, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
-    if (tf->has_header) {
-        if (table_render_row(renderer, sink, tf->header, tf->header_len, widths, tf->align, tf->cols, 1, 0, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
-        if (table_render_border(impl, &impl->allocator, sink, widths, tf->cols, 1, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
-    }
-    for (i = 0; i < tf->rows_len; i++) {
-        if (table_render_row(renderer, sink, tf->rows[i], tf->row_lens[i], widths, tf->align, tf->cols, 0, 0, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
-    }
-    if (table_render_border(impl, &impl->allocator, sink, widths, tf->cols, 2, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
-    table_finish_ansi_state(impl);
-    return MDF_OK;
-}
-
-static mdf_status table_render_ansi_row_open(table_filter *tf, mdf_renderer *renderer, mdf_sink *sink)
+static mdf_status table_render_ansi_row_open(table_filter *tf, mdf_renderer *renderer, mdf_sink *sink, int streaming)
 {
     mdf_impl *impl;
     size_t *next_widths;
@@ -3656,9 +3072,7 @@ static mdf_status table_render_ansi_row_open(table_filter *tf, mdf_renderer *ren
     mdf_status st;
 
     impl = (mdf_impl *)renderer->impl;
-    if (ansi_flush_pending_breaks(impl, sink) != 0) return MDF_ERROR_IO;
-    if (ansi_flush_pending_space(impl, sink) != 0) return MDF_ERROR_IO;
-    if (tf->row_natural_widths_cap < tf->cols) {
+    if (streaming && tf->row_natural_widths_cap < tf->cols) {
         next_widths = (size_t *)mdf_realloc_mem(tf->allocator, tf->row_natural_widths,
                                                 3 * tf->row_natural_widths_cap * sizeof(tf->row_natural_widths[0]),
                                                 3 * tf->cols * sizeof(tf->row_natural_widths[0]));
@@ -3666,19 +3080,15 @@ static mdf_status table_render_ansi_row_open(table_filter *tf, mdf_renderer *ren
         tf->row_natural_widths = next_widths;
         tf->row_natural_widths_cap = tf->cols;
     }
-    st = table_compute_ansi_widths(tf, renderer, tf->row_widths,
-                                   tf->row_natural_widths,
-                                   tf->row_natural_widths + tf->row_natural_widths_cap,
-                                   tf->row_natural_widths + 2 * tf->row_natural_widths_cap);
+    st = table_compute_ansi_widths(tf, renderer, streaming);
     if (st != MDF_OK) return st;
-    tf->row_available_width = table_available_width(impl, tf);
-    if (table_render_border(impl, &impl->allocator, sink, tf->row_widths, tf->cols, 0, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
+    if (table_render_border(impl, sink, tf, 0) != 0) return MDF_ERROR_IO;
     if (tf->has_header) {
-        if (table_render_row(renderer, sink, tf->header, tf->header_len, tf->row_widths, tf->align, tf->cols, 1, 0, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
-        if (table_render_border(impl, &impl->allocator, sink, tf->row_widths, tf->cols, 1, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
+        if (table_render_row(renderer, sink, tf, tf->header, tf->header_len, 1, 0) != 0) return MDF_ERROR_IO;
+        if (table_render_border(impl, sink, tf, 1) != 0) return MDF_ERROR_IO;
     }
     for (i = 0; i < tf->rows_len; i++) {
-        if (table_render_row(renderer, sink, tf->rows[i], tf->row_lens[i], tf->row_widths, tf->align, tf->cols, 0, 0, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) return MDF_ERROR_IO;
+        if (table_render_row(renderer, sink, tf, tf->rows[i].data, tf->rows[i].len, 0, 0) != 0) return MDF_ERROR_IO;
     }
     table_filter_clear_rows(tf);
     table_filter_clear_header(tf);
@@ -3692,7 +3102,7 @@ static void table_reflow_ansi_row_geometry(table_filter *tf, mdf_renderer *rende
     int available_width;
 
     impl = (mdf_impl *)renderer->impl;
-    available_width = table_available_width(impl, tf);
+    available_width = table_plan_line(impl, tf).available;
     if (available_width == tf->row_available_width) {
         return;
     }
@@ -3717,7 +3127,7 @@ static void table_reflow_ansi_row_geometry(table_filter *tf, mdf_renderer *rende
 static mdf_status table_render_ansi_row_continue(table_filter *tf, mdf_renderer *renderer, mdf_sink *sink, const char *row, size_t row_len)
 {
     table_reflow_ansi_row_geometry(tf, renderer);
-    if (table_render_row(renderer, sink, row, row_len, tf->row_widths, tf->align, tf->cols, 0, !tf->has_header && !tf->truncated_columns, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) {
+    if (table_render_row(renderer, sink, tf, row, row_len, 0, !tf->has_header && !tf->truncated_columns) != 0) {
         return MDF_ERROR_IO;
     }
     return MDF_OK;
@@ -3728,11 +3138,15 @@ static mdf_status table_render_ansi_row_finish(table_filter *tf, mdf_renderer *r
     mdf_impl *impl;
 
     impl = (mdf_impl *)renderer->impl;
-    if (!tf->row_streaming) {
-        return table_render_ansi(tf, renderer, sink);
+    if (tf->row_streaming) {
+        table_reflow_ansi_row_geometry(tf, renderer);
+    } else {
+        mdf_status st;
+
+        st = table_render_ansi_row_open(tf, renderer, sink, 0);
+        if (st != MDF_OK) return st;
     }
-    table_reflow_ansi_row_geometry(tf, renderer);
-    if (table_render_border(impl, &impl->allocator, sink, tf->row_widths, tf->cols, 2, tf->indent_prefix, tf->quote_content_indent, tf->quote_prefix) != 0) {
+    if (table_render_border(impl, sink, tf, 2) != 0) {
         return MDF_ERROR_IO;
     }
     table_finish_ansi_state(impl);
@@ -3773,7 +3187,11 @@ static int table_render_html_spaces(table_filter *tf, mdf_impl *impl, mdf_sink *
 
 static int table_render_html_prefix(table_filter *tf, mdf_impl *impl, mdf_sink *sink)
 {
-    if (tf->quote_prefix) {
+    int depth;
+
+    if (tf->indent_prefix && table_render_html_spaces(tf, impl, sink, tf->indent_prefix) != 0) return -1;
+    for (depth = 0; depth < tf->quote_prefix; depth++) {
+        if (table_render_html_spaces(tf, impl, sink, mdf_quote_gap(impl, depth)) != 0) return -1;
         if (impl->opts.boring) {
             if (mdf_write_cstr(sink, "<span style=\"color:rgb(0,0,0);\">&gt;</span>") != 0) return -1;
             if (mdf_write_cstr(sink, "<span style=\"color:rgb(0,0,0);\"> </span>") != 0) return -1;
@@ -3787,10 +3205,8 @@ static int table_render_html_prefix(table_filter *tf, mdf_impl *impl, mdf_sink *
                 mdf_write_cstr(sink, ");\">&gt;</span>") != 0) return -1;
             if (mdf_write_cstr(sink, "<span style=\"color:rgb(220,220,220);\"> </span>") != 0) return -1;
         }
-        if (table_render_html_spaces(tf, impl, sink, tf->quote_content_indent) != 0) return -1;
-    } else if (tf->indent_prefix > 0) {
-        if (table_render_html_spaces(tf, impl, sink, tf->indent_prefix) != 0) return -1;
     }
+    if (tf->quote_content_indent && table_render_html_spaces(tf, impl, sink, tf->quote_content_indent) != 0) return -1;
     if (mdf_write_cstr(sink, "</span>") != 0) return -1;
     return 0;
 }
@@ -3862,18 +3278,22 @@ static int table_render_html_row(table_filter *tf, mdf_renderer *renderer, mdf_s
     return 0;
 }
 
-static mdf_status table_render_html_row_open(table_filter *tf, mdf_renderer *renderer, mdf_sink *sink)
+static mdf_status table_finish_text(mdf_renderer *renderer, mdf_sink *sink)
 {
     mdf_impl *impl;
-    html_state *state;
     html_bridge_sink bridge;
     mdf_sink bridge_sink;
     int save_width;
     int save_osc8;
     int save_boring;
-    size_t i;
+    int failed;
 
     impl = (mdf_impl *)renderer->impl;
+    if (impl->format == MDF_FORMAT_ANSI) {
+        if (ansi_flush_pending_breaks(impl, sink) != 0 || ansi_flush_pending_space(impl, sink) != 0)
+            return MDF_ERROR_IO;
+        return MDF_OK;
+    }
     if (html_start(renderer, sink) != 0) {
         return MDF_ERROR_IO;
     }
@@ -3888,27 +3308,14 @@ static mdf_status table_render_html_row_open(table_filter *tf, mdf_renderer *ren
     impl->opts.width = 0;
     impl->opts.osc8 = 1;
     impl->opts.boring = 0;
-    if (ansi_flush_pending_breaks(impl, &bridge_sink) != 0) {
-        impl->opts.width = save_width;
-        impl->opts.osc8 = save_osc8;
-        impl->opts.boring = save_boring;
-        return MDF_ERROR_IO;
-    }
-    if (impl->ansi_col > 0 || impl->ansi_pending_space || impl->word.len > 0) {
-        if (ansi_write_newline(impl, &bridge_sink) != 0) {
-            impl->opts.width = save_width;
-            impl->opts.osc8 = save_osc8;
-            impl->opts.boring = save_boring;
-            return MDF_ERROR_IO;
-        }
-    }
+    failed = ansi_flush_pending_breaks(impl, &bridge_sink);
+    if (!failed && (impl->ansi_col > 0 || impl->ansi_pending_space || impl->word.len > 0))
+        failed = ansi_write_newline(impl, &bridge_sink);
     impl->opts.width = save_width;
     impl->opts.osc8 = save_osc8;
     impl->opts.boring = save_boring;
-    state = html_state_get(impl);
-    if (state == NULL) {
-        return MDF_ERROR_NOMEM;
-    }
+    if (failed) return MDF_ERROR_IO;
+    if (html_state_get(impl) == NULL) return MDF_ERROR_NOMEM;
     if (html_flush_pending_lines(renderer, sink, 0, '\0') != 0) {
         return MDF_ERROR_IO;
     }
@@ -3916,6 +3323,15 @@ static mdf_status table_render_html_row_open(table_filter *tf, mdf_renderer *ren
         if (mdf_write_cstr(sink, "\n") != 0) return MDF_ERROR_IO;
         impl->html_footer_needs_newline = 0;
     }
+    return MDF_OK;
+}
+
+static mdf_status table_render_html_row_open(table_filter *tf, mdf_renderer *renderer, mdf_sink *sink)
+{
+    mdf_impl *impl;
+    size_t i;
+
+    impl = (mdf_impl *)renderer->impl;
     if (tf->quote_prefix || tf->indent_prefix > 0) {
         if (table_html_write_grouped(&impl->allocator,
                                      sink,
@@ -3950,7 +3366,7 @@ static mdf_status table_render_html_row_open(table_filter *tf, mdf_renderer *ren
     }
     if (mdf_write_cstr(sink, "<tbody>") != 0) return MDF_ERROR_IO;
     for (i = 0; i < tf->rows_len; i++) {
-        if (table_render_html_row(tf, renderer, sink, tf->rows[i], tf->row_lens[i], 0) != 0) return MDF_ERROR_IO;
+        if (table_render_html_row(tf, renderer, sink, tf->rows[i].data, tf->rows[i].len, 0) != 0) return MDF_ERROR_IO;
     }
     table_filter_clear_rows(tf);
     table_filter_clear_header(tf);
@@ -3958,8 +3374,7 @@ static mdf_status table_render_html_row_open(table_filter *tf, mdf_renderer *ren
     return MDF_OK;
 }
 
-static mdf_status table_render_html_row_finish(table_filter *tf, mdf_parser_impl *parser_impl,
-                                              mdf_renderer *renderer, mdf_sink *sink, int followed_by_content)
+static mdf_status table_render_html_row_finish(table_filter *tf, mdf_renderer *renderer, mdf_sink *sink, int followed_by_content)
 {
     mdf_impl *impl;
 
@@ -3969,17 +3384,12 @@ static mdf_status table_render_html_row_finish(table_filter *tf, mdf_parser_impl
         if (mdf_write_cstr(sink, "</table>\n") != 0) return MDF_ERROR_IO;
         if (mdf_write_cstr(sink, "</div>") != 0) return MDF_ERROR_IO;
         if (!followed_by_content && mdf_write_cstr(sink, "\n") != 0) return MDF_ERROR_IO;
-        if (tf->quote_prefix) {
-            parser_impl->prev_quote_depth = 0;
-            parser_impl->prev_quote_line_text = 0;
-            parser_impl->pending_quoted_list_blank_depth = 0;
-        }
     } else {
         if (mdf_write_cstr(sink, "</table>\n") != 0) return MDF_ERROR_IO;
         impl->html_footer_needs_newline = followed_by_content ? 0 : 1;
     }
     impl->quote_open = 0;
-    impl->quote_wrap_active = 0;
+    impl->quote_wrap_active = ANSI_QUOTE_INACTIVE;
     impl->quote_prefix_indent = 0;
     ansi_reset_line_output_state(impl);
     mdf_word_clear(&impl->word);
@@ -4004,80 +3414,129 @@ static mdf_status table_filter_replay_line(parse_state *ps, mdf_parser_impl *imp
     return MDF_OK;
 }
 
-static mdf_status table_filter_flush_before_render(table_filter *tf, parse_state *ps, mdf_parser_impl *parser_impl, mdf_renderer *renderer, mdf_sink *sink)
+/* An inner block keeps the owning item's numbering and hanging indent
+ * together. Ending the item here would also reset the next paragraph. */
+static void enter_list_block(mdf_parser_impl *impl, mdf_renderer *renderer, const mdf_list_level *list)
 {
-    mdf_status st;
+    if (mdf_renderer_is_builtin(renderer)) {
+        mdf_impl *render;
 
-    if (parser_impl->pending_list_blank_breaks > 0) {
-        st = flush_pending_list_blank_breaks(parser_impl, renderer, sink);
-        if (st != MDF_OK) return st;
+        render = (mdf_impl *)renderer->impl;
+        render->in_paragraph = 0;
+        /* A blank quote line closes the item before its block resumes.
+         * Count that separator just like a blank inside an open list. */
+        if (impl->list_boundary == LIST_CLOSED && list->quote_depth && impl->prev_quote_depth == list->quote_depth)
+            render->list_blank_covered = 1;
+        render->list_item_open = 1;
+        render->ansi_wrap_indent = list->padding;
+        render->wrap_list_depth = list->quote_depth;
     }
-    if (parser_impl->pending_bare_quote_blank_depth > 0) {
-        st = flush_pending_bare_quote_blank(ps, parser_impl, renderer, sink, tf->quote_prefix ? 1 : 0);
-        if (st != MDF_OK) return st;
-    }
-    st = flush_pending_list_item_end(parser_impl, renderer, sink);
-    if (st != MDF_OK) return st;
-    return MDF_OK;
+    impl->list_stack_len = (size_t)(list - impl->list_stack);
+    if (impl->list_boundary != LIST_HARD_BREAK) impl->list_boundary = LIST_BLOCK_BREAK;
 }
 
-static mdf_status table_filter_start_rows(table_filter *tf, parse_state *ps, mdf_parser_impl *parser_impl,
-                                         mdf_renderer *renderer, mdf_sink *sink)
+static mdf_status finish_block_paragraph(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
+{
+    if (!ps->pending_soft_space && !impl->prev_quote_line_text) return MDF_OK;
+    impl->prev_quote_line_text = 0;
+    ps->pending_soft_space = 0;
+    return render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
+}
+
+/* Reserve each marker, its separator and a content column before
+ * spending any width on an optional list indent. */
+static size_t fitting_padding(mdf_renderer *renderer, int depth, size_t indent)
+{
+    mdf_impl *render;
+
+    if (!indent || !mdf_renderer_is_builtin(renderer)) return indent;
+    render = (mdf_impl *)renderer->impl;
+    if (render->format == MDF_FORMAT_ANSI && render->opts.width > 0 &&
+        (size_t)depth * 2 + indent + render->opts.margin_left >= (size_t)render->opts.width)
+        return 0;
+    return indent;
+}
+
+/* Only the innermost list at each depth contributes a hanging indent.
+ * Both the opening line and repeated code prefixes use that same stack. */
+static size_t set_quote_gaps(mdf_parser_impl *impl, mdf_renderer *renderer, int depth)
+{
+    size_t i;
+    size_t total;
+    mdf_impl *render;
+
+    render = mdf_renderer_is_builtin(renderer) ? (mdf_impl *)renderer->impl : NULL;
+    if (render) render->quote_gaps = 0;
+    total = 0;
+    for (i = 1; i <= impl->list_stack_len; i++) {
+        const mdf_list_level *level;
+
+        level = &impl->list_stack[i];
+        if (level->quote_depth >= depth) break;
+        if (level->quote_depth && (i == impl->list_stack_len || level->quote_depth != level[1].quote_depth)) {
+            if (render) {
+                render->quote_gap_depth[render->quote_gaps] = level->quote_depth;
+                render->quote_gap_width[render->quote_gaps++] = level->padding;
+            }
+            total += level->padding;
+        }
+    }
+    if (!render) return total;
+    render->quote_gap_cols = (int)total;
+    render->quote_gap_min_width = total ? 2 * depth + (int)total + list_container(impl, 0, SIZE_MAX)->padding + 1 : 0;
+    return mdf_quote_gap_columns(render);
+}
+
+/* The second matching row confirms a block, independently of when
+ * table layout will be ready. End the text once, retaining its owner. */
+static mdf_status table_filter_begin(table_filter *tf, parse_state *ps, mdf_parser_impl *impl,
+                                     mdf_renderer *renderer, mdf_sink *sink)
+{
+    mdf_status st;
+    int blank;
+
+    blank = impl->list_boundary == LIST_BLANK_PENDING;
+    st = flush_pending_list_item_end(impl, renderer, sink);
+    if (st != MDF_OK) return st;
+    if (blank) {
+        st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
+        if (st != MDF_OK) return st;
+    }
+    if (impl->pending_quote_blank_depth > 0) {
+        st = flush_pending_quote_blank(ps, impl, renderer, sink, tf->quote_prefix);
+        if (st != MDF_OK) return st;
+    }
+    st = finish_block_paragraph(ps, impl, renderer, sink);
+    if (st != MDF_OK) return st;
+    /* A confirmed table ends any lazy paragraph continuation, even
+     * when its own header has no quote markers. */
+    impl->prev_quote_depth = 0;
+    if (tf->list_depth) enter_list_block(impl, renderer, impl->list_stack + tf->list_depth);
+    else impl->list_stack_len = ps->quote_parent;
+    st = table_finish_text(renderer, sink);
+    if (st == MDF_OK) set_quote_gaps(impl, renderer, tf->quote_prefix);
+    return st;
+}
+
+static mdf_status table_filter_start_rows(table_filter *tf, mdf_renderer *renderer, mdf_sink *sink)
 {
     mdf_impl *impl;
-    mdf_status st;
 
     impl = (mdf_impl *)renderer->impl;
-    st = table_filter_flush_before_render(tf, ps, parser_impl, renderer, sink);
-    if (st != MDF_OK) return st;
     if (impl->format == MDF_FORMAT_ANSI) {
-        return table_render_ansi_row_open(tf, renderer, sink);
+        return table_render_ansi_row_open(tf, renderer, sink, 1);
     }
     return table_render_html_row_open(tf, renderer, sink);
 }
 
-/* Commit only completed rows. The current input line stays untouched so it can
- * finish through the same open table, without replaying any emitted bytes. */
-static mdf_status table_filter_prepare_retention(table_filter *tf, parse_state *ps, mdf_parser_impl *parser_impl,
-                                                mdf_renderer *renderer, mdf_sink *sink, size_t extra, int adding_row)
-{
-    mdf_status st;
-
-    if (adding_row && tf->row_streaming) return MDF_OK;
-    if (tf->state == 3 && !tf->row_streaming &&
-        (extra > MDF_MAX_RETAINED_CONSTRUCT_BYTES - tf->retained_bytes ||
-         (adding_row && tf->rows_len == TABLE_MAX_RETAINED_ROWS))) {
-        st = table_filter_start_rows(tf, ps, parser_impl, renderer, sink);
-        if (st != MDF_OK) return st;
-        /* The completed current row is now emitted directly, without a copy. */
-        if (adding_row) return MDF_OK;
-    }
-    if (extra > MDF_MAX_RETAINED_CONSTRUCT_BYTES - tf->retained_bytes) {
-        tf->retention_limit_exceeded = 1;
-        return MDF_ERROR_NOMEM;
-    }
-    return MDF_OK;
-}
-
-static mdf_status table_filter_render(table_filter *tf, parse_state *ps, mdf_parser_impl *parser_impl, mdf_renderer *renderer, mdf_sink *sink, int followed_by_content)
+static mdf_status table_filter_render(table_filter *tf, mdf_renderer *renderer, mdf_sink *sink, int followed_by_content)
 {
     mdf_impl *impl;
     mdf_status st;
 
     impl = (mdf_impl *)renderer->impl;
-    st = table_filter_flush_before_render(tf, ps, parser_impl, renderer, sink);
-    if (st != MDF_OK) return st;
     if (impl->format == MDF_FORMAT_ANSI) {
-        if (tf->quote_prefix) {
-            parser_impl->prev_quote_depth = 0;
-            parser_impl->prev_quote_line_text = 0;
-            parser_impl->pending_quoted_list_blank_depth = 0;
-        }
-        if (tf->row_streaming || impl->opts.table_buffer_mode == MDF_TABLE_BUFFER_ROW) {
-            st = table_render_ansi_row_finish(tf, renderer, sink);
-        } else {
-            st = table_render_ansi(tf, renderer, sink);
-        }
+        st = table_render_ansi_row_finish(tf, renderer, sink);
         if (st == MDF_OK && followed_by_content) {
             impl->pending_breaks = 0;
         }
@@ -4088,7 +3547,7 @@ static mdf_status table_filter_render(table_filter *tf, parse_state *ps, mdf_par
             st = table_render_html_row_open(tf, renderer, sink);
             if (st != MDF_OK) return st;
         }
-        return table_render_html_row_finish(tf, parser_impl, renderer, sink, followed_by_content);
+        return table_render_html_row_finish(tf, renderer, sink, followed_by_content);
     }
     return MDF_ERROR_PARSE;
 }
@@ -4106,512 +3565,566 @@ static void table_filter_reset_candidate(table_filter *tf)
     tf->row_streaming = 0;
     memset(tf->row_widths, 0, sizeof(tf->row_widths));
     tf->state = 0;
-    table_filter_reset_line(tf);
 }
 
-static size_t table_leading_space_prefix(const char *line, size_t len)
+/* Use the same tab stops to recognize both delimiters and to strip
+ * structural indentation. Return the number of source bytes consumed. */
+static size_t mdf_indent_bytes(const char *s, size_t len, size_t limit, size_t *cols)
 {
     size_t i;
+    size_t width;
 
-    i = 0;
-    while (i < len && line[i] == ' ') {
-        i++;
+    width = 0;
+    for (i = 0; i < len && width < limit; i++) {
+        if (s[i] == ' ') width++;
+        else if (s[i] == '\t') width += 4 - width % 4;
+        else break;
     }
+    if (cols) *cols = width;
     return i;
 }
 
-static size_t table_skip_quote_prefixes(const char *line, size_t len)
+/* Opening and closing ticks allow at most three extra spaces.
+ * A list continuation contributes its indent at just one quote depth. */
+static int mdf_fence_indent_allowed(size_t spaces, size_t list_indent)
 {
-    size_t i;
-
-    i = 0;
-    for (;;) {
-        while (i < len && line[i] == ' ') {
-            i++;
-        }
-        if (i >= len || line[i] != '>') {
-            break;
-        }
-        i++;
-        if (i < len && line[i] == ' ') {
-            i++;
-        }
-    }
-    return i;
+    return spaces < 4 || (spaces >= list_indent && spaces - list_indent < 4);
 }
 
-static size_t chart_skip_container_prefixes(const char *line, size_t len)
-{
-    return table_skip_quote_prefixes(line, len);
-}
-
-static int chart_fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *out_start)
+static int fence_content_start(mdf_parser_impl *impl, parse_state *ps, size_t *out_start)
 {
     size_t i;
     size_t spaces;
-    int quoted;
 
-    i = 0;
-    quoted = 0;
-    for (;;) {
-        spaces = 0;
-        while (i < ps->prefix_len && ps->prefix[i] == ' ') {
-            spaces++;
-            i++;
-        }
-        if (i < ps->prefix_len && ps->prefix[i] == '>') {
-            if (spaces >= 4) {
-                return -1;
-            }
-            quoted = 1;
-            i++;
-            if (i < ps->prefix_len && ps->prefix[i] == ' ') {
-                i++;
-            }
-            continue;
-        }
-        break;
+    i = mdf_indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, &spaces);
+    if (spaces >= 4) {
+        size_t indent;
+
+        indent = list_container(impl, ps->fence_quotes, SIZE_MAX)->content;
+        if (spaces < indent && i == ps->prefix_len) return 0;
+        if (!mdf_fence_indent_allowed(spaces, indent)) return -1;
     }
-    if (quoted) {
-        if (spaces >= 4) {
-            return -1;
-        }
-    } else if (impl->list_visual_continuation_indent > 0 &&
-               spaces >= impl->list_visual_continuation_indent) {
-        if (spaces - impl->list_visual_continuation_indent >= 4) {
-            return -1;
-        }
-    } else if (spaces >= 4) {
-        return -1;
-    }
+    if (i == ps->prefix_len) return 0;
+    /* Code and chart fences consume the same markers, one at a time.
+     * Beyond the opening depth, a greater-than sign belongs to data. */
+    if (ps->fence_quotes < impl->fence_quote_depth) return ps->prefix[i] == '>' ? 0 : -1;
     *out_start = i;
-    return i < ps->prefix_len ? 1 : 0;
-}
-
-static int chart_prefix_is_closing_fence_line(mdf_parser_impl *impl, parse_state *ps)
-{
-    size_t start;
-    size_t i;
-
-    if (chart_fence_content_start(impl, ps, &start) <= 0) {
-        return 0;
-    }
-    i = start;
-    while (i < ps->prefix_len && ps->prefix[i] == '`') {
-        i++;
-    }
-    if (i - start < 3) {
-        return 0;
-    }
-    for (; i < ps->prefix_len; i++) {
-        if (ps->prefix[i] != ' ' && ps->prefix[i] != '\t') {
-            return 0;
-        }
-    }
     return 1;
 }
 
-static int chart_prefix_is_partial_fence(mdf_parser_impl *impl, parse_state *ps)
+static mdf_status fence_tail_error(mdf_parser_impl *impl)
 {
-    size_t start;
-    size_t content_len;
-
-    switch (chart_fence_content_start(impl, ps, &start)) {
-    case 0:
-        return 1;
-    case 1:
-        break;
-    default:
-        return 0;
-    }
-    content_len = ps->prefix_len - start;
-    return ps->prefix[start] == '`' && content_len < 3;
+    close_fence_tail(impl);
+    strcpy(impl->error, "unable to store or replay closing fence padding");
+    return MDF_ERROR_IO;
 }
 
-static int chart_fence_start_matches(mdf_parser_impl *impl, parse_state *ps)
+static mdf_status retain_fence_byte(parse_state *ps, mdf_parser_impl *impl, char c)
 {
-    size_t start;
-    size_t leading;
-    size_t content_len;
+    if (ps->prefix_len < sizeof(ps->prefix)) {
+        ps->prefix[ps->prefix_len++] = c;
+        return MDF_OK;
+    }
+    /* Only backticks, spaces and tabs reach this probe. Each stored byte
+     * holds a two-bit symbol and a six-bit run length minus one. The final
+     * run stays in the counter until a different byte requires replay. */
+    if (ps->fence_tail_len > 0 && c != ps->fence_tail_byte) {
+        int symbol;
+        size_t count;
 
-    start = chart_skip_container_prefixes(ps->prefix, ps->prefix_len);
-    if (start >= ps->prefix_len) {
-        return 0;
-    }
-    leading = table_leading_space_prefix(ps->prefix, ps->prefix_len);
-    if (start == leading &&
-        leading >= 4 &&
-        impl->list_visual_continuation_indent == 0 &&
-        impl->prev_quote_depth == 0 &&
-        ps->pending_quote_depth == 0 &&
-        ps->quote_depth == 0) {
-        return 0;
-    }
-    content_len = ps->prefix_len - start;
-    if (content_len > 3) {
-        content_len = 3;
-    }
-    return memcmp(ps->prefix + start, "```", content_len) == 0 &&
-           ps->prefix_len - start >= 3;
-}
-
-static int chart_fence_start_is_partial(parse_state *ps)
-{
-    size_t start;
-    size_t content_len;
-
-    start = chart_skip_container_prefixes(ps->prefix, ps->prefix_len);
-    if (start >= ps->prefix_len) {
-        return 0;
-    }
-    content_len = ps->prefix_len - start;
-    return content_len < 3 &&
-           memcmp(ps->prefix + start, "```", content_len) == 0;
-}
-
-static size_t table_count_cells(const char *line, size_t len);
-
-static int table_has_pipe_byte(const char *line, size_t len)
-{
-    size_t i;
-
-    for (i = 0; i < len; i++) {
-        if (line[i] == '|') {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static int table_prefix_allows_candidate(mdf_parser_impl *impl, const char *line, size_t len)
-{
-    size_t base_indent;
-    size_t after_quote;
-
-    base_indent = table_leading_space_prefix(line, len);
-    after_quote = table_skip_quote_prefixes(line, len);
-    if (after_quote > base_indent) {
-        return 1;
-    }
-    if (impl->list_visual_continuation_indent > 0) {
-        return 1;
-    }
-    return base_indent < 4;
-}
-
-static int table_line_still_prefix_prelude(mdf_parser_impl *impl, const char *line, size_t len)
-{
-    size_t start;
-
-    start = table_skip_quote_prefixes(line, len);
-    if (!table_prefix_allows_candidate(impl, line, len)) {
-        return 0;
-    }
-    while (start < len && (line[start] == ' ' || line[start] == '\t')) {
-        start++;
-    }
-    return start >= len;
-}
-
-static int table_should_start_candidate(mdf_parser_impl *impl, const char *line, size_t len)
-{
-    size_t start;
-
-    start = table_skip_quote_prefixes(line, len);
-    if (start >= len) {
-        return 0;
-    }
-    if (!table_prefix_allows_candidate(impl, line, len)) {
-        return 0;
-    }
-    while (start < len && (line[start] == ' ' || line[start] == '\t')) {
-        start++;
-    }
-    if (start >= len || line[start] != '|') {
-        return 0;
-    }
-    return table_has_pipe_byte(line + start, len - start);
-}
-
-static int table_list_direct_ready(const char *line, size_t len)
-{
-    size_t i;
-    size_t start;
-
-    if (len < 2) {
-        return 0;
-    }
-    start = table_skip_quote_prefixes(line, len);
-    if (start + 1 >= len) {
-        return 0;
-    }
-    if ((line[start] == '-' || line[start] == '*' || line[start] == '+') &&
-        start + 1 < len && line[start + 1] == ' ') {
-        if (start + 2 < len && line[start + 2] == '[') {
-            if (start + 5 <= len &&
-                (line[start + 3] == ' ' || line[start + 3] == 'x' || line[start + 3] == 'X') &&
-                line[start + 4] == ']') {
-                return 1;
+        symbol = ps->fence_tail_byte == ' ' ? 0 : ps->fence_tail_byte == '\t' ? 1 : 2;
+        if (impl->fence_tail == NULL) impl->fence_tail = tmpfile();
+        if (impl->fence_tail == NULL) return fence_tail_error(impl);
+        while (ps->fence_tail_len > 0) {
+            if (ps->fence_tail_records >= MDF_MAX_RETAINED_CONSTRUCT_BYTES) {
+                close_fence_tail(impl);
+                strcpy(impl->error, "closing fence padding exceeds the 65536-byte retention limit");
+                return MDF_ERROR_PARSE;
             }
-            return 0;
+            count = ps->fence_tail_len > 64 ? 64 : ps->fence_tail_len;
+            if (fputc((symbol << 6) | (int)(count - 1), impl->fence_tail) == EOF) {
+                return fence_tail_error(impl);
+            }
+            ps->fence_tail_records++;
+            ps->fence_tail_len -= count;
         }
-        if (start + 5 <= len &&
-            line[start + 2] == '[' &&
-            (line[start + 3] == ' ' || line[start + 3] == 'x' || line[start + 3] == 'X') &&
-            line[start + 4] == ']') {
-            return 1;
-        }
-        return start + 2 < len;
     }
-    i = start;
-    while (i < len && line[i] >= '0' && line[i] <= '9') {
-        i++;
-    }
-    if (i > start && i + 1 < len &&
-        (line[i] == '.' || line[i] == ')') &&
-        line[i + 1] == ' ') {
-        return i + 2 < len;
-    }
-    return 0;
+    ps->fence_tail_byte = c;
+    ps->fence_tail_len++;
+    return MDF_OK;
 }
 
-static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
+static mdf_status emit_fence_text(mdf_parser_impl *impl, mdf_renderer *renderer,
+                                  mdf_sink *sink, const char *text, size_t len)
+{
+    if (impl->in_chart_block) {
+        return fence_append(impl, text, len) == 0 ? MDF_OK : MDF_ERROR_NOMEM;
+    }
+    return render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, text, len, 0);
+}
+
+static mdf_status emit_fence_run(mdf_parser_impl *impl, mdf_renderer *renderer,
+                                 mdf_sink *sink, int byte, size_t len)
+{
+    char chunk[256];
+    size_t count;
+    mdf_status st;
+
+    memset(chunk, byte, sizeof(chunk));
+    while (len > 0) {
+        count = len < sizeof(chunk) ? len : sizeof(chunk);
+        st = emit_fence_text(impl, renderer, sink, chunk, count);
+        if (st != MDF_OK) return st;
+        len -= count;
+    }
+    return MDF_OK;
+}
+
+static mdf_status replay_fence_tail(parse_state *ps, mdf_parser_impl *impl,
+                                    mdf_renderer *renderer, mdf_sink *sink)
+{
+    static const char padding[] = " \t";
+    int record;
+    mdf_status st;
+
+    if (impl->fence_tail != NULL) {
+        if (fseek(impl->fence_tail, 0, SEEK_SET) != 0) return fence_tail_error(impl);
+        while ((record = fgetc(impl->fence_tail)) != EOF) {
+            if ((record >> 6) >= 3) return fence_tail_error(impl);
+            st = emit_fence_run(impl, renderer, sink, (record >> 6) == 2 ? impl->fence_marker : padding[record >> 6],
+                                (record & 63) + 1);
+            if (st != MDF_OK) return st;
+        }
+        if (ferror(impl->fence_tail)) return fence_tail_error(impl);
+    }
+    return emit_fence_run(impl, renderer, sink, ps->fence_tail_byte, ps->fence_tail_len);
+}
+
+/* Inner code indentation competes with the entire quote prefix,
+ * including padding contributed by lists outside this code block. */
+static size_t code_list_padding(mdf_parser_impl *impl, mdf_renderer *renderer,
+                                int depth, size_t indent)
+{
+    size_t outer;
+
+    if (!depth || !indent || !mdf_renderer_is_builtin(renderer)) return fitting_padding(renderer, depth, indent);
+    outer = list_container(impl, 0, SIZE_MAX)->padding + mdf_quote_gap_columns((mdf_impl *)renderer->impl);
+    return fitting_padding(renderer, depth, outer + indent) ? indent : 0;
+}
+
+/* Strip source columns only after the owner is known. A tab crossing
+ * that boundary leaves spaces. Tabs in the payload stay literal. */
+static mdf_status emit_code_prefix(const parse_state *ps, mdf_parser_impl *impl,
+                                   mdf_renderer *renderer, mdf_sink *sink, size_t indent)
+{
+    size_t start;
+    size_t columns;
+    mdf_status st;
+
+    if (impl->in_chart_block) {
+        start = table_trim_left(ps->prefix, 0, ps->prefix_len);
+    } else {
+        start = mdf_indent_bytes(ps->prefix, ps->prefix_len, indent, &columns);
+        if (columns > indent) {
+            st = emit_fence_run(impl, renderer, sink, ' ', columns - indent);
+            if (st != MDF_OK) return st;
+        }
+    }
+    return start < ps->prefix_len ? emit_fence_text(impl, renderer, sink, ps->prefix + start,
+                                                   ps->prefix_len - start) : MDF_OK;
+}
+
+static mdf_status emit_fenced_line_prefix(parse_state *ps, mdf_parser_impl *impl,
+                                        mdf_renderer *renderer, mdf_sink *sink)
+{
+    size_t padding;
+    mdf_status st;
+    const mdf_list_level *list;
+
+    list = current_list(impl);
+    ps->mode = impl->in_chart_block ? 8 : 3;
+    /* The structural markers are counted separately from literal code.
+     * Only a rejected closing fence needs them rendered. */
+    if (impl->in_code_block && ps->fence_quotes) {
+        mdf_impl *render;
+        int marker;
+        int n;
+
+        padding = set_quote_gaps(impl, renderer, ps->fence_quotes);
+        render = mdf_renderer_is_builtin(renderer) ? (mdf_impl *)renderer->impl : NULL;
+        /* A fence on the marker line shares that marker's quote and
+         * indentation. Later lines need their own structural prefix. */
+        marker = render && (render->pending_list_marker || render->ansi_quoted_list == ANSI_QUOTED_MARKER);
+        if (marker) render->pre_code_quote_emitted = 1;
+        if (render && !render->pre_code_quote_emitted && render->in_pre)
+            render->pre_code_quote_remaining = (size_t)ps->fence_quotes * 2 + padding;
+        for (n = 0; n < ps->fence_quotes && !(render && render->pre_code_quote_emitted); n++) {
+            if (padding && n) {
+                st = emit_fence_run(impl, renderer, sink, ' ', list_container(impl, n, SIZE_MAX)->padding);
+                if (st != MDF_OK) return st;
+            }
+            st = emit_fence_text(impl, renderer, sink, "> ", 2);
+            if (st != MDF_OK) return st;
+        }
+        /* The opener owns the padding even on a line with no source indent. */
+        if (!marker && list->quote_depth == ps->fence_quotes && ps->prefix_len && list->padding) {
+            padding = code_list_padding(impl, renderer, ps->fence_quotes, list->padding);
+            st = emit_fence_run(impl, renderer, sink, ' ', padding);
+            if (st != MDF_OK) return st;
+        }
+    }
+    st = emit_code_prefix(ps, impl, renderer, sink, ps->fence_quotes == list->quote_depth ? list->content : 0);
+    if (st == MDF_OK && ps->fence_tail_len > 0) {
+        st = replay_fence_tail(ps, impl, renderer, sink);
+    }
+    close_fence_tail(impl);
+    if (st != MDF_OK) return st;
+    ps->decided = 1;
+    ps->prefix_len = 0;
+    ps->fence_tail_len = 0;
+    ps->fence_close_ticks = 0;
+    return MDF_OK;
+}
+
+static int fence_prefix(const char *text, size_t len, int deck)
+{
+    const char *marker;
+
+    if (!len) return 0;
+    marker = deck && *text == '~' ? "~~~" : "```";
+    if (memcmp(text, marker, len < 3 ? len : 3)) return 0;
+    return len < 3 ? -1 : 1;
+}
+
+static int list_marker_prefix(const char *s, size_t len, size_t i);
+static int list_task_prefix(const char *s, size_t len);
+
+static size_t list_fence_body_start(const char *text, size_t len, size_t i)
+{
+    size_t padding;
+
+    padding = 0;
+    while (i < len && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r')) {
+        /* At the padding limit the inline parser commits the prefix. */
+        if (text[i++] != '\r' && ++padding == LIST_PREFIX_PADDING_LIMIT) return len;
+    }
+    return i;
+}
+
+static int table_line_opens_fence(const char *text, size_t len, int deck)
+{
+    size_t i;
+    int marker;
+
+    if (!len || *text == '|') return 0;
+    marker = list_marker_prefix(text, len, 0);
+    i = 0;
+    if (marker > 0) {
+        i = list_fence_body_start(text, len, (size_t)marker + 1);
+        if (marker == 1 && len - i >= 4 && list_task_prefix(text + i, len - i))
+            i = list_fence_body_start(text, len, i + 4);
+    }
+    if (fence_prefix(text + i, len - i, deck) != 1) return 0;
+    if (text[i] == '~') return 1;
+    /* A backtick after the opening run can make this an inline code cell. */
+    i += 3;
+    while (i < len && (text[i] == '`' || text[i] == '\r')) i++;
+    return memchr(text + i, '`', len - i) == NULL;
+}
+
+static int table_prefix_is_indented(const table_prefix *prefix, const mdf_list_level *list)
+{
+    return prefix->columns >= 4u + (list->quote_depth == prefix->depth ? list->content : 0u);
+}
+
+/* Scan all quote depths with the same indentation rules. An extra
+ * quote can also be the start of a first-cell operator (>> 2 | right).
+ * Save the first extra marker so the row can include it as data. */
+static int table_scan_prefix(table_filter *tf, mdf_parser_impl *impl, char ch)
+{
+    table_prefix *p;
+    const mdf_list_level *lists;
+    const mdf_list_level *list;
+
+    p = &tf->prefix;
+    if (!tf->line_len) memset(p, 0, sizeof(*p));
+    advance_prefix(&p->cursor, ch);
+    lists = impl->list_stack;
+    while (p->level < impl->list_stack_len && lists[p->level + 1].quote_depth == p->depth &&
+           p->columns >= lists[p->level + 1].content) p->level++;
+    list = lists + p->level;
+    if (!p->depth) p->indent = list->padding;
+    if (tf->state && p->depth > tf->quote_prefix && ch != '>' && ch != ' ' && ch != '\t' && ch != '|') {
+        /* The extra quote can still own a fenced block. Keep its content
+         * offset while checking whether the full line is a table row. */
+        if (!table_prefix_is_indented(p, list)) p->block_start = p->start;
+        p->depth = tf->quote_prefix;
+        p->start = p->cell_start;
+        return 1;
+    }
+    if (table_prefix_is_indented(p, list)) {
+        /* Past the table's quote prefix, a padded operator may precede
+         * a separator. Record the pipe even after skipping the padding. */
+        if (tf->state && p->depth > tf->quote_prefix) {
+            if (ch != '|') return 0;
+            if (tf->cols < 2) return -1;
+            p->start = tf->line_len;
+            return 1;
+        }
+        if (ch != ' ' && ch != '\t' && ch != '\r') return -1;
+    }
+    if (ch == '>' && p->start == tf->line_len) return 0;
+    if (p->start < tf->line_len) {
+        /* An existing owner accepts >cell as well as > cell. Only
+         * additional markers compete with first-cell operators. */
+        if (p->depth >= tf->quote_prefix && ch != '>' && ch != ' ' && ch != '\t' && ch != '|') return 1;
+        if (p->depth == tf->quote_prefix) p->cell_start = p->start;
+        p->depth++;
+        p->start = tf->line_len;
+        p->columns = p->cursor.extra;
+        if (ch == '>') return 0;
+    } else if (ch == ' ') p->columns++;
+    else if (ch == '\t') p->columns += 4 - p->columns % 4;
+    if (ch != ' ' && ch != '\t' && ch != '\r') return 1;
+    p->start++;
+    /* A comparison operand can follow arbitrary spacing. Check code
+     * indentation only if the next byte actually selects a container. */
+    if (tf->state && p->depth > tf->quote_prefix) return 0;
+    return p->columns >= 4u + list_container(impl, p->depth, SIZE_MAX)->content ? -1 : 0;
+}
+
+static void table_header_prefix(table_filter *tf, const mdf_parser_impl *impl)
+{
+    const table_prefix *p;
+    const mdf_list_level *list;
+
+    p = &tf->prefix;
+    list = impl->list_stack + p->level;
+    tf->header_start = p->start;
+    tf->list_depth = p->level;
+    tf->indent_prefix = p->indent;
+    tf->quote_prefix = p->depth;
+    /* Source columns select the owner. Its rendered number may be wider. */
+    tf->quote_content_indent = 0;
+    if (p->depth) tf->quote_content_indent = list->quote_depth == p->depth ? list->padding : p->columns;
+    tf->state = 1;
+}
+
+/* Only the completed candidate belongs to the old container. Leave
+ * the current line available to the ordinary block prefix decision. */
+static mdf_status table_filter_end(table_filter *tf, parse_state *ps, mdf_parser_impl *impl,
+                                   mdf_renderer *renderer, mdf_sink *sink, int followed_by_content)
+{
+    mdf_status st;
+
+    if (tf->state == 2)
+        st = table_filter_replay_line(ps, impl, renderer, sink, tf->header, tf->header_len, 1);
+    else
+        st = table_filter_render(tf, renderer, sink, followed_by_content);
+    table_filter_reset_candidate(tf);
+    return st;
+}
+
+static mdf_status table_filter_complete_line(table_filter *tf, parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int newline)
 {
     mdf_status st;
     mdf_impl *render_impl;
     size_t cols;
+    size_t start;
+    size_t block_start;
     const char *content;
     size_t content_len;
+    int deeper;
+    int indented;
 
     render_impl = (mdf_impl *)renderer->impl;
-    table_filter_apply_go_chunk_utf8_loss(tf);
+    start = tf->line_len ? tf->prefix.start : 0;
+    /* In a multi-column table, >| can separate an operator from its
+     * definition or start a quoted table. Prefer the current owner
+     * when the row, including the operator, matches its column count. */
+    deeper = tf->prefix.depth > tf->quote_prefix && start < tf->line_len && tf->line[start] == '|';
+    indented = deeper && table_prefix_is_indented(&tf->prefix, impl->list_stack + tf->prefix.level);
+    content = start ? tf->line + start : tf->line;
+    content_len = tf->line_len - start;
+    block_start = tf->prefix.block_start ? tf->prefix.block_start : start;
+    cols = tf->line_len > block_start &&
+           table_line_opens_fence(tf->line + block_start, tf->line_len - block_start, impl->deck_slide) ? 0 :
+           table_count_cells(content, content_len);
+    if (deeper && cols && cols + 1 == tf->cols) {
+        content = tf->line + tf->prefix.cell_start;
+        content_len = tf->line_len - tf->prefix.cell_start;
+        cols++;
+        deeper = 0;
+    }
+    if (tf->state != 1 && (deeper || !cols || (tf->state == 2 && cols != tf->cols))) {
+        int blank;
 
-    if (tf->state == 1) {
-        content = tf->line;
-        content_len = tf->line_len;
-        tf->indent_prefix = 0;
-        tf->quote_content_indent = 0;
-        tf->quote_prefix = 0;
-        if (impl->list_visual_continuation_indent > 0) {
-            size_t indent_prefix;
-
-            indent_prefix = table_leading_space_prefix(tf->line, tf->line_len);
-            if (indent_prefix >= impl->list_visual_continuation_indent) {
-                tf->indent_prefix = impl->list_visual_continuation_indent;
-            }
+        blank = tf->state == 3 && !tf->line_len;
+        st = table_filter_end(tf, ps, impl, renderer, sink, !blank);
+        if (st != MDF_OK) return st;
+        if (blank) {
+            trim_quote_lists(impl, 0);
+            return MDF_OK;
         }
-        if (table_quote_content(tf->line, tf->line_len, &content, &content_len)) {
-            tf->quote_prefix = 1;
-            tf->indent_prefix = 0;
-            tf->quote_content_indent = table_leading_space_prefix(content, content_len);
-        }
-        if (table_count_cells(content, content_len) == 0) {
-            st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, 1);
-            table_filter_reset_candidate(tf);
-            tf->line_start = 1;
-            return st;
-        }
-        if (table_filter_set_copy(tf, &tf->header, &tf->header_len, content, content_len) != 0) return MDF_ERROR_NOMEM;
-        tf->state = 2;
+        if (newline && cols && *content == '|' && !indented) table_header_prefix(tf, impl);
+    }
+    if (!cols || !tf->state) {
+        st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, newline);
         table_filter_reset_line(tf);
+        tf->state = 0;
+        tf->line_start = 1;
+        return st;
+    }
+    if (tf->state == 1) {
+        tf->cols = cols;
+        /* Move the already charged line intact. Until the second row
+         * confirms a table, its quote and indentation are still text. */
+        tf->header = tf->line;
+        tf->header_len = tf->line_len;
+        tf->header_cap = tf->line_cap;
+        tf->line = NULL;
+        tf->line_len = tf->line_cap = 0;
+        tf->state = 2;
         return MDF_OK;
     }
     if (tf->state == 2) {
-        content = tf->line;
-        content_len = tf->line_len;
-        if (tf->quote_prefix && !table_quote_content(tf->line, tf->line_len, &content, &content_len)) {
-            content = tf->line;
-            content_len = tf->line_len;
-        }
-        cols = table_count_cells(tf->header, tf->header_len);
-        if (table_parse_delimiter(tf, content, content_len, cols)) {
-            if (table_filter_set_copy(tf, &tf->delimiter, &tf->delimiter_len, content, content_len) != 0) return MDF_ERROR_NOMEM;
-            tf->has_header = 1;
-            tf->state = 3;
-            table_filter_reset_line(tf);
-            return MDF_OK;
-        }
-        if (table_count_cells(content, content_len) == cols) {
-            size_t j;
-
-            tf->has_header = 0;
-            tf->cols = cols > TABLE_MAX_COLUMNS ? TABLE_MAX_COLUMNS : cols;
-            tf->truncated_columns = cols > TABLE_MAX_COLUMNS;
-            for (j = 0; j < tf->cols; j++) {
-                tf->align[j] = 0;
-            }
-            if (table_filter_add_row(tf, tf->header, tf->header_len) != 0) return MDF_ERROR_NOMEM;
-            if (table_filter_add_row(tf, content, content_len) != 0) return MDF_ERROR_NOMEM;
-            tf->state = 3;
-            if (render_impl->opts.table_buffer_mode == MDF_TABLE_BUFFER_ROW) {
-                st = table_filter_start_rows(tf, ps, impl, renderer, sink);
-                if (st != MDF_OK) return st;
-            }
-            table_filter_reset_line(tf);
-            return MDF_OK;
-        }
-        st = table_filter_replay_line(ps, impl, renderer, sink, tf->header, tf->header_len, 1);
+        st = table_filter_begin(tf, ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
-        st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, 1);
-        table_filter_reset_candidate(tf);
-        tf->line_start = 1;
-        return st;
-    }
-    if (tf->state == 3) {
-        int terminating_blank;
-
-        content = tf->line;
-        content_len = tf->line_len;
-        if (tf->quote_prefix && !table_quote_content(tf->line, tf->line_len, &content, &content_len)) {
-            content = tf->line;
-            content_len = tf->line_len;
+        if (tf->header_start) {
+            start = tf->header_start;
+            tf->header_len -= start;
+            tf->retained_bytes -= start;
+            memmove(tf->header, tf->header + start, tf->header_len + 1);
         }
-        if (table_count_cells(content, content_len) > 0) {
-            st = table_filter_prepare_retention(tf, ps, impl, renderer, sink, content_len, 1);
+        tf->state = 3;
+        tf->has_header = table_parse_delimiter(tf, content, content_len, cols);
+        if (tf->has_header) {
+            table_filter_reset_line(tf);
+            return MDF_OK;
+        }
+        tf->cols = cols > TABLE_MAX_COLUMNS ? TABLE_MAX_COLUMNS : cols;
+        tf->truncated_columns = cols > TABLE_MAX_COLUMNS;
+        memset(tf->align, 0, tf->cols * sizeof(tf->align[0]));
+        if (table_filter_add_row(tf, tf->header, tf->header_len, &tf->header_len) != 0) return MDF_ERROR_NOMEM;
+        table_filter_clear_header(tf);
+    } else if (!tf->has_header && !tf->row_streaming) {
+        if (cols > TABLE_MAX_COLUMNS) {
+            cols = TABLE_MAX_COLUMNS;
+            tf->truncated_columns = 1;
+        }
+        if (cols > tf->cols) {
+            memset(tf->align + tf->cols, 0, (cols - tf->cols) * sizeof(tf->align[0]));
+            tf->cols = cols;
+        }
+    }
+    if (tf->row_streaming) {
+        if (render_impl->format == MDF_FORMAT_ANSI) {
+            st = table_render_ansi_row_continue(tf, renderer, sink, content, content_len);
             if (st != MDF_OK) return st;
-            if (!tf->has_header &&
-                !tf->row_streaming &&
-                render_impl->opts.table_buffer_mode != MDF_TABLE_BUFFER_ROW) {
-                size_t row_cols;
-                size_t j;
-
-                row_cols = table_count_cells(content, content_len);
-                if (row_cols > tf->cols && tf->cols < TABLE_MAX_COLUMNS) {
-                    if (row_cols > TABLE_MAX_COLUMNS) {
-                        row_cols = TABLE_MAX_COLUMNS;
-                        tf->truncated_columns = 1;
-                    }
-                    for (j = tf->cols; j < row_cols; j++) {
-                        tf->align[j] = 0;
-                    }
-                    tf->cols = row_cols;
-                } else if (row_cols > TABLE_MAX_COLUMNS) {
-                    tf->truncated_columns = 1;
-                }
-            }
-            if (tf->row_streaming) {
-                if (render_impl->format == MDF_FORMAT_ANSI) {
-                    st = table_render_ansi_row_continue(tf, renderer, sink, content, content_len);
-                    if (st != MDF_OK) return st;
-                } else if (table_render_html_row(tf, renderer, sink, content, content_len, 0) != 0) {
-                    return MDF_ERROR_IO;
-                }
-            } else {
-                if (table_filter_add_row(tf, content, content_len) != 0) return MDF_ERROR_NOMEM;
-                if (tf->rows_len == TABLE_MAX_RETAINED_ROWS ||
-                    (render_impl->opts.table_buffer_mode == MDF_TABLE_BUFFER_ROW &&
-                     tf->rows_len >= (tf->has_header ? 1u : 2u))) {
-                    st = table_filter_start_rows(tf, ps, impl, renderer, sink);
-                    if (st != MDF_OK) return st;
-                }
-            }
-            table_filter_reset_line(tf);
-            return MDF_OK;
+        } else if (table_render_html_row(tf, renderer, sink, content, content_len, 0) != 0) {
+            return MDF_ERROR_IO;
         }
-        terminating_blank = tf->line_len == 0;
-        st = table_filter_render(tf, ps, impl, renderer, sink, terminating_blank ? 0 : 1);
-        if (st != MDF_OK) return st;
-        if (terminating_blank) {
-            table_filter_reset_candidate(tf);
-            tf->line_start = 1;
-            return MDF_OK;
+    } else {
+        if (table_filter_add_row(tf, content, content_len, &tf->line_len) != 0) return MDF_ERROR_NOMEM;
+        /* The first body row or headerless pair fixes the earliest
+         * layout. A full table also commits on the LF that fills it. */
+        if (render_impl->opts.table_buffer_mode == MDF_TABLE_BUFFER_ROW ||
+            tf->rows_len == TABLE_MAX_RETAINED_ROWS ||
+            tf->retained_bytes == MDF_MAX_RETAINED_CONSTRUCT_BYTES) {
+            st = table_filter_start_rows(tf, renderer, sink);
+            if (st != MDF_OK) return st;
         }
-        st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, 1);
-        table_filter_reset_candidate(tf);
-        tf->line_start = 1;
-        return st;
     }
+    table_filter_reset_line(tf);
     return MDF_OK;
 }
 
 static mdf_status table_filter_feed(table_filter *tf, parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, const char *buf, size_t n)
 {
     size_t i;
+    size_t batch;
     char ch;
     mdf_status st;
 
+    batch = 0;
+    if (n > 1 && mdf_renderer_is_builtin(renderer)) {
+        const mdf_impl *render;
+
+        render = (const mdf_impl *)renderer->impl;
+        if (render->format == MDF_FORMAT_ANSI) batch = n;
+        else if (!render->disable_word_spooling) {
+            /* HTML flushes plain text after each token. Keep a batch in
+             * memory and within one emission. In truncation mode retain
+             * the original token boundaries regardless of feed size. */
+            batch = render->word_memory_limit;
+            if (batch > render->emit_cap) batch = render->emit_cap;
+            /* Caller-supplied storage may exceed the per-write limit. */
+            if (batch > render->emit_max_cap) batch = render->emit_max_cap;
+        }
+    }
     for (i = 0; i < n; i++) {
+        int prefix;
+
         ch = buf[i];
-        if (tf->state != 0) {
-            /* Only UTF-8 boundaries are inspected by the Go parity filter. */
-            if (i == 0 && tf->line_len > 0 &&
-                ((unsigned char)ch >= 0x80 || (unsigned char)tf->line[tf->line_len - 1] >= 0x80)) {
-                st = table_filter_prepare_retention(tf, ps, impl, renderer, sink,
-                                                    sizeof(tf->line_chunk_offsets[0]), 0);
+        prefix = 1;
+        if (tf->line_start && ch != '\n' && !impl->in_code_block && !impl->in_chart_block) {
+            prefix = table_scan_prefix(tf, impl, ch);
+            /* The first explicit quote separator settles the previous
+             * blank even if a leading pipe could still start a table. */
+            if (impl->pending_quote_blank_depth && !tf->state && !prefix && tf->prefix.depth == 1 &&
+                (ch == ' ' || ch == '\t')) {
+                st = flush_pending_quote_blank(ps, impl, renderer, sink, 1);
                 if (st != MDF_OK) return st;
-                if (table_filter_note_chunk_offset(tf) != 0) return MDF_ERROR_NOMEM;
             }
-            if (tf->state == TABLE_FILTER_STATE_PREFIX_PRELUDE) {
-                if (ch == '\n') {
-                    st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, 1);
-                    if (st != MDF_OK) return st;
-                    tf->state = 0;
-                    table_filter_reset_line(tf);
-                    tf->line_start = 1;
-                    continue;
-                }
-                if (table_filter_append_line(tf, &ch, 1) != 0) {
-                    return MDF_ERROR_NOMEM;
-                }
-                if (table_should_start_candidate(impl, tf->line, tf->line_len)) {
-                    tf->state = 1;
-                    continue;
-                }
-                if (table_line_still_prefix_prelude(impl, tf->line, tf->line_len)) {
-                    continue;
-                }
-                st = feed_parse_bytes(ps, impl, renderer, sink, tf->line, tf->line_len);
+            if (tf->state && prefix && (prefix < 0 || tf->prefix.level != tf->list_depth ||
+                                        tf->prefix.depth < tf->quote_prefix ||
+                                        (tf->prefix.depth > tf->quote_prefix && (ch != '|' || tf->cols == 1)))) {
+                st = table_filter_end(tf, ps, impl, renderer, sink, 1);
                 if (st != MDF_OK) return st;
-                table_filter_reset_line(tf);
-                tf->state = 0;
-                tf->line_start = 0;
-                continue;
             }
-            if (ch == '\n') {
-                st = table_filter_complete_line(tf, ps, impl, renderer, sink);
-                if (st != MDF_OK) return st;
-                continue;
-            }
-            st = table_filter_prepare_retention(tf, ps, impl, renderer, sink, 1, 0);
+            tf->line_start = !prefix;
+            if (!tf->state && prefix > 0 && ch == '|') table_header_prefix(tf, impl);
+        }
+        if (tf->state && ch == '\n') {
+            st = table_filter_complete_line(tf, ps, impl, renderer, sink, 1);
             if (st != MDF_OK) return st;
-            if (table_filter_append_line(tf, &ch, 1) != 0) return MDF_ERROR_NOMEM;
-            if (tf->state == 1 && table_list_direct_ready(tf->line, tf->line_len)) {
-                st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, 0);
-                if (st != MDF_OK) return st;
-                tf->state = 0;
-                table_filter_reset_line(tf);
-                tf->line_start = 0;
-            }
+            tf->line_start = 1;
             continue;
         }
-        if (tf->line_start) {
-            if (ch != '\n') {
-                if (table_filter_append_line(tf, &ch, 1) != 0) return MDF_ERROR_NOMEM;
-                if (table_should_start_candidate(impl, tf->line, tf->line_len)) {
-                    tf->state = 1;
-                    continue;
-                }
-                if (table_line_still_prefix_prelude(impl, tf->line, tf->line_len)) {
-                    tf->state = TABLE_FILTER_STATE_PREFIX_PRELUDE;
-                    continue;
-                }
-                st = feed_parse_bytes(ps, impl, renderer, sink, tf->line, tf->line_len);
+        if (tf->state || !prefix) {
+            /* Only completed rows can be released to make room for the
+             * next input byte. The current line is still undecided. */
+            if (tf->state == 3 && !tf->row_streaming && tf->retained_bytes == MDF_MAX_RETAINED_CONSTRUCT_BYTES) {
+                st = table_filter_start_rows(tf, renderer, sink);
                 if (st != MDF_OK) return st;
-                table_filter_reset_line(tf);
-                tf->line_start = 0;
-                continue;
             }
-            if (tf->line_len > 0) {
-                st = feed_parse_bytes(ps, impl, renderer, sink, tf->line, tf->line_len);
-                if (st != MDF_OK) return st;
-                table_filter_reset_line(tf);
-            }
-            tf->line_start = 0;
+            if (table_filter_append_line(tf, &ch, 1) != 0) return MDF_ERROR_NOMEM;
+            continue;
+        }
+        if (tf->line_len) {
+            st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, 0);
+            if (st != MDF_OK) return st;
+            table_filter_reset_line(tf);
         }
         st = feed_parse_bytes(ps, impl, renderer, sink, &ch, 1);
         if (st != MDF_OK) return st;
-        if (ch == '\n') {
-            tf->line_start = 1;
+        tf->line_start = ch == '\n';
+        /* The first letter resolved the block prefix and space. Never
+         * await more input or batch across a delimiter. A feed boundary
+         * must not become a word truncation boundary in HTML. */
+        if (batch && i + 1 < n && table_is_ascii_letter(ch) && ps->decided &&
+            ps->mode < 6 && ps->mode != 3 && !impl->in_code_block &&
+            !ps->list_prefix) {
+            size_t start;
+            size_t end;
+
+            start = i + 1;
+            end = batch < n - start ? start + batch : n;
+            while (i + 1 < end && table_is_ascii_letter(buf[i + 1])) i++;
+            if (i >= start) {
+                st = render_emit(renderer, sink, MDF_TOKEN_TEXT, buf + start, i - start + 1, 0);
+                if (st != MDF_OK) return st;
+            }
         }
     }
     return MDF_OK;
@@ -4621,34 +4134,18 @@ static mdf_status table_filter_finish(table_filter *tf, parse_state *ps, mdf_par
 {
     mdf_status st;
 
-    if (tf->state == TABLE_FILTER_STATE_PREFIX_PRELUDE) {
-        st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, 0);
-        table_filter_reset_candidate(tf);
-        return st;
-    }
-    if (tf->state == 1) {
-        st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, 0);
-        table_filter_reset_candidate(tf);
-        return st;
-    }
-    if (tf->state == 2) {
-        st = table_filter_replay_line(ps, impl, renderer, sink, tf->header, tf->header_len, 1);
+    /* EOF decides a partial last row just like a newline, but a rejected
+     * row must reach the block parser without a synthetic separator. */
+    if (tf->line_len && (tf->state == 2 || tf->state == 3)) {
+        st = table_filter_complete_line(tf, ps, impl, renderer, sink, 0);
         if (st != MDF_OK) return st;
+    }
+    if (tf->state == 2 || tf->state == 3)
+        st = table_filter_end(tf, ps, impl, renderer, sink, 0);
+    else
         st = table_filter_replay_line(ps, impl, renderer, sink, tf->line, tf->line_len, 0);
-        table_filter_reset_candidate(tf);
-        return st;
-    }
-    if (tf->state == 3) {
-        st = table_filter_render(tf, ps, impl, renderer, sink, 0);
-        table_filter_reset_candidate(tf);
-        return st;
-    }
-    if (tf->line_len > 0) {
-        st = feed_parse_bytes(ps, impl, renderer, sink, tf->line, tf->line_len);
-        table_filter_reset_line(tf);
-        return st;
-    }
-    return MDF_OK;
+    table_filter_reset_line(tf);
+    return st;
 }
 
 static size_t trim_left_span(const char *src, size_t start, size_t end)
@@ -4844,25 +4341,6 @@ static int frontmatter_decide(frontmatter_filter *fm, int eof, const char **out,
     return 0;
 }
 
-static mdf_status flush_prefix(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink)
-{
-    mdf_status st;
-
-    if (ps->prefix_len == 0) {
-        return MDF_OK;
-    }
-    if (ps->pending_soft_space) {
-        st = render_emit(renderer, sink, MDF_TOKEN_SPACE, " ", 1, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        ps->pending_soft_space = 0;
-    }
-    st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->prefix, ps->prefix_len, 0);
-    ps->prefix_len = 0;
-    return st;
-}
-
 static mdf_status flush_immediate_spaces(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink)
 {
     size_t i;
@@ -4876,55 +4354,6 @@ static mdf_status flush_immediate_spaces(parse_state *ps, mdf_renderer *renderer
     }
     ps->immediate_spaces_len = 0;
     return MDF_OK;
-}
-
-static mdf_status prepare_fenced_block_boundary(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
-{
-    mdf_status st;
-
-    if (impl->prev_quote_line_text && (ps->quote_depth > 0 || impl->prev_quote_depth > 0)) {
-        st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        impl->prev_quote_line_text = 0;
-    }
-    if (ps->pending_soft_space) {
-        st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        ps->pending_soft_space = 0;
-    }
-    return MDF_OK;
-}
-
-static int prefix_all_blank(parse_state *ps)
-{
-    size_t i;
-
-    for (i = 0; i < ps->prefix_len; i++) {
-        if (ps->prefix[i] != ' ' && ps->prefix[i] != '\t') {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-static size_t prefix_visual_cols(const char *s, size_t len)
-{
-    size_t i;
-    size_t cols;
-
-    cols = 0;
-    for (i = 0; i < len; i++) {
-        if (s[i] == '\t') {
-            cols += 4 - (cols % 4);
-        } else {
-            cols++;
-        }
-    }
-    return cols;
 }
 
 static mdf_status emit_space_prefix(mdf_renderer *renderer, mdf_sink *sink, size_t count)
@@ -4950,25 +4379,30 @@ static mdf_status emit_quote_suffixes(parse_state *ps, mdf_parser_impl *impl, md
 
 static mdf_status flush_pending_list_item_end(mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
 {
-    if (!impl->pending_list_item_end) {
+    if (!impl->list_boundary) {
         return MDF_OK;
     }
-    impl->pending_list_item_end = 0;
+    impl->list_boundary = LIST_CLOSED;
     return render_emit(renderer, sink, MDF_TOKEN_LIST_ITEM_END, NULL, 0, 0);
+}
+
+/* A blank line or a confirmed child ends the item's inline paragraph.
+ * Finish it before emitting structural newlines, which an open emphasis
+ * span could otherwise consume as soft breaks. Keep the list itself. */
+static mdf_status finish_list_paragraph(mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
+{
+    if (impl->list_boundary != LIST_SOFT_BREAK && impl->list_boundary != LIST_HARD_BREAK) return MDF_OK;
+    return render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
 }
 
 static mdf_status flush_pending_list_blank_breaks(mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
 {
     mdf_status st;
 
-    while (impl->pending_list_blank_breaks > 0) {
-        st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        impl->pending_list_blank_breaks--;
-    }
-    return MDF_OK;
+    impl->list_boundary = LIST_BLOCK_BREAK;
+    st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
+    if (st != MDF_OK) return st;
+    return render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
 }
 
 static mdf_status emit_pending_list_item_start(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
@@ -4983,10 +4417,6 @@ static mdf_status emit_pending_list_item_start(parse_state *ps, mdf_parser_impl 
     if (quote_level <= 0 && impl != NULL) {
         quote_level = impl->prev_quote_depth;
     }
-    if (quote_level <= 0 && ps->list_marker_quote_context) {
-        quote_level = 1;
-    }
-    ps->list_marker_quote_context = 0;
     return render_emit(renderer,
                 sink,
                 MDF_TOKEN_LIST_ITEM_START,
@@ -4995,75 +4425,55 @@ static mdf_status emit_pending_list_item_start(parse_state *ps, mdf_parser_impl 
                 quote_level);
 }
 
-static mdf_status flush_pending_quoted_list_blank(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int keep_quote)
+static mdf_status flush_pending_quote_blank(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int keep_quote)
 {
+    mdf_impl *render;
     mdf_status st;
 
-    if (impl->pending_quoted_list_blank_depth <= 0) {
-        return MDF_OK;
-    }
-    if (keep_quote) {
-        st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->pending_quoted_list_blank_depth, 1);
-        impl->pending_quoted_list_blank_depth = 0;
-        if (st != MDF_OK) {
-            return st;
-        }
-        return emit_quote_suffixes(ps, impl, renderer, sink);
-    }
-    impl->pending_quoted_list_blank_depth = 0;
-    impl->prev_quote_depth = 0;
-    return render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
-}
-
-static mdf_status flush_pending_bare_quote_blank(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int keep_quote)
-{
-    mdf_status st;
-
-    if (impl->pending_bare_quote_blank_depth <= 0) {
-        return MDF_OK;
+    if (impl->pending_quote_blank_depth <= 0) return MDF_OK;
+    render = mdf_renderer_is_builtin(renderer) ? (mdf_impl *)renderer->impl : NULL;
+    /* An explicit blank marker supplies the separator itself. A break
+     * from the previous owner cannot follow it into the next paragraph. */
+    if (render) {
+        render->pending_quote_paragraph_separator = 0;
+        render->pending_list_quote_blank_indent = 0;
     }
     if (keep_quote > 0) {
-        st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->pending_bare_quote_blank_depth, 1);
-        impl->pending_bare_quote_blank_depth = 0;
+        if (render) {
+            size_t padding;
+
+            padding = fitting_padding(renderer, impl->pending_quote_blank_depth, impl->pending_quote_blank_padding);
+            render->quote_prefix_indent = (int)padding + render->opts.margin_left;
+        }
+        st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->pending_quote_blank_depth,
+                                           MDF_QUOTE_NEW_LINE | MDF_QUOTE_END_INLINE);
+        impl->pending_quote_blank_depth = 0;
         if (st != MDF_OK) {
             return st;
         }
         return emit_quote_suffixes(ps, impl, renderer, sink);
     }
-    impl->pending_bare_quote_blank_depth = 0;
+    impl->pending_quote_blank_depth = 0;
     impl->prev_quote_depth = 0;
     if (keep_quote == 0) {
-        return render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
+        /* A paragraph or heading can already own this separation.
+         * Its queued breaks will be emitted with the next block. */
+        if (render && !render->pending_quote_end && render->pending_breaks) return MDF_OK;
+        /* A newline inside an open quote repeats its prefix. Outside
+         * the quote the same blank line ends the paragraph instead. */
+        return render_emit(renderer, sink, render && render->pending_quote_end ?
+                           MDF_TOKEN_PARAGRAPH_END : MDF_TOKEN_NEWLINE, NULL, 0, 0);
     }
     return MDF_OK;
 }
 
-static int prefix_is_bare_quote(parse_state *ps)
+static int blank_quote_depth(parse_state *ps)
 {
     size_t i;
 
-    i = 0;
-    while (i < ps->prefix_len && (ps->prefix[i] == ' ' || ps->prefix[i] == '\t')) {
-        i++;
-    }
-    if (i + 1 != ps->prefix_len) {
-        return 0;
-    }
-    return ps->prefix[i] == '>';
-}
-
-static mdf_status emit_quote_prefix_depth(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink, int depth)
-{
-    mdf_status st;
-
-    while (ps->quote_depth < depth) {
-        st = render_emit(renderer, sink, MDF_TOKEN_BLOCKQUOTE_START, NULL, 0, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        ps->quote_depth++;
-    }
-    return MDF_OK;
+    i = mdf_indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL);
+    if (i == ps->prefix_len) return ps->pending_quote_depth;
+    return i + 1 == ps->prefix_len && ps->prefix[i] == '>' ? ps->pending_quote_depth + 1 : -1;
 }
 
 static mdf_status emit_quote_prefix_depth_level(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink, int depth, int level)
@@ -5080,23 +4490,27 @@ static mdf_status emit_quote_prefix_depth_level(parse_state *ps, mdf_renderer *r
     return MDF_OK;
 }
 
-static mdf_status flush_pending_quote_prefix(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink, size_t trim)
+static mdf_status flush_pending_quote_prefix(parse_state *ps, mdf_parser_impl *impl,
+                                             mdf_renderer *renderer, mdf_sink *sink)
 {
-    mdf_status st;
+    int flags;
+    int depth;
 
-    if (ps->pending_quote_depth <= 0) {
-        return MDF_OK;
-    }
-    st = emit_quote_prefix_depth(ps, renderer, sink, ps->pending_quote_depth);
-    if (st != MDF_OK) {
-        return st;
-    }
+    depth = ps->pending_quote_depth;
+    if (!depth) return MDF_OK;
     ps->pending_quote_depth = 0;
-    if (trim > 0 && trim <= ps->prefix_len) {
-        memmove(ps->prefix, ps->prefix + trim, ps->prefix_len - trim);
-        ps->prefix_len -= trim;
+    flags = impl->prev_quote_depth > depth || impl->list_boundary == LIST_BLOCK_BREAK ? MDF_QUOTE_NEW_LINE : 0;
+    if (impl->prev_quote_depth && impl->prev_quote_depth != depth) flags |= MDF_QUOTE_END_INLINE;
+    if (ps->quote_parent && mdf_renderer_is_builtin(renderer)) {
+        mdf_impl *render;
+        size_t padding;
+
+        render = (mdf_impl *)renderer->impl;
+        padding = fitting_padding(renderer, depth, list_container(impl, 0, SIZE_MAX)->padding);
+        render->quote_prefix_indent = (int)padding + render->opts.margin_left;
     }
-    return MDF_OK;
+    set_quote_gaps(impl, renderer, ps->quote_parent ? depth : 0);
+    return emit_quote_prefix_depth_level(ps, renderer, sink, depth, flags);
 }
 
 static mdf_status emit_quote_suffixes(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
@@ -5118,58 +4532,235 @@ static mdf_status emit_quote_suffixes(parse_state *ps, mdf_parser_impl *impl, md
     return MDF_OK;
 }
 
-static mdf_status emit_chart_block(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int kind)
+static mdf_status close_fence_quotes(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
 {
     mdf_status st;
 
-    st = render_emit(renderer, sink, MDF_TOKEN_CHART_BLOCK, impl->chart_buf, impl->chart_len, kind);
-    impl->chart_len = 0;
-    if (impl->chart_buf != NULL) {
-        impl->chart_buf[0] = '\0';
-    }
-    if (st != MDF_OK) {
-        return st;
-    }
-    while (impl->chart_quote_depth > 0) {
+    while (impl->fence_quote_depth > 0) {
         st = render_emit(renderer, sink, MDF_TOKEN_BLOCKQUOTE_END, NULL, 0, 0);
         if (st != MDF_OK) {
             return st;
         }
-        impl->chart_quote_depth--;
+        impl->fence_quote_depth--;
     }
-    if (impl->chart_quote_depth == 0) {
-        impl->prev_quote_depth = 0;
-        if (ps != NULL) {
-            ps->quote_depth = 0;
-            ps->pending_quote_depth = 0;
-        }
-    }
+    impl->prev_quote_depth = 0;
+    ps->quote_depth = 0;
+    ps->pending_quote_depth = 0;
     return MDF_OK;
 }
 
-static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
+static mdf_status emit_chart_block(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int kind)
 {
-    int had_pending_list_item_end;
     mdf_status st;
 
-    if (ps->mode == 7) {
-        int kind;
+    st = render_emit(renderer, sink, MDF_TOKEN_CHART_BLOCK, impl->fence_buf, impl->fence_len, kind);
+    impl->fence_len = 0;
+    if (impl->fence_buf != NULL) {
+        impl->fence_buf[0] = '\0';
+    }
+    if (st != MDF_OK) return st;
+    return close_fence_quotes(ps, impl, renderer, sink);
+}
 
-        kind = chart_info_kind(impl->fence_info, impl->fence_info_len);
-        impl->pending_fence = 0;
-        impl->fence_info_len = 0;
-        impl->fence_info[0] = '\0';
-        if (kind != 0) {
-            impl->chart_quote_depth = ps->quote_depth;
-            st = emit_chart_block(ps, impl, renderer, sink, kind);
-        } else {
+/* A separator settles the previous word before the block parser
+ * knows whether the separator itself will be visible. */
+static mdf_status settle_ansi_word(mdf_renderer *renderer, mdf_sink *sink, char boundary)
+{
+    mdf_impl *render;
+
+    if (!mdf_renderer_is_builtin(renderer)) return MDF_OK;
+    render = (mdf_impl *)renderer->impl;
+    if (render->format != MDF_FORMAT_ANSI) return MDF_OK;
+    /* A tab belongs to an ordinary layout word, but it rules out
+     * punctuation attached to a closed code span or link. */
+    if (boundary == '\t' && !render->placement.kind && render->inline_mode != ANSI_CODE) return MDF_OK;
+    if (ansi_emit_space_boundary_word(render, sink) < 0)
+        return mdf_renderer_fail_from_impl(renderer, render, "sink write failed");
+    return MDF_OK;
+}
+
+static mdf_status feed_separator(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink, char c)
+{
+    mdf_status st;
+
+    if (!ps->immediate_spaces_len) {
+        st = settle_ansi_word(renderer, sink, c);
+        if (st != MDF_OK) return st;
+    }
+    if (c == '\t') ps->trailing_spaces = 0;
+    else if (ps->trailing_spaces < 2) ps->trailing_spaces++;
+    if (ps->immediate_spaces_len == sizeof(ps->immediate_spaces)) {
+        st = flush_immediate_spaces(ps, renderer, sink);
+        if (st != MDF_OK) return st;
+        return render_emit(renderer, sink, MDF_TOKEN_SPACE, &c, 1, 0);
+    }
+    ps->immediate_spaces[ps->immediate_spaces_len++] = c;
+    return MDF_OK;
+}
+
+/* The separator that rules out a marker is already the first byte
+ * of the next whitespace decision. Keep structural padding as text. */
+static mdf_status emit_probe_text(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink, const char *text, size_t len)
+{
+    size_t n;
+    mdf_status st;
+
+    n = len;
+    while (n && (text[n - 1] == ' ' || text[n - 1] == '\t')) n--;
+    if (!n) n = len;
+    st = render_emit(renderer, sink, MDF_TOKEN_TEXT, text, n, 0);
+    while (st == MDF_OK && n < len) st = feed_separator(ps, renderer, sink, text[n++]);
+    return st;
+}
+
+static mdf_status flush_prefix(parse_state *ps, mdf_renderer *renderer, mdf_sink *sink)
+{
+    mdf_status st;
+
+    if (ps->prefix_len == 0) {
+        return MDF_OK;
+    }
+    if (ps->pending_soft_space) {
+        st = render_emit(renderer, sink, MDF_TOKEN_SPACE, " ", 1, 0);
+        if (st != MDF_OK) {
+            return st;
+        }
+        ps->pending_soft_space = 0;
+    }
+    st = emit_probe_text(ps, renderer, sink, ps->prefix, ps->prefix_len);
+    ps->prefix_len = 0;
+    return st;
+}
+
+/* Hard breaks and explicit quote lines preserve literal indentation
+ * beyond the item. Ordinary paragraph starts normalize leading spaces. */
+static size_t continuation_indent(const mdf_parser_impl *impl, const mdf_list_level *list, size_t indent)
+{
+    if ((impl->list_boundary == LIST_HARD_BREAK || (list->quote_depth && impl->list_boundary == LIST_BLOCK_BREAK)) &&
+        list->content && indent > list->content)
+        return list->content;
+    return indent;
+}
+
+/* The first non-marker byte, newline and EOF all reject a partial
+ * list marker or fence in the same way. Keep the quote and drop only
+ * the continuation padding before passing the literal prefix on. */
+static mdf_status flush_quoted_item_text(parse_state *ps, mdf_parser_impl *impl,
+                                         mdf_renderer *renderer, mdf_sink *sink)
+{
+    size_t i;
+    int depth;
+    mdf_status st;
+
+    depth = ps->pending_quote_depth ? ps->pending_quote_depth :
+            ps->quote_depth ? ps->quote_depth : impl->prev_quote_depth;
+    i = mdf_indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, NULL);
+    /* A nested quote repeats its prefix on a fresh line. Restore all
+     * its markers before applying the item's continuation indent. */
+    if ((depth > 1 || impl->prev_quote_depth > depth) && current_list(impl)->quote_depth == depth)
+        impl->list_boundary = LIST_BLOCK_BREAK;
+    i = continuation_indent(impl, list_container(impl, depth, SIZE_MAX), i);
+    st = ps->pending_quote_depth ? flush_pending_quote_prefix(ps, impl, renderer, sink) :
+         emit_quote_prefix_depth_level(ps, renderer, sink, depth,
+                                       impl->list_boundary == LIST_BLOCK_BREAK ? MDF_QUOTE_NEW_LINE : 0);
+    if (st != MDF_OK) return st;
+    if (impl->list_boundary == LIST_BLOCK_BREAK && mdf_renderer_is_builtin(renderer)) {
+        mdf_impl *render;
+
+        render = (mdf_impl *)renderer->impl;
+        render->ansi_quoted_list = ANSI_QUOTED_CONTINUATION;
+        render->suppress_list_hardbreak_space = 1;
+    }
+    if (i) {
+        memmove(ps->prefix, ps->prefix + i, ps->prefix_len - i);
+        ps->prefix_len -= i;
+    }
+    ps->pending_soft_space = 0;
+    ps->decided = 1;
+    return flush_prefix(ps, renderer, sink);
+}
+
+/* Shared by quote interruption, list continuation and item start.
+ * Return -1 while undecided, 0 for text or the index of the separator. */
+static int list_marker_prefix(const char *s, size_t len, size_t i)
+{
+    size_t j;
+
+    j = i;
+    while (j - i < 10 && j < len && s[j] >= '0' && s[j] <= '9') j++;
+    /* Markdown permits one to nine digits. A tenth digit settles
+     * ordinary text before conversion, even on a 32-bit target. */
+    if (j - i > 9) return 0;
+    if (j == len) return -1;
+    if (j == i ? (s[j] != '-' && s[j] != '*' && s[j] != '+') :
+                 (s[j] != '.' && s[j] != ')')) return 0;
+    if (j + 1 == len) return -1;
+    return s[j + 1] == ' ' || s[j + 1] == '\t' ? (int)j + 1 : 0;
+}
+
+/* Unordered items probe at most four further bytes. A partial task
+ * changes no indent until the space after the closing bracket. */
+static int list_task_prefix(const char *s, size_t len)
+{
+    return len && s[0] == '[' && (len < 2 || s[1] == ' ' || s[1] == 'x' || s[1] == 'X') &&
+           (len < 3 || s[2] == ']') && (len < 4 || s[3] == ' ');
+}
+
+/* Like a list marker, a heading is undecided up to the separator. */
+static int heading_prefix(const char *s, size_t len, size_t i)
+{
+    size_t start;
+
+    start = i;
+    while (i - start < 7 && i < len && s[i] == '#') i++;
+    if (i == start || i - start > 6) return 0;
+    if (i == len) return -1;
+    return s[i] == ' ' ? (int)(i - start) : 0;
+}
+
+static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int final);
+
+/* Each indented line already emitted its quote suffixes. The previous
+ * depth describes the code owner, not a set of open quote tokens. */
+static mdf_status finish_indented_code(mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
+{
+    impl->in_indent_code = 0;
+    impl->prev_quote_depth = 0;
+    impl->prev_quote_line_text = 0;
+    return render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
+}
+
+static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int newline)
+{
+    mdf_status st;
+    int blank_depth;
+
+    if (ps->mode == 7) {
+        /* Inline recovery and chart recognition consume the same
+         * complete info string, independent of prefix indentation. */
+        impl->chart_kind = impl->fence_len ? chart_info_kind(impl->fence_buf, impl->fence_len) : 0;
+        if (impl->fence_len) release_fence_buffer(impl);
+        /* A marker on this line already establishes its list item.
+         * Otherwise the confirmed block selects its owning container. */
+        if (!ps->list_marker_len && !ps->quote_depth) {
+            st = resolve_prefix(ps, impl, renderer, sink, 0);
+            if (st != MDF_OK) return st;
+        }
+        st = finish_block_paragraph(ps, impl, renderer, sink);
+        if (st != MDF_OK) return st;
+        if (ps->list_marker_len || impl->list_boundary) impl->list_boundary = LIST_BLOCK_BREAK;
+        impl->fence_quote_depth = ps->quote_depth;
+        if (!impl->chart_kind) {
             impl->in_code_block = 1;
             st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
+        } else {
+            impl->in_chart_block = newline;
+            st = newline ? MDF_OK : emit_chart_block(ps, impl, renderer, sink, impl->chart_kind);
         }
         goto reset_line;
     }
     if (impl->in_chart_block) {
-        if (chart_prefix_is_closing_fence_line(impl, ps)) {
+        if (ps->fence_close_ticks >= impl->fence_ticks) {
             int kind;
 
             kind = impl->chart_kind;
@@ -5184,115 +4775,90 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
             }
             goto reset_line;
         }
-        if (ps->prefix_len > 0) {
-            size_t content_start;
-            size_t content_len;
-
-            content_start = chart_skip_container_prefixes(ps->prefix, ps->prefix_len);
-            content_len = content_start < ps->prefix_len ? ps->prefix_len - content_start : 0;
-            if (content_len > 0 && chart_append(impl, ps->prefix + content_start, content_len) != 0) {
-                return MDF_ERROR_NOMEM;
-            }
-        }
-        if (chart_append(impl, "\n", 1) != 0) {
+        st = emit_fenced_line_prefix(ps, impl, renderer, sink);
+        if (st != MDF_OK) return st;
+        if (fence_append(impl, "\n", 1) != 0) {
             return MDF_ERROR_NOMEM;
         }
         st = MDF_OK;
         goto reset_line;
     }
-    if (!ps->decided && prefix_is_bare_quote(ps)) {
+    if (impl->in_code_block && !ps->decided) {
+        if (ps->fence_close_ticks >= impl->fence_ticks) {
+            impl->in_code_block = 0;
+            ps->mode = 6;
+            st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
+            if (st == MDF_OK) st = close_fence_quotes(ps, impl, renderer, sink);
+        } else {
+            st = emit_fenced_line_prefix(ps, impl, renderer, sink);
+            if (st == MDF_OK) st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
+        }
+        goto reset_line;
+    }
+    /* LF and EOF reject incomplete task and fence prefixes alike. */
+    ps->hard_break = newline && ps->trailing_spaces >= 2;
+    if (ps->list_prefix) {
+        ps->list_prefix = LIST_PREFIX_NONE;
+        st = emit_pending_list_item_start(ps, impl, renderer, sink);
+        if (st != MDF_OK) return st;
+        st = flush_prefix(ps, renderer, sink);
+        if (st != MDF_OK) return st;
+    }
+    blank_depth = ps->decided ? -1 : blank_quote_depth(ps);
+    /* LF and EOF confirm a bare quote just like its optional space.
+     * Resolve its owner before saving a deferred blank line. */
+    if (blank_depth > ps->pending_quote_depth) {
+        st = resolve_prefix(ps, impl, renderer, sink, 1);
+        if (st != MDF_OK) return st;
+    }
+    if (blank_depth >= 0) {
+        if (impl->in_indent_code) {
+            ps->pending_soft_space = 0;
+            st = finish_indented_code(impl, renderer, sink);
+            if (st != MDF_OK || !blank_depth) goto reset_line;
+        }
+        /* Another explicit marker confirms the prior quoted blank.
+         * An unquoted paragraph boundary supplies its own separator. */
+        st = flush_pending_quote_blank(ps, impl, renderer, sink, blank_depth ? 1 : -1);
+        if (st != MDF_OK) return st;
+        trim_quote_lists(impl, blank_depth);
+        impl->prev_quote_line_text = 0;
+    }
+    if (blank_depth > 0) {
         ps->immediate_spaces_len = 0;
         st = flush_pending_list_item_end(impl, renderer, sink);
         if (st != MDF_OK) return st;
         ps->pending_soft_space = 0;
-        ps->prefix_len = 0;
-        impl->pending_bare_quote_blank_depth = 1;
+        impl->pending_quote_blank_padding = list_container(impl, 0, SIZE_MAX)->padding;
+        impl->pending_quote_blank_depth = blank_depth;
         st = MDF_OK;
-    } else if (!ps->decided && ps->thematic_possible && ps->thematic_count >= 3) {
+    } else if (!ps->decided && ps->thematic_count >= 3) {
         ps->immediate_spaces_len = 0;
-        st = flush_pending_list_item_end(impl, renderer, sink);
+        st = end_block_lists(impl, ps, renderer, sink);
         if (st != MDF_OK) return st;
-        ps->pending_soft_space = 0;
-        ps->prefix_len = 0;
+        st = finish_block_paragraph(ps, impl, renderer, sink);
+        if (st != MDF_OK) return st;
         st = render_emit(renderer, sink, MDF_TOKEN_THEMATIC_BREAK, NULL, 0, 0);
         impl->prev_quote_depth = 0;
-        impl->ordered_active = 0;
-    } else if (!ps->decided && prefix_all_blank(ps)) {
+    } else if (blank_depth == 0) {
+        int ended_item;
+
+        ended_item = impl->list_boundary;
         ps->immediate_spaces_len = 0;
-        if (impl->in_indent_code) {
-            st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
-            if (st != MDF_OK) return st;
-            impl->in_indent_code = 0;
-            while (impl->prev_quote_depth > 0) {
-                st = render_emit(renderer, sink, MDF_TOKEN_BLOCKQUOTE_END, NULL, 0, 0);
-                if (st != MDF_OK) return st;
-                impl->prev_quote_depth--;
-            }
-            ps->pending_soft_space = 0;
-            ps->prefix_len = 0;
-            impl->prev_quote_depth = 0;
-            goto reset_line;
-        }
-        had_pending_list_item_end = impl->pending_list_item_end;
-        if (had_pending_list_item_end) {
-            if (ps->pending_quote_depth > 0) {
-                st = flush_pending_list_item_end(impl, renderer, sink);
-                if (st != MDF_OK) return st;
-                impl->pending_quoted_list_blank_depth = ps->pending_quote_depth;
-                ps->pending_quote_depth = 0;
-                impl->list_blank_pending = 0;
-                impl->ordered_active = 0;
-                impl->list_continuation_indent = 0;
-                impl->list_visual_continuation_indent = 0;
-                impl->list_stack_len = 0;
-            } else if (impl->prev_quote_depth > 0) {
-                st = flush_pending_list_item_end(impl, renderer, sink);
-                if (st != MDF_OK) return st;
-                st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
-                if (st != MDF_OK) return st;
-                impl->prev_quote_depth = 0;
-                impl->list_blank_pending = 0;
-                impl->ordered_active = 0;
-                impl->list_continuation_indent = 0;
-                impl->list_visual_continuation_indent = 0;
-                impl->list_stack_len = 0;
-                ps->pending_soft_space = 0;
-                ps->prefix_len = 0;
-                goto reset_line;
-            } else if (!impl->list_blank_pending) {
-                impl->pending_list_blank_breaks = 2;
-                impl->list_blank_pending = 1;
-                ps->pending_soft_space = 0;
-                ps->prefix_len = 0;
-                st = MDF_OK;
-                goto reset_line;
-            } else {
-                impl->list_blank_pending = 1;
-                ps->pending_soft_space = 0;
-                ps->prefix_len = 0;
-                st = MDF_OK;
-                goto reset_line;
-            }
-        } else {
-            st = flush_pending_list_item_end(impl, renderer, sink);
-            if (st != MDF_OK) return st;
-            impl->list_continuation_indent = 0;
-            impl->list_visual_continuation_indent = 0;
-            impl->list_stack_len = 0;
-        }
         ps->pending_soft_space = 0;
         ps->prefix_len = 0;
-        if (impl->pending_quoted_list_blank_depth > 0) {
-            st = MDF_OK;
-        } else if (ps->pending_quote_depth > 0) {
-            st = emit_quote_prefix_depth_level(ps, renderer, sink, ps->pending_quote_depth, 1);
-            ps->pending_quote_depth = 0;
-            if (st == MDF_OK) {
-                st = emit_quote_suffixes(ps, impl, renderer, sink);
-            }
-        } else if (ps->quote_depth > 0) {
-            st = emit_quote_suffixes(ps, impl, renderer, sink);
-        } else if (impl->prev_hard_break) {
+        if (impl->list_boundary && !impl->prev_quote_depth) {
+            st = finish_list_paragraph(impl, renderer, sink);
+            if (st != MDF_OK) return st;
+            impl->list_boundary = LIST_BLANK_PENDING;
+            goto reset_line;
+        }
+        st = flush_pending_list_item_end(impl, renderer, sink);
+        if (st != MDF_OK) return st;
+        if (ended_item) {
+            impl->prev_quote_depth = 0;
+            st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
+        } else if (impl->prev_hard_break && !impl->prev_quote_depth) {
             st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
         } else {
             st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
@@ -5300,54 +4866,51 @@ static mdf_status end_line(parse_state *ps, mdf_parser_impl *impl, mdf_renderer 
         }
     } else {
         ps->immediate_spaces_len = 0;
-        st = flush_prefix(ps, renderer, sink);
+        /* A line ending rejects an unfinished marker. Resolve the same
+         * container and paragraph boundary as any other rejecting byte. */
+        st = !ps->decided && ps->prefix_len ? resolve_prefix(ps, impl, renderer, sink, 1) :
+             flush_prefix(ps, renderer, sink);
         if (st != MDF_OK) return st;
+        if (newline && !ps->hard_break && !impl->in_code_block && !ps->quote_depth && ps->mode == 0) {
+            st = settle_ansi_word(renderer, sink, '\n');
+            if (st != MDF_OK) return st;
+        }
         if (ps->mode == 6) {
             st = MDF_OK;
         } else if (impl->in_code_block || ps->mode == 3) {
             st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
         } else if (ps->mode == 1) {
             st = render_emit(renderer, sink, MDF_TOKEN_HEADING_END, NULL, 0, ps->heading_level);
-        } else if (ps->mode == 2) {
-            impl->prev_quote_depth = ps->quote_depth > 0 ? ps->quote_depth : 1;
-            impl->prev_quote_line_text = 1;
-            st = render_emit(renderer, sink, MDF_TOKEN_BLOCKQUOTE_END, NULL, 0, 0);
-        } else if (ps->mode == 4) {
-            impl->prev_quote_line_text = 0;
-            impl->pending_list_item_end = 1;
-            if (ps->hard_break) {
-                impl->list_hard_break_pending = 1;
-                st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
-            } else {
-                st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, -1);
-            }
         } else {
-            if (ps->quote_depth > 0) {
-                if (!impl->pending_list_item_end && impl->list_continuation_indent == 0) {
-                    impl->prev_quote_line_text = 1;
-                }
-                ps->pending_soft_space = 0;
-                if (ps->hard_break) {
-                    st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
-                }
-            } else if (ps->hard_break) {
-                ps->pending_soft_space = 0;
+            if (ps->mode == 4 || impl->list_boundary) {
+                impl->list_boundary = ps->hard_break ? LIST_HARD_BREAK : LIST_SOFT_BREAK;
+                impl->prev_quote_line_text = 0;
+            } else if (ps->quote_depth && (!current_list(impl)->content || (ps->quote_parent && !impl->list_stack[ps->quote_parent].quote_depth))) {
+                impl->prev_quote_line_text = 1;
+            }
+            ps->pending_soft_space = !ps->quote_depth && !ps->hard_break && ps->mode != 4;
+            if (ps->hard_break) {
+                mdf_impl *render;
+
+                /* Commit the break now. Only the next line can establish
+                 * whether a quote or list prefix belongs after it. */
+                render = mdf_renderer_is_builtin(renderer) ? (mdf_impl *)renderer->impl : NULL;
+                if (render) render->source_hard_break = 1;
                 st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
-            } else {
-                ps->pending_soft_space = 1;
+                if (st == MDF_OK) st = emit_quote_suffixes(ps, impl, renderer, sink);
+                if (render) render->source_hard_break = 0;
+                goto reset_line;
             }
-            if (!ps->hard_break) {
-                st = MDF_OK;
-            }
+            if (ps->mode == 4) st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, -1);
         }
         if (st == MDF_OK) {
-            if (ps->mode == 4 && ps->quote_depth > 0 && impl->ordered_active) {
-                st = flush_pending_list_item_end(impl, renderer, sink);
-                if (st != MDF_OK) {
-                    return st;
-                }
-            }
             st = emit_quote_suffixes(ps, impl, renderer, sink);
+            /* Only paragraph lines can continue a quote lazily. A
+             * heading ends here, even when it belongs to a list. */
+            if (ps->mode == 1) {
+                impl->prev_quote_depth = 0;
+                impl->prev_quote_line_text = 0;
+            }
         }
     }
 reset_line:
@@ -5355,783 +4918,503 @@ reset_line:
     return st;
 }
 
-static int prefix_matches(parse_state *ps, const char *s)
-{
-    size_t n;
-
-    n = strlen(s);
-    return ps->prefix_len == n && memcmp(ps->prefix, s, n) == 0;
-}
-
 static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, char c);
 
-static int parse_ordered_marker(parse_state *ps, size_t start, size_t *after_marker, unsigned long *number, char *delimiter)
+/* Plan the level without popping ancestors or advancing an ordinal
+ * until the normalized marker fits the renderer's token. */
+static mdf_list_level *plan_list_level(mdf_parser_impl *impl, size_t indent, int quote_depth,
+                                       int ordered, mdf_list_level *level)
 {
-    size_t i;
-    size_t digits;
-    unsigned long value;
+    mdf_list_level *parent;
 
-    i = start;
-    digits = 0;
-    value = 0;
-    while (i < ps->prefix_len && ps->prefix[i] >= '0' && ps->prefix[i] <= '9') {
-        if (digits + 2 >= sizeof(ps->list_marker)) {
-            return 0;
-        }
-        value = value * 10 + (unsigned long)(ps->prefix[i] - '0');
-        i++;
-        digits++;
+    parent = current_list(impl);
+    while (parent->quote_depth > quote_depth || (parent->quote_depth == quote_depth && parent->source > indent))
+        parent--;
+    if (parent != impl->list_stack && parent->quote_depth == quote_depth && parent->source == indent) {
+        *level = *parent;
+        return parent;
     }
-    if (digits == 0 || i >= ps->prefix_len) {
-        return 0;
+    if (parent == impl->list_stack + MDF_MAX_LIST_DEPTH) return NULL;
+    level->quote_depth = quote_depth;
+    level->source = (unsigned short)indent;
+    level->visual = indent ? 2 : 0;
+    if (parent->quote_depth == quote_depth) {
+        level->visual += parent->visual;
+        /* Numbered sublists use a compact step unless renumbering
+         * widened the parent marker. Its padding survives quote breaks. */
+        if (indent >= parent->content && level->visual < parent->padding &&
+            (!ordered || parent->padding - parent->visual > parent->content - parent->source))
+            level->visual = parent->padding;
     }
-    if (ps->prefix[i] != '.' && ps->prefix[i] != ')') {
-        return 0;
-    }
-    *delimiter = ps->prefix[i];
-    i++;
-    if (i >= ps->prefix_len) {
-        return 0;
-    }
-    if (ps->prefix[i] != ' ') {
-        return 0;
-    }
-    if (start + digits + 1 >= sizeof(ps->list_marker)) {
-        return 0;
-    }
-    ps->list_marker_len = start + digits + 1;
-    if (start > 0) {
-        memcpy(ps->list_marker, ps->prefix, start);
-    }
-    memcpy(ps->list_marker + start, ps->prefix + start, digits + 1);
-    *after_marker = i + 1;
-    *number = value;
-    return 1;
+    level->next = 0;
+    return parent + 1;
 }
 
-static size_t list_visual_indent_for_marker(mdf_parser_impl *impl, size_t source_indent)
+static mdf_status start_list_item(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer,
+                                  mdf_sink *sink, size_t indent, size_t separator)
 {
-    size_t n;
+    mdf_list_level level;
+    mdf_list_level *slot;
+    char marker[32];
+    int length;
     size_t i;
-    size_t parent_visual;
-    size_t visual_indent;
+    int ordered;
+    int child;
+    mdf_list_level *parent;
+    mdf_status st;
 
-    n = impl->list_stack_len;
-    while (n > 0 && impl->list_source_indents[n - 1] > source_indent) {
-        n--;
+    ordered = separator > indent + 1;
+    parent = current_list(impl);
+    slot = plan_list_level(impl, indent, ps->quote_depth, ordered, &level);
+    if (!slot || separator + 1 >= sizeof(ps->prefix)) {
+        ps->decided = 1;
+        return flush_prefix(ps, renderer, sink);
     }
-    impl->list_stack_len = n;
-    for (i = 0; i < n; i++) {
-        if (impl->list_source_indents[i] == source_indent) {
-            return impl->list_visual_indents[i];
+    child = !ordered && impl->list_boundary && slot - 1 == parent &&
+            parent->quote_depth == ps->quote_depth && indent >= parent->content;
+    if (ordered) {
+        unsigned long number;
+
+        number = level.next;
+        if (!number) {
+            for (i = indent; i + 1 < separator; i++)
+                number = number * 10 + (unsigned long)(ps->prefix[i] - '0');
         }
-    }
-    parent_visual = 0;
-    for (i = 0; i < n; i++) {
-        if (impl->list_source_indents[i] < source_indent) {
-            parent_visual = impl->list_visual_indents[i];
+        /* A generated ordinal may grow beyond the source digit limit.
+         * Never roll its successor over to the unnumbered sentinel. */
+        if (number == ULONG_MAX) {
+            ps->decided = 1;
+            return flush_prefix(ps, renderer, sink);
         }
+        length = sprintf(marker, "%lu%c", number, ps->prefix[separator - 1]);
+        level.next = number + 1;
+    } else {
+        level.next = 0;
+        marker[0] = '-';
+        length = 1;
     }
-    visual_indent = source_indent == 0 ? 0 : parent_visual + 2;
-    if (n < sizeof(impl->list_source_indents) / sizeof(impl->list_source_indents[0])) {
-        impl->list_source_indents[n] = source_indent;
-        impl->list_visual_indents[n] = visual_indent;
-        impl->list_stack_len = n + 1;
+    if (length <= 0 || level.visual + (size_t)length >= sizeof(ps->list_marker)) {
+        ps->decided = 1;
+        return flush_prefix(ps, renderer, sink);
     }
-    return visual_indent;
+    memset(ps->list_marker, ' ', level.visual);
+    memcpy(ps->list_marker + level.visual, marker, (size_t)length);
+    ps->list_marker_len = level.visual + (size_t)length;
+    if (child) {
+        st = finish_list_paragraph(impl, renderer, sink);
+        if (st != MDF_OK) return st;
+        st = impl->list_boundary == LIST_SOFT_BREAK ?
+            render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0) : MDF_OK;
+        impl->list_boundary = LIST_CLOSED;
+        if (st == MDF_OK && parent->next)
+            st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
+    } else {
+        st = flush_pending_list_item_end(impl, renderer, sink);
+    }
+    if (st != MDF_OK) return st;
+    /* The required separator counts once, including a tab. Further
+     * source padding belongs to the item prefix. */
+    level.content = (unsigned short)(separator + 1);
+    level.padding = (unsigned char)(ps->list_marker_len + 1);
+    *slot = level;
+    impl->list_stack_len = (size_t)(slot - impl->list_stack);
+    st = finish_block_paragraph(ps, impl, renderer, sink);
+    if (st != MDF_OK) return st;
+    ps->prefix_len = 0;
+    ps->decided = 1;
+    ps->mode = 4;
+    ps->list_prefix = LIST_PREFIX_ITEM;
+    ps->list_item_start_pending = 1;
+    return ordered ? emit_pending_list_item_start(ps, impl, renderer, sink) : MDF_OK;
 }
 
-static int format_ordered_marker(parse_state *ps, size_t visual_indent, unsigned long number, char delimiter)
+/* The opening run alone cannot end a paragraph. Keep its original
+ * prefix intact until a line ending confirms a block or a backtick
+ * sends the prefix through ordinary inline continuation. */
+static mdf_status probe_fence(parse_state *ps, mdf_parser_impl *impl, size_t start)
 {
-    char digits[32];
-    int digits_len;
-    size_t marker_len;
+    impl->fence_marker = ps->prefix[start];
+    impl->fence_ticks = 3;
+    ps->decided = 1;
+    ps->mode = 7;
+    return MDF_OK;
+}
 
-    digits_len = sprintf(digits, "%lu", number);
-    if (digits_len <= 0) {
-        return 0;
+/* Both list kinds measure source padding before classifying the first
+ * content. Only a bullet can introduce a task. A fence uses the same
+ * opener, info string and container as on a continuation line. */
+static mdf_status feed_list_prefix(parse_state *ps, mdf_parser_impl *impl,
+                                   mdf_renderer *renderer, mdf_sink *sink, char c)
+{
+    mdf_list_level *list;
+    mdf_status st;
+    size_t start;
+    int task;
+    int fence;
+
+    list = current_list(impl);
+    ps->prefix[ps->prefix_len++] = c;
+    start = table_trim_left(ps->prefix, 0, ps->prefix_len);
+    if (start == ps->prefix_len) {
+        if (ps->list_prefix == LIST_PREFIX_ITEM) list->content += c == '\t' ? 4 - list->content % 4 : 1;
+        else ps->trailing_spaces = c == '\t' ? 0 : ps->trailing_spaces + 1;
+        if (start < LIST_PREFIX_PADDING_LIMIT) return MDF_OK;
+    } else ps->trailing_spaces = 0;
+    task = ps->list_prefix == LIST_PREFIX_ITEM && !list->next &&
+           list_task_prefix(ps->prefix + start, ps->prefix_len - start);
+    if (task && ps->prefix_len - start < 4) return MDF_OK;
+    st = emit_pending_list_item_start(ps, impl, renderer, sink);
+    if (st != MDF_OK) return st;
+    fence = fence_prefix(ps->prefix + start, ps->prefix_len - start, impl->deck_slide);
+    if (fence < 0) {
+        /* The first tick already confirms the visible list marker. */
+        if (mdf_renderer_is_builtin(renderer)) {
+            mdf_impl *render;
+
+            render = (mdf_impl *)renderer->impl;
+            if (render->format == MDF_FORMAT_ANSI && ansi_flush_pending_list_marker_if_any(render, sink) != 0)
+                return mdf_renderer_fail_from_impl(renderer, render, "sink write failed");
+        }
+        return MDF_OK;
     }
-    marker_len = visual_indent + (size_t)digits_len + 1;
-    if (marker_len >= sizeof(ps->list_marker)) {
-        return 0;
+    if (!task) {
+        ps->list_prefix = LIST_PREFIX_NONE;
+        return fence ? probe_fence(ps, impl, start) : flush_prefix(ps, renderer, sink);
     }
-    if (visual_indent > 0) {
-        memset(ps->list_marker, ' ', visual_indent);
+    /* Confirm the checkbox and its separator together. The renderer
+     * owns its placement, including when a fence supplies the body. */
+    list->content += 4;
+    list->padding += 4;
+    ps->prefix_len = 0;
+    ps->list_prefix = LIST_PREFIX_TASK_BODY;
+    st = ps->prefix[start + 1] == ' ' ? render_emit(renderer, sink, MDF_TOKEN_TASK_UNCHECKED, NULL, 0, 0) :
+         render_emit(renderer, sink, MDF_TOKEN_TASK_CHECKED, ps->prefix + start + 1, 1, 0);
+    if (st != MDF_OK) return st;
+    return render_emit(renderer, sink, MDF_TOKEN_SPACE, " ", 1, 0);
+}
+
+static mdf_status start_indented_code(parse_state *ps, mdf_parser_impl *impl,
+                                      mdf_renderer *renderer, mdf_sink *sink, const mdf_list_level *list)
+{
+    size_t padding;
+    mdf_status st;
+
+    impl->list_stack_len = list->content ? (size_t)(list - impl->list_stack) : ps->quote_parent;
+    st = flush_pending_list_item_end(impl, renderer, sink);
+    if (st != MDF_OK) return st;
+    st = flush_pending_quote_prefix(ps, impl, renderer, sink);
+    if (st != MDF_OK) return st;
+    if (ps->quote_depth) {
+        impl->prev_quote_line_text = 0;
+    } else {
+        st = finish_block_paragraph(ps, impl, renderer, sink);
+        if (st != MDF_OK) return st;
     }
-    memcpy(ps->list_marker + visual_indent, digits, (size_t)digits_len);
-    ps->list_marker[visual_indent + (size_t)digits_len] = delimiter;
-    ps->list_marker_len = marker_len;
-    return 1;
+    padding = code_list_padding(impl, renderer, ps->quote_depth, list->padding);
+    if (padding && !ps->quote_depth) {
+        st = emit_space_prefix(renderer, sink, padding);
+        if (st != MDF_OK) return st;
+    }
+    if (!impl->in_indent_code) {
+        st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, ps->quote_depth);
+        if (st != MDF_OK) return st;
+        impl->in_indent_code = 1;
+    }
+    ps->decided = 1;
+    ps->mode = 3;
+    if (padding && ps->quote_depth) {
+        st = emit_fence_run(impl, renderer, sink, ' ', padding);
+        if (st != MDF_OK) return st;
+    }
+    st = emit_code_prefix(ps, impl, renderer, sink, list->content + 4u);
+    ps->prefix_len = 0;
+    return st;
+}
+
+static int prefix_quote_depth(const parse_state *ps)
+{
+    return ps->pending_quote_depth ? ps->pending_quote_depth : ps->quote_depth;
+}
+
+static void consume_quote_prefix(parse_state *ps)
+{
+    ps->prefix_len = ps->cursor.extra;
+    if (ps->prefix_len) memset(ps->prefix, ' ', ps->prefix_len);
 }
 
 static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, char c)
 {
-    size_t i;
-    size_t after_marker;
-    size_t marker_indent;
-    size_t marker_visual_indent;
-    unsigned long ordered_number;
-    unsigned long ordered_display;
-    char ordered_delimiter;
-    int continued_after_blank;
-    int indented_list_marker;
-    int quoted_list_boundary;
-    int hashes;
     mdf_status st;
 
     if (c == '\r') {
         return MDF_OK;
     }
-    if (c == '\n') {
-        ps->hard_break = ps->trailing_spaces >= 2;
-        if (ps->list_task_probe && ps->task_len > 0) {
-            st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->task, ps->task_len, 0);
-            if (st != MDF_OK) {
-                return st;
-            }
-            ps->task_len = 0;
-            ps->list_task_probe = 0;
+    if (c == '\n') return end_line(ps, impl, renderer, sink, 1);
+    advance_prefix(&ps->cursor, c);
+    if (ps->fence_quote_space) {
+        ps->fence_quote_space = 0;
+        if (c == ' ' || c == '\t') {
+            consume_quote_prefix(ps);
+            return MDF_OK;
         }
-        return end_line(ps, impl, renderer, sink);
+    }
+    if (ps->fence_close_ticks > 0) {
+        if (!ps->fence_close_padding && c == impl->fence_marker) {
+            ps->fence_close_ticks++;
+        } else if (ps->fence_close_ticks >= impl->fence_ticks && (c == ' ' || c == '\t')) {
+            ps->fence_close_padding = 1;
+        } else {
+            st = emit_fenced_line_prefix(ps, impl, renderer, sink);
+            if (st != MDF_OK) return st;
+            return feed_decided(ps, impl, renderer, sink, c);
+        }
+        return retain_fence_byte(ps, impl, c);
     }
     if (ps->prefix_len >= sizeof(ps->prefix)) {
         ps->decided = 1;
-        st = flush_prefix(ps, renderer, sink);
+        if (impl->in_code_block || impl->in_chart_block) {
+            st = emit_fenced_line_prefix(ps, impl, renderer, sink);
+        } else {
+            st = flush_prefix(ps, renderer, sink);
+        }
         if (st != MDF_OK) {
             return st;
         }
         return feed_decided(ps, impl, renderer, sink, c);
     }
     ps->prefix[ps->prefix_len++] = c;
-    if (impl->in_chart_block) {
+    if (impl->in_code_block || impl->in_chart_block) {
         size_t content_start;
-        size_t content_len;
+        int content;
 
-        if (chart_prefix_is_closing_fence_line(impl, ps)) {
+        content = fence_content_start(impl, ps, &content_start);
+        if (content == 0) {
+            /* Consume each confirmed marker and its optional separator
+             * as on the opener. Only the next indentation remains pending. */
+            if (c == '>') {
+                ps->fence_quotes++;
+                ps->fence_quote_space = 1;
+                ps->prefix_len = 0;
+            }
             return MDF_OK;
         }
-        if (chart_prefix_is_partial_fence(impl, ps)) {
+        if (content > 0 && ps->prefix[content_start] == impl->fence_marker) {
+            ps->fence_close_ticks = 1;
             return MDF_OK;
         }
-        ps->decided = 1;
-        ps->mode = 8;
-        content_start = chart_skip_container_prefixes(ps->prefix, ps->prefix_len);
-        content_len = content_start < ps->prefix_len ? ps->prefix_len - content_start : 0;
-        if (content_len > 0 && chart_append(impl, ps->prefix + content_start, content_len) != 0) {
-            return MDF_ERROR_NOMEM;
-        }
-        ps->prefix_len = 0;
-        return MDF_OK;
+        return emit_fenced_line_prefix(ps, impl, renderer, sink);
     }
-    if (impl->in_code_block) {
-        if (prefix_matches(ps, "```")) {
-            impl->in_code_block = 0;
-            ps->prefix_len = 0;
-            ps->decided = 1;
-            ps->mode = 6;
-            return render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
-        }
-        if (ps->prefix[0] == '`' && ps->prefix_len < 3) {
-            return MDF_OK;
-        }
-        ps->decided = 1;
-        ps->mode = 3;
-        st = render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, ps->prefix, ps->prefix_len, 0);
-        ps->prefix_len = 0;
-        return st;
+    return resolve_prefix(ps, impl, renderer, sink, 0);
+}
+
+static mdf_status resolve_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, int final)
+{
+    size_t i;
+    size_t marker_visual_indent;
+    int marker;
+    int block;
+    int depth;
+    mdf_list_level *list;
+    int opens_fence;
+    int leaves_quote;
+    int indented;
+    int hashes;
+    int quote;
+    char c;
+    mdf_status st;
+
+    c = ps->prefix[ps->prefix_len - 1];
+    i = mdf_indent_bytes(ps->prefix, ps->prefix_len, SIZE_MAX, &marker_visual_indent);
+    if (i == ps->prefix_len && !ps->quote_padding_pending) return MDF_OK;
+    depth = prefix_quote_depth(ps);
+    list = list_container(impl, depth, i == ps->prefix_len ? SIZE_MAX : marker_visual_indent);
+    indented = marker_visual_indent >= list->content + 4u;
+    quote = i < ps->prefix_len && !indented && ps->prefix[i] == '>' &&
+            (i + 1 == ps->prefix_len || ps->prefix[i + 1] == ' ' || ps->prefix[i + 1] == '\t');
+    /* Content or code indentation settles the outer list padding.
+     * A blank quote or a possible deeper marker is still undecided. */
+    if (ps->quote_padding_pending && !quote && (indented || i < ps->prefix_len)) {
+        st = emit_space_prefix(renderer, sink, fitting_padding(renderer, depth, ps->quote_padding_pending));
+        if (st != MDF_OK) return st;
+        ps->quote_padding_pending = 0;
     }
-    if (ps->prefix[0] == '`' && ps->prefix_len < 3) {
-        return MDF_OK;
-    }
-    i = 0;
-    while (i < ps->prefix_len && (ps->prefix[i] == ' ' || ps->prefix[i] == '\t')) i++;
-    if (i == ps->prefix_len) {
-        if (i < 4) {
-            return MDF_OK;
-        }
-        return MDF_OK;
-    }
-    if (impl->pending_list_blank_breaks > 0) {
+    if (i == ps->prefix_len || (!final && ps->prefix[0] == '`' && ps->prefix_len < 3)) return MDF_OK;
+    if (impl->list_boundary == LIST_BLANK_PENDING) {
         st = flush_pending_list_blank_breaks(impl, renderer, sink);
         if (st != MDF_OK) {
             return st;
         }
     }
-    if (impl->pending_bare_quote_blank_depth > 0) {
-        if (ps->prefix[i] == '>' && (i + 1 == ps->prefix_len || ps->prefix[i + 1] == ' ')) {
-            if (i + 1 == ps->prefix_len) {
-                return MDF_OK;
-            }
-            st = flush_pending_bare_quote_blank(ps, impl, renderer, sink, 1);
-            if (st != MDF_OK) {
-                return st;
-            }
-        } else {
-            st = flush_pending_bare_quote_blank(ps, impl, renderer, sink, 0);
-            if (st != MDF_OK) {
-                return st;
-            }
-        }
-    }
-    if (impl->pending_quoted_list_blank_depth > 0) {
-        if (ps->prefix[i] == '>' && (i + 1 == ps->prefix_len || ps->prefix[i + 1] == ' ')) {
-            if (i + 1 == ps->prefix_len) {
-                return MDF_OK;
-            }
-            st = flush_pending_quoted_list_blank(ps, impl, renderer, sink, 1);
-            if (st != MDF_OK) {
-                return st;
-            }
-        } else {
-            st = flush_pending_quoted_list_blank(ps, impl, renderer, sink, 0);
-            if (st != MDF_OK) {
-                return st;
-            }
-        }
-    }
-    if (ps->pending_quote_depth > 0 && ps->prefix[i] != '>') {
-        if (impl->pending_list_item_end) {
-            if (ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') {
-                if (i + 1 == ps->prefix_len) {
-                    return MDF_OK;
-                }
-                if (ps->prefix[i + 1] == ' ') {
-                    st = flush_pending_list_item_end(impl, renderer, sink);
-                    if (st != MDF_OK) {
-                        return st;
-                    }
-                    st = flush_pending_quote_prefix(ps, renderer, sink, 0);
-                    if (st != MDF_OK) {
-                        return st;
-                    }
-                    ps->list_marker_quote_context = 1;
-                    i = 0;
-                    while (i < ps->prefix_len && (ps->prefix[i] == ' ' || ps->prefix[i] == '\t')) i++;
-                } else {
-                    st = flush_pending_quote_prefix(ps, renderer, sink, 0);
-                    if (st != MDF_OK) {
-                        return st;
-                    }
-                    if (i > 0) {
-                        memmove(ps->prefix, ps->prefix + i, ps->prefix_len - i);
-                        ps->prefix_len -= i;
-                    }
-                    ps->pending_soft_space = 0;
-                    ps->decided = 1;
-                    return flush_prefix(ps, renderer, sink);
-                }
-            } else if (ps->prefix[i] >= '0' && ps->prefix[i] <= '9') {
-                size_t j;
-
-                j = i;
-                while (j < ps->prefix_len && ps->prefix[j] >= '0' && ps->prefix[j] <= '9') {
-                    j++;
-                }
-                if (j == ps->prefix_len) {
-                    return MDF_OK;
-                }
-                if (ps->prefix[j] == '.' || ps->prefix[j] == ')') {
-                    if (j + 1 == ps->prefix_len) {
-                        return MDF_OK;
-                    }
-                    if (ps->prefix[j + 1] == ' ') {
-                        st = flush_pending_list_item_end(impl, renderer, sink);
-                        if (st != MDF_OK) {
-                            return st;
-                        }
-                        st = flush_pending_quote_prefix(ps, renderer, sink, 0);
-                        if (st != MDF_OK) {
-                            return st;
-                        }
-                        ps->list_marker_quote_context = 1;
-                        i = 0;
-                        while (i < ps->prefix_len && (ps->prefix[i] == ' ' || ps->prefix[i] == '\t')) i++;
-                    } else {
-                        st = flush_pending_quote_prefix(ps, renderer, sink, 0);
-                        if (st != MDF_OK) {
-                            return st;
-                        }
-                        if (i > 0) {
-                            memmove(ps->prefix, ps->prefix + i, ps->prefix_len - i);
-                            ps->prefix_len -= i;
-                        }
-                        ps->pending_soft_space = 0;
-                        ps->decided = 1;
-                        return flush_prefix(ps, renderer, sink);
-                    }
-                } else {
-                    st = flush_pending_quote_prefix(ps, renderer, sink, 0);
-                    if (st != MDF_OK) {
-                        return st;
-                    }
-                    if (i > 0) {
-                        memmove(ps->prefix, ps->prefix + i, ps->prefix_len - i);
-                        ps->prefix_len -= i;
-                    }
-                    ps->pending_soft_space = 0;
-                    ps->decided = 1;
-                    return flush_prefix(ps, renderer, sink);
-                }
-            } else {
-                st = flush_pending_quote_prefix(ps, renderer, sink, 0);
-                if (st != MDF_OK) {
-                    return st;
-                }
-                if (i > 0) {
-                    memmove(ps->prefix, ps->prefix + i, ps->prefix_len - i);
-                    ps->prefix_len -= i;
-                }
-                ps->pending_soft_space = 0;
-                ps->decided = 1;
-                return flush_prefix(ps, renderer, sink);
-            }
-        }
-        if (!impl->pending_list_item_end) {
-            st = flush_pending_list_item_end(impl, renderer, sink);
-            if (st != MDF_OK) {
-                return st;
-            }
-        }
-        if (impl->prev_quote_line_text &&
-            (ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
-            i + 1 == ps->prefix_len) {
-            return MDF_OK;
-        }
-        if ((ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
-            i + 1 < ps->prefix_len && ps->prefix[i + 1] == ' ' && impl->prev_quote_line_text) {
-            st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
-            if (st != MDF_OK) {
-                return st;
-            }
-            impl->prev_quote_line_text = 0;
-        }
-        st = flush_pending_quote_prefix(ps, renderer, sink, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        ps->list_marker_quote_context = 1;
-        i = 0;
-        while (i < ps->prefix_len && (ps->prefix[i] == ' ' || ps->prefix[i] == '\t')) i++;
-    }
-    quoted_list_boundary = 0;
-    if ((ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
-        i + 1 < ps->prefix_len && ps->prefix[i + 1] == ' ') {
-        quoted_list_boundary = 1;
-    } else if (parse_ordered_marker(ps, i, &after_marker, &ordered_number, &ordered_delimiter)) {
-        quoted_list_boundary = 1;
-    }
-    if (impl->prev_quote_depth > 0 && ps->quote_depth == 0 && i == 0 && ps->prefix[i] != '>') {
-        if (impl->prev_quote_line_text &&
-            (ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
-            i + 1 == ps->prefix_len) {
-            return MDF_OK;
-        }
-        if (impl->prev_quote_line_text && quoted_list_boundary) {
-            st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
-            if (st != MDF_OK) {
-                return st;
-            }
-            impl->prev_quote_line_text = 0;
-        }
-        st = emit_quote_prefix_depth(ps, renderer, sink, impl->prev_quote_depth);
-        if (st != MDF_OK) {
-            return st;
-        }
-    }
-    if (impl->in_indent_code && i < 4) {
-        st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_END, NULL, 0, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        impl->in_indent_code = 0;
-    }
-    if (impl->list_blank_pending && impl->list_continuation_indent > 0 &&
-        i >= impl->list_continuation_indent && ps->prefix[i] == '>' &&
-        i + 1 == ps->prefix_len) {
-        return MDF_OK;
-    }
-    if (impl->list_blank_pending && impl->list_continuation_indent > 0 &&
-        i >= impl->list_continuation_indent && ps->prefix[i] == '>' &&
-        i + 1 < ps->prefix_len && ps->prefix[i + 1] == ' ') {
-        size_t indent;
-
-        indent = impl->list_visual_continuation_indent;
-        st = flush_pending_list_item_end(impl, renderer, sink);
+    /* Only the same quote container can continue indented code.
+     * While consuming its markers the indentation is still undecided. */
+    if (impl->in_indent_code && !(quote && depth < impl->prev_quote_depth) &&
+        !(indented && depth == impl->prev_quote_depth)) {
+        st = finish_indented_code(impl, renderer, sink);
         if (st != MDF_OK) return st;
-        if (indent > 0) {
-            st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->prefix, indent, 0);
-            if (st != MDF_OK) return st;
-        }
-        impl->list_blank_pending = 0;
-        impl->ordered_active = 0;
-        ps->pending_quote_depth = ps->pending_quote_depth > 0 ? ps->pending_quote_depth + 1 : ps->quote_depth + 1;
-        ps->prefix_len = 0;
-        ps->decided = 0;
-        return MDF_OK;
     }
-    if (impl->list_blank_pending && impl->list_continuation_indent > 0 &&
-        i >= impl->list_continuation_indent + 4) {
-        size_t indent;
-        size_t code_start;
-
-        indent = impl->list_visual_continuation_indent;
-        code_start = impl->list_continuation_indent + 4;
-        st = flush_pending_list_item_end(impl, renderer, sink);
+    if (quote && !final && i + 1 == ps->prefix_len) return MDF_OK;
+    if (depth && !quote) trim_quote_lists(impl, depth);
+    if (impl->pending_quote_blank_depth) {
+        st = flush_pending_quote_blank(ps, impl, renderer, sink, quote);
         if (st != MDF_OK) return st;
-        if (indent > 0) {
-            st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->prefix, indent, 0);
-            if (st != MDF_OK) return st;
-        }
-        impl->list_blank_pending = 0;
-        impl->ordered_active = 0;
-        if (!impl->in_indent_code) {
-            st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
-            if (st != MDF_OK) return st;
-            impl->in_indent_code = 1;
-        }
-        ps->decided = 1;
-        ps->mode = 3;
-        st = render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, ps->prefix + code_start, ps->prefix_len - code_start, 0);
-        ps->prefix_len = 0;
-        return st;
     }
-    indented_list_marker = 0;
-    if (impl->list_continuation_indent > 0 && i >= 4) {
-        if (ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') {
-            if (i + 1 == ps->prefix_len) {
-                return MDF_OK;
-            }
-            if (ps->prefix[i + 1] == ' ') {
-                indented_list_marker = 1;
-            }
-        } else if (ps->prefix[i] >= '0' && ps->prefix[i] <= '9') {
-            size_t j;
+    block = impl->list_boundary == LIST_BLOCK_BREAK || !impl->list_boundary;
+    if (quote) {
+        int changed_owner;
 
-            j = i;
-            while (j < ps->prefix_len && ps->prefix[j] >= '0' && ps->prefix[j] <= '9') {
-                j++;
-            }
-            if (j == ps->prefix_len) {
-                return MDF_OK;
-            }
-            if (ps->prefix[j] == '.' || ps->prefix[j] == ')') {
-                if (j + 1 == ps->prefix_len) {
-                    return MDF_OK;
-                }
-                if (ps->prefix[j + 1] == ' ') {
-                    indented_list_marker = 1;
-                }
-            }
+        changed_owner = list_container(impl, depth, SIZE_MAX) != list;
+        if (ps->pending_soft_space || changed_owner) {
+            st = finish_block_paragraph(ps, impl, renderer, sink);
+            if (st != MDF_OK) return st;
         }
-    }
-    if (impl->list_continuation_indent > 0 && i >= impl->list_continuation_indent &&
-        (ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
-        i + 1 == ps->prefix_len) {
-        return MDF_OK;
-    }
-    if (chart_fence_start_is_partial(ps)) {
-        return MDF_OK;
-    }
-    if (chart_fence_start_matches(impl, ps)) {
-        st = prepare_fenced_block_boundary(ps, impl, renderer, sink);
-        if (st != MDF_OK) return st;
-        impl->ordered_active = 0;
-        impl->list_blank_pending = 0;
-        ps->prefix_len = 0;
-        ps->decided = 1;
-        ps->mode = 7;
-        impl->pending_fence = 1;
-        impl->fence_info_len = 0;
-        impl->fence_info[0] = '\0';
-        return MDF_OK;
-    }
-    if (!indented_list_marker && impl->list_continuation_indent > 0 && i >= impl->list_continuation_indent &&
-        ps->prefix[i] != '>' &&
-        !((ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') &&
-          i + 1 < ps->prefix_len && ps->prefix[i + 1] == ' ')) {
-        continued_after_blank = impl->list_blank_pending;
-        if (continued_after_blank && i > impl->list_visual_continuation_indent) {
-            size_t trim;
+        /* Quote ownership comes from the source indent. Ending a line
+         * can clear both the renderer's padding and the pending item. */
+        if (list->content) ps->quote_parent = (size_t)(list - impl->list_stack);
+        if (changed_owner) {
+            st = end_block_lists(impl, ps, renderer, sink);
+            if (st != MDF_OK) return st;
+            impl->prev_quote_depth = 0;
+        }
+        if (!depth) {
+            mdf_impl *render;
 
-            trim = i > impl->list_visual_continuation_indent ? i - impl->list_visual_continuation_indent : 0;
-            memmove(ps->prefix, ps->prefix + trim, ps->prefix_len - trim);
-            ps->prefix_len -= trim;
-        }
-        impl->list_blank_pending = 0;
-        ps->decided = 1;
-        if (impl->pending_list_item_end && !continued_after_blank && !impl->list_hard_break_pending) {
-            ps->pending_soft_space = 1;
-        }
-        if (impl->list_hard_break_pending) {
-            impl->list_hard_break_pending = 0;
-        }
-        st = flush_prefix(ps, renderer, sink);
-        return st;
-    }
-    if ((impl->prev_quote_depth > 0 || impl->list_continuation_indent > 0) &&
-        i >= 4 && ps->prefix[i] == '>' && i + 1 == ps->prefix_len) {
-        return MDF_OK;
-    }
-    if ((impl->prev_quote_depth > 0 || impl->list_continuation_indent > 0) &&
-        i >= 4 && ps->prefix[i] == '>' && i + 1 < ps->prefix_len && ps->prefix[i + 1] == ' ') {
-        size_t indent;
-
-        indent = 0;
-        if (impl->prev_quote_depth == 0 && impl->list_visual_continuation_indent > 0 && impl->list_visual_continuation_indent < i) {
-            indent = impl->list_visual_continuation_indent;
-        }
-        if (indent > 0) {
-            st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->prefix, indent, 0);
-            if (st != MDF_OK) return st;
-        }
-        ps->pending_quote_depth = ps->pending_quote_depth > 0 ? ps->pending_quote_depth + 1 : ps->quote_depth + 1;
-        ps->prefix_len = 0;
-        ps->decided = 0;
-        return MDF_OK;
-    }
-    if (i >= 4 && !indented_list_marker) {
-        st = flush_pending_list_item_end(impl, renderer, sink);
-        if (st != MDF_OK) return st;
-        impl->ordered_active = 0;
-        if (!impl->in_indent_code) {
-            st = render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
-            if (st != MDF_OK) {
-                return st;
-            }
-            impl->in_indent_code = 1;
-        }
-        ps->decided = 1;
-        ps->mode = 3;
-        st = render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, ps->prefix + 4, ps->prefix_len - 4, 0);
-        ps->prefix_len = 0;
-        return st;
-    }
-    hashes = 0;
-    while (i + (size_t)hashes < ps->prefix_len && ps->prefix[i + (size_t)hashes] == '#') hashes++;
-    if (hashes > 0 && hashes <= 6) {
-        if (i + (size_t)hashes == ps->prefix_len) {
-            return MDF_OK;
-        }
-        if (ps->prefix[i + (size_t)hashes] == ' ') {
-            st = flush_pending_list_item_end(impl, renderer, sink);
-            if (st != MDF_OK) return st;
-            impl->ordered_active = 0;
-            ps->prefix_len = 0;
-            ps->decided = 1;
-            ps->mode = 1;
-            ps->heading_level = hashes;
-            return render_emit(renderer, sink, MDF_TOKEN_HEADING_START, NULL, 0, hashes);
-        }
-    }
-    if (ps->prefix[i] == '>' && (i + 1 == ps->prefix_len || ps->prefix[i + 1] == ' ')) {
-        if (i + 1 == ps->prefix_len) {
-            return MDF_OK;
-        }
-        marker_visual_indent = prefix_visual_cols(ps->prefix, i);
-        if (impl->list_blank_pending && impl->list_visual_continuation_indent > 0 &&
-            marker_visual_indent >= impl->list_continuation_indent) {
-            st = emit_space_prefix(renderer, sink, impl->list_visual_continuation_indent);
-            if (st != MDF_OK) return st;
-            impl->list_blank_pending = 0;
-        }
-        if (!impl->pending_list_item_end) {
-            st = flush_pending_list_item_end(impl, renderer, sink);
-            if (st != MDF_OK) return st;
-        }
-        impl->ordered_active = 0;
-        ps->pending_quote_depth = ps->pending_quote_depth > 0 ? ps->pending_quote_depth + 1 : ps->quote_depth + 1;
-        ps->prefix_len = 0;
-        ps->decided = 0;
-        return MDF_OK;
-    }
-    if ((ps->prefix[i] == '-' || ps->prefix[i] == '*' || ps->prefix[i] == '+') && i + 1 < ps->prefix_len && ps->prefix[i + 1] == ' ') {
-        size_t k;
-        int nested_child;
-        int nested_ordered_child;
-
-        nested_child = impl->pending_list_item_end && impl->list_continuation_indent > 0 && i >= impl->list_continuation_indent;
-        nested_ordered_child = nested_child && impl->ordered_active;
-        marker_indent = list_visual_indent_for_marker(impl, i);
-        if (nested_child && impl->list_visual_continuation_indent > marker_indent) {
-            marker_indent = impl->list_visual_continuation_indent;
-            for (k = 0; k < impl->list_stack_len; k++) {
-                if (impl->list_source_indents[k] == i) {
-                    impl->list_visual_indents[k] = marker_indent;
-                    break;
-                }
-            }
-        }
-        if (marker_indent + 1 >= sizeof(ps->list_marker)) {
-            return MDF_OK;
-        }
-        if (marker_indent > 0) {
-            memset(ps->list_marker, ' ', marker_indent);
-        }
-        ps->list_marker[marker_indent] = '-';
-        ps->list_marker_len = marker_indent + 1;
-        impl->list_continuation_indent = i + 2;
-        impl->list_visual_continuation_indent = marker_indent + 2;
-        impl->ordered_active = 0;
-        if (nested_child) {
-            impl->pending_list_item_end = 0;
-            st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
-            if (st != MDF_OK) return st;
-            if (nested_ordered_child) {
-                st = render_emit(renderer, sink, MDF_TOKEN_NEWLINE, NULL, 0, 0);
+            render = mdf_renderer_is_builtin(renderer) ? (mdf_impl *)renderer->impl : NULL;
+            if (render && !list->content) render->quote_prefix_indent = 0;
+            if (list->content && !impl->prev_quote_depth &&
+                !(impl->list_boundary && current_list(impl)->quote_depth && render)) {
+                if (render && render->pending_quote_paragraph_separator) ansi_defer_list_quote_blank(render);
+                st = flush_pending_list_item_end(impl, renderer, sink);
                 if (st != MDF_OK) return st;
+                ps->quote_padding_pending = list->padding;
             }
-        } else {
+        }
+        ps->pending_quote_depth = depth + 1;
+        consume_quote_prefix(ps);
+        return MDF_OK;
+    }
+    marker = final ? 0 : list_marker_prefix(ps->prefix, ps->prefix_len, i);
+    if (indented && (block || impl->in_indent_code || ps->prefix[i] == '>' || (!list->content && !marker))) {
+        return start_indented_code(ps, impl, renderer, sink, list);
+    }
+    /* List markers and hanging text use column offsets in the prefix.
+     * Normalize only after literal code has taken its original bytes. */
+    if (i < marker_visual_indent && impl->list_stack_len &&
+        marker_visual_indent - i <= sizeof(ps->prefix) - ps->prefix_len) {
+        memmove(ps->prefix + marker_visual_indent, ps->prefix + i, ps->prefix_len - i);
+        memset(ps->prefix, ' ', marker_visual_indent);
+        if (marker > 0) marker += (int)(marker_visual_indent - i);
+        ps->prefix_len += marker_visual_indent - i;
+        i = marker_visual_indent;
+    }
+    /* Plain hanging text continues the item. In an explicit quote a
+     * heading owns its line, while the list still owns its numbering. */
+    hashes = final || indented || (!depth && list->content) ? 0 : heading_prefix(ps->prefix, ps->prefix_len, i);
+    opens_fence = final || indented ? 0 : fence_prefix(ps->prefix + i, ps->prefix_len - i, impl->deck_slide);
+    /* After a blank quoted item the hanging indent belongs to text,
+     * but a new list marker supplies its own. Keep the prefix together
+     * until the marker probe has settled that choice. */
+    if (opens_fence < 0 || (marker < 0 && ps->pending_quote_depth && block && list->content)) return MDF_OK;
+    /* Only a new quote has the same owner for both interpretations.
+     * In a continuing quote, prose can inherit an item that a block
+     * would leave. Keep that choice open until the line resolves. */
+    if (opens_fence && ps->mode != 7 &&
+        (!ps->pending_quote_depth || (impl->list_boundary && depth <= impl->prev_quote_depth)))
+        return probe_fence(ps, impl, i);
+    /* Source depth and indentation determine ownership. A marker
+     * resolves its own level in start_list_item. Only unindented
+     * prose can inherit a deeper quote as a lazy continuation. */
+    leaves_quote = i && !marker && !hashes && !opens_fence && current_list(impl)->quote_depth > depth;
+    if (leaves_quote) impl->prev_quote_depth = 0;
+    if (!leaves_quote && hashes <= 0 && !opens_fence && (!block || marker)) {
+        list = current_list(impl);
+    } else if (list->content) {
+        enter_list_block(impl, renderer, list);
+    } else {
+        st = end_block_lists(impl, ps, renderer, sink);
+        if (st != MDF_OK) return st;
+    }
+    if (ps->pending_quote_depth) {
+        if (impl->list_boundary && !opens_fence) {
+            if (marker < 0 || hashes < 0) return MDF_OK;
+            if (!marker && !hashes)
+                return flush_quoted_item_text(ps, impl, renderer, sink);
             st = flush_pending_list_item_end(impl, renderer, sink);
             if (st != MDF_OK) return st;
         }
-        if (impl->prev_quote_line_text && (ps->quote_depth > 0 || impl->prev_quote_depth > 0)) {
+        if (impl->prev_quote_line_text && marker) {
+            if (marker < 0) return MDF_OK;
             st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
             if (st != MDF_OK) return st;
             impl->prev_quote_line_text = 0;
         }
-        if (ps->pending_soft_space) {
-            st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
-            if (st != MDF_OK) return st;
-            ps->pending_soft_space = 0;
-        }
-        impl->list_blank_pending = 0;
-        ps->prefix_len = 0;
-        ps->decided = 1;
-        ps->mode = 4;
-        ps->list_task_probe = 1;
-        ps->list_item_start_pending = 1;
-        return MDF_OK;
-    }
-    if (ps->prefix[i] == '+' && i + 1 == ps->prefix_len) {
-        return MDF_OK;
-    }
-    if (ps->prefix[i] >= '0' && ps->prefix[i] <= '9') {
-        size_t j;
-
-        j = i;
-        while (j < ps->prefix_len && ps->prefix[j] >= '0' && ps->prefix[j] <= '9') {
-            j++;
-        }
-        if (j == ps->prefix_len) {
-            return MDF_OK;
-        }
-        if ((ps->prefix[j] == '.' || ps->prefix[j] == ')') && j + 1 == ps->prefix_len) {
-            return MDF_OK;
-        }
-    }
-    if (parse_ordered_marker(ps, i, &after_marker, &ordered_number, &ordered_delimiter)) {
-        marker_indent = list_visual_indent_for_marker(impl, i);
-        if (!impl->ordered_active || impl->ordered_source_indent != i) {
-            ordered_display = ordered_number;
-        } else {
-            ordered_display = impl->ordered_next;
-        }
-        if (!format_ordered_marker(ps, marker_indent, ordered_display, ordered_delimiter)) {
-            return MDF_OK;
-        }
-        impl->ordered_active = 1;
-        impl->ordered_source_indent = i;
-        impl->ordered_next = ordered_display + 1;
-        impl->list_continuation_indent = after_marker;
-        impl->list_visual_continuation_indent = ps->list_marker_len + 1;
-        st = flush_pending_list_item_end(impl, renderer, sink);
+        st = flush_pending_quote_prefix(ps, impl, renderer, sink);
         if (st != MDF_OK) return st;
-        if (impl->prev_quote_line_text && (ps->quote_depth > 0 || impl->prev_quote_depth > 0)) {
-            st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
-            if (st != MDF_OK) return st;
+    }
+    /* An explicit quote or a list continuation owns its literal
+     * markers. Only a block-level rule can interrupt a lazy quote.
+     * Count the whole retained run, including a possible first bullet. */
+    if (!final && !ps->quote_depth && marker_visual_indent < 4 &&
+        !(impl->deck_slide && impl->prev_quote_depth) &&
+        (c == '-' || c == '*' || c == '_') && c == ps->prefix[i] &&
+        !list_container(impl, 0, marker_visual_indent)->content) {
+        ps->thematic_count = ps->prefix_len - i;
+        return MDF_OK;
+    }
+    /* Only plain text inherits a lazy quote. A fence needs the previous
+     * depth until finish_block_paragraph closes that block. */
+    if (impl->prev_quote_depth && !ps->quote_depth && (!i || i < list->content)) {
+        if (marker < 0 || hashes < 0) return MDF_OK;
+        if (marker || hashes) {
+            impl->prev_quote_depth = 0;
             impl->prev_quote_line_text = 0;
-        }
-        if (ps->pending_soft_space) {
-            st = render_emit(renderer, sink, MDF_TOKEN_PARAGRAPH_END, NULL, 0, 0);
+        } else if (!opens_fence && !i) {
+            if (impl->list_boundary && current_list(impl)->quote_depth == impl->prev_quote_depth)
+                return flush_quoted_item_text(ps, impl, renderer, sink);
+            st = emit_quote_prefix_depth_level(ps, renderer, sink, impl->prev_quote_depth, 0);
             if (st != MDF_OK) return st;
-            ps->pending_soft_space = 0;
         }
-        impl->list_blank_pending = 0;
-        ps->prefix_len = 0;
-        ps->decided = 1;
-        ps->mode = 4;
-        ps->list_task_probe = 0;
-        {
-            int quote_level;
+    }
+    if (marker < 0 && list->content &&
+        (i >= 4 || i >= list->content)) return MDF_OK;
+    if (opens_fence) return ps->mode == 7 ? MDF_OK : probe_fence(ps, impl, i);
+    if (!marker && !hashes && list->content &&
+        (i >= list->content || (impl->list_boundary == LIST_HARD_BREAK && !ps->quote_depth))) {
+        size_t padding;
 
-            quote_level = ps->quote_depth > 0 ? ps->quote_depth : ps->pending_quote_depth;
-            if (quote_level <= 0) {
-                quote_level = impl->prev_quote_depth;
-            }
-            return render_emit(renderer,
-                        sink,
-                        MDF_TOKEN_LIST_ITEM_START,
-                        ps->list_marker,
-                        ps->list_marker_len,
-                        quote_level);
+        i = continuation_indent(impl, list, i);
+        /* Excess source indentation is literal. Drop optional alignment
+         * before it can displace the first content column. */
+        padding = fitting_padding(renderer, 0, list->padding + marker_visual_indent - i) ? list->padding : 0;
+        if ((impl->list_boundary == LIST_BLOCK_BREAK || impl->list_boundary == LIST_HARD_BREAK) &&
+            i != padding) {
+            st = emit_space_prefix(renderer, sink, padding);
+            if (st != MDF_OK) return st;
+            memmove(ps->prefix, ps->prefix + i, ps->prefix_len - i);
+            ps->prefix_len -= i;
         }
+        ps->decided = 1;
+        ps->pending_soft_space = impl->list_boundary == LIST_SOFT_BREAK;
+        return flush_prefix(ps, renderer, sink);
     }
-    if (chart_fence_start_matches(impl, ps)) {
-        st = prepare_fenced_block_boundary(ps, impl, renderer, sink);
-        if (st != MDF_OK) return st;
-        impl->ordered_active = 0;
+    if (hashes < 0) return MDF_OK;
+    if (hashes) {
         ps->prefix_len = 0;
         ps->decided = 1;
-        ps->mode = 7;
-        impl->pending_fence = 1;
-        impl->fence_info_len = 0;
-        impl->fence_info[0] = '\0';
-        return MDF_OK;
+        ps->mode = 1;
+        ps->heading_level = hashes;
+        return render_emit(renderer, sink, MDF_TOKEN_HEADING_START, NULL, 0, hashes);
     }
-    if (ps->thematic_possible) {
-        if (ps->thematic_char == 0 && (c == '-' || c == '*' || c == '_')) {
-            ps->thematic_char = c;
-            ps->thematic_count = 1;
-            return MDF_OK;
-        }
-        if (ps->thematic_char != 0 && c == ps->thematic_char) {
-            ps->thematic_count++;
-            return MDF_OK;
-        }
-        if (ps->thematic_char == 0 && (c == ' ' || c == '\t')) {
-            return MDF_OK;
-        }
-        ps->thematic_possible = 0;
-    }
+    if (marker > 0) return start_list_item(ps, impl, renderer, sink, i, (size_t)marker);
+    if (marker < 0) return MDF_OK;
     ps->decided = 1;
-    if (impl->pending_list_item_end && !impl->list_blank_pending && !impl->list_hard_break_pending) {
+    if (impl->list_boundary == LIST_SOFT_BREAK) {
         ps->pending_soft_space = 1;
-    } else if (impl->pending_list_item_end && impl->list_hard_break_pending) {
-        ps->pending_soft_space = 0;
-        if (impl->list_visual_continuation_indent > 0) {
-            size_t leading;
-            size_t n;
-            size_t visual;
-
-            leading = 0;
-            while (leading < ps->prefix_len && (ps->prefix[leading] == ' ' || ps->prefix[leading] == '\t')) {
-                leading++;
-            }
-            visual = prefix_visual_cols(ps->prefix, leading);
-            if (visual < impl->list_visual_continuation_indent) {
-                n = impl->list_visual_continuation_indent - visual;
-                if (n + ps->prefix_len >= sizeof(ps->prefix)) {
-                    n = sizeof(ps->prefix) - 1 - ps->prefix_len;
-                }
-                memmove(ps->prefix + n, ps->prefix, ps->prefix_len);
-                memset(ps->prefix, ' ', n);
-                ps->prefix_len += n;
-            }
-        }
-        impl->list_hard_break_pending = 0;
-    } else if (impl->pending_list_item_end && impl->list_blank_pending) {
-        st = flush_pending_list_item_end(impl, renderer, sink);
+    } else if (impl->list_boundary != LIST_HARD_BREAK) {
+        st = end_block_lists(impl, ps, renderer, sink);
         if (st != MDF_OK) return st;
-        impl->list_blank_pending = 0;
-        impl->ordered_active = 0;
-    } else {
-        st = flush_pending_list_item_end(impl, renderer, sink);
-        if (st != MDF_OK) return st;
-        impl->ordered_active = 0;
-        impl->list_blank_pending = 0;
     }
     if (i > 0 && i < 4 &&
-        impl->list_continuation_indent == 0 &&
+        !current_list(impl)->content &&
         impl->prev_quote_depth == 0 &&
         ps->pending_quote_depth == 0 &&
         ps->quote_depth == 0) {
@@ -6142,6 +5425,38 @@ static mdf_status decide_prefix(parse_state *ps, mdf_parser_impl *impl, mdf_rend
     return st;
 }
 
+/* A backtick after the opening run rules out a fence immediately.
+ * The inline parser owns the run and its payload from that byte on.
+ * No part of this candidate has reached the sink. */
+static mdf_status reject_fence(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink)
+{
+    mdf_status st;
+
+    if (ps->fence_info_overflow) {
+        strcpy(impl->error, "inline code exceeds the 1 MiB retention limit");
+        return MDF_ERROR_PARSE;
+    }
+    ps->mode = ps->list_marker_len ? 4 : 0;
+    if (ps->list_marker_len) st = flush_prefix(ps, renderer, sink);
+    else if (ps->quote_depth && impl->list_boundary) st = flush_quoted_item_text(ps, impl, renderer, sink);
+    else st = resolve_prefix(ps, impl, renderer, sink, 1);
+    if (st != MDF_OK) return st;
+    /* The prefix already supplies the first three backticks. */
+    impl->fence_ticks -= 3;
+    while (impl->fence_ticks) {
+        size_t ticks;
+
+        ticks = impl->fence_ticks < 3 ? impl->fence_ticks : 3;
+        st = render_emit(renderer, sink, MDF_TOKEN_TEXT, "```", ticks, 0);
+        if (st != MDF_OK) return st;
+        impl->fence_ticks -= ticks;
+    }
+    st = render_emit(renderer, sink, MDF_TOKEN_TEXT, impl->fence_buf, impl->fence_len, 0);
+    release_fence_buffer(impl);
+    if (st != MDF_OK) return st;
+    return render_emit(renderer, sink, MDF_TOKEN_TEXT, "`", 1, 0);
+}
+
 static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_renderer *renderer, mdf_sink *sink, char c)
 {
     mdf_status st;
@@ -6150,168 +5465,48 @@ static mdf_status feed_decided(parse_state *ps, mdf_parser_impl *impl, mdf_rende
         return MDF_OK;
     }
     if (ps->mode == 7) {
-        if (c == '\n') {
-            int kind;
-
-            kind = chart_info_kind(impl->fence_info, impl->fence_info_len);
-            impl->pending_fence = 0;
-            impl->fence_info_len = 0;
-            impl->fence_info[0] = '\0';
-            if (kind != 0) {
-                impl->in_chart_block = 1;
-                impl->chart_kind = kind;
-                impl->chart_quote_depth = ps->quote_depth;
-                impl->chart_len = 0;
-                if (impl->chart_buf != NULL) {
-                    impl->chart_buf[0] = '\0';
-                }
-                parse_reset_line(ps, impl);
-                return MDF_OK;
-            }
-            impl->in_code_block = 1;
-            parse_reset_line(ps, impl);
-            return render_emit(renderer, sink, MDF_TOKEN_CODE_BLOCK_START, NULL, 0, 0);
-        }
-        if (impl->fence_info_len + 1 < sizeof(impl->fence_info)) {
-            impl->fence_info[impl->fence_info_len++] = c;
-            impl->fence_info[impl->fence_info_len] = '\0';
+        if (c == '\n') return end_line(ps, impl, renderer, sink, 1);
+        if (!impl->fence_len && !ps->fence_info_overflow && c == impl->fence_marker) {
+            impl->fence_ticks++;
+        } else if (impl->fence_marker == '`' && c == '`') {
+            return reject_fence(ps, impl, renderer, sink);
+        } else if (!ps->fence_info_overflow) {
+            /* Beyond the syntax limit only an ordinary code block
+             * remains possible. A later backtick reports overflow. */
+            if (impl->fence_len == MDF_ANSI_SYNTAX_MAX_BYTES) {
+                ps->fence_info_overflow = 1;
+                release_fence_buffer(impl);
+            } else if (fence_append(impl, &c, 1) != 0) return MDF_ERROR_NOMEM;
         }
         return MDF_OK;
     }
     if (ps->mode == 8) {
         if (c == '\n') {
-            if (chart_append(impl, "\n", 1) != 0) {
+            if (fence_append(impl, "\n", 1) != 0) {
                 return MDF_ERROR_NOMEM;
             }
             parse_reset_line(ps, impl);
             return MDF_OK;
         }
-        if (chart_append(impl, &c, 1) != 0) {
+        if (fence_append(impl, &c, 1) != 0) {
             return MDF_ERROR_NOMEM;
         }
         return MDF_OK;
     }
     if (c == '\n') {
-        ps->hard_break = ps->trailing_spaces >= 2;
-        if (ps->pending_task_space) {
-            st = render_emit(renderer, sink, MDF_TOKEN_SPACE, " ", 1, 0);
-            if (st != MDF_OK) {
-                return st;
-            }
-            ps->pending_task_space = 0;
-        }
-        if (ps->list_task_probe) {
-            st = emit_pending_list_item_start(ps, impl, renderer, sink);
-            if (st != MDF_OK) {
-                return st;
-            }
-        }
-        if (ps->list_task_probe && ps->task_len > 0) {
-            st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->task, ps->task_len, 0);
-            if (st != MDF_OK) {
-                return st;
-            }
-            ps->task_len = 0;
-            ps->list_task_probe = 0;
-        } else if (ps->list_task_probe) {
-            ps->list_task_probe = 0;
-        }
-        return end_line(ps, impl, renderer, sink);
+        return end_line(ps, impl, renderer, sink, 1);
     }
     if (ps->mode == 6) {
         return MDF_OK;
     }
-    if (ps->list_task_probe) {
-        size_t j;
-        int only_padding;
-
-        only_padding = 1;
-        for (j = 0; j < ps->task_len; j++) {
-            if (ps->task[j] != ' ') {
-                only_padding = 0;
-                break;
-            }
-        }
-        if (only_padding && c == ' ') {
-            impl->list_continuation_indent++;
-        }
-        ps->task[ps->task_len++] = c;
-        if (ps->task_len < 4) {
-            return MDF_OK;
-        }
-        ps->list_task_probe = 0;
-        st = emit_pending_list_item_start(ps, impl, renderer, sink);
-        if (st != MDF_OK) return st;
-        if (ps->task[0] == '[' && ps->task[2] == ']' && ps->task[3] == ' ') {
-            impl->list_continuation_indent += 4;
-            impl->list_visual_continuation_indent += 4;
-            ps->pending_task_space = 1;
-            if (ps->task[1] == 'x' || ps->task[1] == 'X') {
-                return render_emit(renderer, sink, MDF_TOKEN_TASK_CHECKED, ps->task + 1, 1, 0);
-            }
-            if (ps->task[1] == ' ') {
-                return render_emit(renderer, sink, MDF_TOKEN_TASK_UNCHECKED, NULL, 0, 0);
-            }
-        }
-        st = render_emit(renderer, sink, MDF_TOKEN_TEXT, ps->task, ps->task_len, 0);
-        ps->task_len = 0;
-        return st;
-    }
+    if (ps->list_prefix) return feed_list_prefix(ps, impl, renderer, sink, c);
     if (impl->in_code_block || ps->mode == 3) {
         return render_emit(renderer, sink, MDF_TOKEN_CODE_TEXT, &c, 1, 0);
     }
-    if (ps->pending_task_space) {
-        st = render_emit(renderer, sink, MDF_TOKEN_SPACE, " ", 1, 0);
-        if (st != MDF_OK) {
-            return st;
-        }
-        ps->pending_task_space = 0;
-    }
-    if (!impl->in_code_block && ps->mode != 3 && ps->mode != 6) {
-        if (c == ' ' || c == '\t') {
-            if (c == ' ') {
-                ps->trailing_spaces++;
-            } else {
-                ps->trailing_spaces = 0;
-            }
-            /* A real space proves the preceding ANSI word is decidable, but
-             * the space itself remains parser-owned until the next token or
-             * line boundary decides whether it is visible, trailing, or a
-             * hard-break marker. */
-            if (c == ' ' && ps->immediate_spaces_len == 0 && renderer->impl != NULL) {
-                mdf_impl *render_impl;
-                int decision;
-
-                render_impl = (mdf_impl *)renderer->impl;
-                if (render_impl->format == MDF_FORMAT_ANSI) {
-                    decision = ansi_emit_space_boundary_word(render_impl, sink);
-                    if (decision < 0) {
-                        return mdf_renderer_fail_from_impl(renderer, render_impl, "sink write failed");
-                    }
-                }
-            }
-            if (ps->immediate_spaces_len < sizeof(ps->immediate_spaces)) {
-                ps->immediate_spaces[ps->immediate_spaces_len++] = c;
-                return MDF_OK;
-            }
-            st = flush_immediate_spaces(ps, renderer, sink);
-            if (st != MDF_OK) {
-                return st;
-            }
-        } else if (ps->immediate_spaces_len > 0) {
-            st = flush_immediate_spaces(ps, renderer, sink);
-            if (st != MDF_OK) {
-                return st;
-            }
-        }
-    }
-    if (c == ' ' || c == '\t') {
-        if (c == ' ') {
-            ps->trailing_spaces++;
-        } else {
-            ps->trailing_spaces = 0;
-        }
-        return render_emit(renderer, sink, MDF_TOKEN_SPACE, &c, 1, 0);
+    if (c == ' ' || c == '\t') return feed_separator(ps, renderer, sink, c);
+    if (ps->immediate_spaces_len) {
+        st = flush_immediate_spaces(ps, renderer, sink);
+        if (st != MDF_OK) return st;
     }
     ps->trailing_spaces = 0;
     return render_emit(renderer, sink, MDF_TOKEN_TEXT, &c, 1, 0);
@@ -6359,8 +5554,6 @@ static parser_stream_state *parser_stream_state_get(mdf_parser *self, int create
     memset(state, 0, sizeof(*state));
     state->frontmatter.allocator = &impl->allocator;
     table_filter_init(&state->tables, &impl->allocator);
-    state->parse.at_line_start = 1;
-    state->parse.thematic_possible = 1;
     impl->stream_state = state;
     return state;
 }
@@ -6383,10 +5576,67 @@ void mdf_parser_release_stream(mdf_parser *self)
         mdf_free_mem(&impl->allocator, state, sizeof(*state));
         impl->stream_state = NULL;
     }
-    mdf_free_mem(&impl->allocator, impl->chart_buf, impl->chart_cap);
+    release_fence_buffer(impl);
+    close_fence_tail(impl);
     memset(&impl->plain_input, 0, sizeof(impl->plain_input));
     memset(impl->error, 0,
            offsetof(mdf_parser_impl, stream_state) - offsetof(mdf_parser_impl, error));
+}
+
+static mdf_status finish_frontmatter(mdf_parser *self, parser_stream_state *state,
+                                      mdf_renderer *renderer, mdf_sink *sink)
+{
+    const char *filtered;
+    size_t len;
+    int decided;
+
+    if (state->frontmatter.passthrough || !state->frontmatter.len) return MDF_OK;
+    if (frontmatter_decide(&state->frontmatter, 1, &filtered, &len, &decided) != 0) {
+        mdf_parser_set_error(self, "frontmatter filter failed");
+        return MDF_ERROR_PARSE;
+    }
+    if (!decided || !len) return MDF_OK;
+    return table_filter_feed(&state->tables, &state->parse, (mdf_parser_impl *)self->impl,
+                             renderer, sink, filtered, len);
+}
+
+/* The private slide receiver gets a complete source line. A thematic
+ * break cannot be part of an unfinished metadata or table header.
+ * Resolve those in source order before consulting the block owner. */
+static mdf_status deck_check_break(mdf_parser *self, parser_stream_state *state, mdf_renderer *renderer,
+                                   mdf_sink *sink, const char *line, size_t len)
+{
+    mdf_parser_impl *impl;
+    mdf_status st;
+    size_t i;
+    size_t indent;
+    size_t count;
+    char marker;
+
+    if (len && line[len - 1] == '\n') len--;
+    if (len && line[len - 1] == '\r') len--;
+    indent = 0;
+    while (indent < len && indent < 4 && line[indent] == ' ') indent++;
+    if (indent >= 4 || indent == len) return MDF_OK;
+    marker = line[indent];
+    if (marker != '-' && marker != '*' && marker != '_') return MDF_OK;
+    count = 0;
+    for (i = indent; i < len; i++) {
+        if (line[i] == marker) count++;
+        else if (line[i] != ' ' && line[i] != '\t') return MDF_OK;
+    }
+    if (count < 3) return MDF_OK;
+    impl = (mdf_parser_impl *)self->impl;
+    st = finish_frontmatter(self, state, renderer, sink);
+    if (st != MDF_OK) return st;
+    if (state->tables.state == 2) {
+        st = table_filter_end(&state->tables, &state->parse, impl, renderer, sink, 1);
+        if (st != MDF_OK) return st;
+    }
+    if (!impl->in_code_block && !impl->in_chart_block &&
+        (!impl->prev_quote_depth || impl->pending_quote_blank_depth || impl->in_indent_code) &&
+        !list_container(impl, 0, indent)->content) impl->deck_slide = MDF_SLIDE_END;
+    return MDF_OK;
 }
 
 static mdf_status mdf_parser_feed_unfiltered(mdf_parser *self,
@@ -6416,7 +5666,13 @@ static mdf_status mdf_parser_feed_unfiltered(mdf_parser *self,
     if (len == 0) {
         return MDF_OK;
     }
-    if (state->frontmatter.passthrough) {
+    if (impl->deck_slide) {
+        st = deck_check_break(self, state, renderer, sink, data, len);
+        if (st != MDF_OK || impl->deck_slide == MDF_SLIDE_END) return st;
+    }
+    if (state->frontmatter.passthrough ||
+        (!state->frontmatter.len && !frontmatter_opening_prefix_possible(data, 1))) {
+        state->frontmatter.passthrough = 1;
         st = table_filter_feed(&state->tables, &state->parse, impl, renderer, sink, data, len);
         goto done;
     }
@@ -6518,9 +5774,6 @@ mdf_status mdf_parser_finish_document(mdf_parser *self, mdf_renderer *renderer, 
 {
     mdf_parser_impl *impl;
     parser_stream_state *state;
-    const char *filtered;
-    size_t filtered_len;
-    int decided;
     mdf_status st;
 
     if (self == NULL || self->impl == NULL || renderer == NULL || sink == NULL || sink->write == NULL) {
@@ -6540,24 +5793,8 @@ mdf_status mdf_parser_finish_document(mdf_parser *self, mdf_renderer *renderer, 
     if (state == NULL) {
         return MDF_ERROR_NOMEM;
     }
-    if (!state->frontmatter.passthrough && state->frontmatter.len > 0) {
-        if (frontmatter_decide(&state->frontmatter, 1, &filtered, &filtered_len, &decided) != 0) {
-            mdf_parser_set_error(self, "frontmatter filter failed");
-            return MDF_ERROR_PARSE;
-        }
-        if (decided && filtered_len > 0) {
-            st = table_filter_feed(&state->tables, &state->parse, impl, renderer, sink, filtered, filtered_len);
-            if (st != MDF_OK) {
-                if (st == MDF_ERROR_NOMEM &&
-                    (impl->retention_limit_exceeded || state->tables.retention_limit_exceeded)) {
-                    mdf_parser_set_error(self, "pending row or construct exceeds the 65536-byte retention limit");
-                    return MDF_ERROR_PARSE;
-                }
-                return st;
-            }
-        }
-    }
-    st = table_filter_finish(&state->tables, &state->parse, impl, renderer, sink);
+    st = finish_frontmatter(self, state, renderer, sink);
+    if (st == MDF_OK) st = table_filter_finish(&state->tables, &state->parse, impl, renderer, sink);
     if (st != MDF_OK) {
         if (st == MDF_ERROR_NOMEM &&
             (impl->retention_limit_exceeded || state->tables.retention_limit_exceeded)) {
@@ -6566,8 +5803,8 @@ mdf_status mdf_parser_finish_document(mdf_parser *self, mdf_renderer *renderer, 
         }
         return st;
     }
-    if (state->parse.prefix_len > 0 || state->parse.decided) {
-        st = end_line(&state->parse, impl, renderer, sink);
+    if (state->parse.prefix_len || state->parse.fence_quotes || state->parse.decided) {
+        st = end_line(&state->parse, impl, renderer, sink, 0);
         if (st != MDF_OK) {
             if (st == MDF_ERROR_NOMEM &&
                 (impl->retention_limit_exceeded || state->tables.retention_limit_exceeded)) {
@@ -6577,9 +5814,7 @@ mdf_status mdf_parser_finish_document(mdf_parser *self, mdf_renderer *renderer, 
             return st;
         }
     }
-    st = flush_pending_quoted_list_blank(&state->parse, impl, renderer, sink, 0);
-    if (st != MDF_OK) return st;
-    st = flush_pending_bare_quote_blank(&state->parse, impl, renderer, sink, -1);
+    st = flush_pending_quote_blank(&state->parse, impl, renderer, sink, -1);
     if (st != MDF_OK) return st;
     st = flush_pending_list_item_end(impl, renderer, sink);
     if (st != MDF_OK) return st;

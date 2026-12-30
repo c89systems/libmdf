@@ -97,6 +97,14 @@ end
 local cmdf = assert(os.getenv("LIBMDF_CMDF"), "LIBMDF_CMDF")
 local cmdf_lua = assert(os.getenv("LIBMDF_CMDF_LUA"), "LIBMDF_CMDF_LUA")
 for _, cli in ipairs({ cmdf, cmdf_lua }) do
+  for _, value in ipairs({ "on", "yes", "true", "off", "no", "false" }) do
+    assert(run_command_expect_fail(shell_quote(cli) .. " --pager-wrap " .. value):find(
+      "--pager-wrap requires --pager", 1, true))
+  end
+  assert(run_command_expect_fail(shell_quote(cli) .. " --pager --pager-wrap invalid"):find(
+    "--pager-wrap requires on|true|yes or off|false|no", 1, true))
+  assert(run_command_expect_fail(shell_quote(cli) .. " --pager --pager-format raw"):find(
+    "--pager requires a named input file", 1, true))
   assert(run_command_expect_fail(shell_quote(cli) .. " --pager-format text"):find(
     "--pager-format requires --pager", 1, true))
   assert(run_command_expect_fail(shell_quote(cli) .. " --pager --pager-format invalid"):find(
@@ -195,6 +203,83 @@ end
 local out = mdf.render("# Lua\n\nbody\n", { ansi_mode = "on", boring = true })
 assert(out:match("Lua"), out)
 assert(out:match("body"), out)
+
+-- HTML can write text before a style boundary without ending its word.
+do
+  local opts = {format = "html", html_title = "Words", html_disable_embedded_font = true}
+  for _, ch in ipairs({"f", "é", "界", "😀"}) do
+    local input = "*__abc__*(" .. ch .. "oo) ok"
+    local visible = "abc(" .. ch .. "oo)"
+    for limit = 3, #visible do
+      local keep = limit < 4 + #ch and math.min(limit, 4) or limit
+      for _, step in ipairs({1, 3, #input}) do
+        local parts = {}
+        local stream = mdf.document_stream(opts, function(data) parts[#parts+1] = data end)
+        stream:set_word_buffer(limit, true)
+        for pos = 1, #input, step do stream:write(input:sub(pos, pos + step - 1)) end
+        stream:finish_document()
+        stream:close()
+        local html = table.concat(parts)
+        assert(utf8.len(html), "truncated HTML must be valid UTF-8")
+        local body = html:match("<main.->(.-)</main>"):gsub("<.->", "")
+        assert_equal(body, visible:sub(1, keep) .. " ok\n", input)
+      end
+    end
+  end
+  local version = "v*2*3 is current"
+  for _, step in ipairs({1, 2, #version}) do
+    local html = collect_stream(version, opts, step)
+    assert(html:match('font%-style:italic;[^>]*>2</span><span[^>]*>3 is current</span>'), html)
+    local ansi = collect_stream(version, {ansi_mode = "on"}, step)
+    assert(ansi:match("v\27%[3m.-2\27%[0m3 is current"), ansi)
+  end
+end
+
+-- A change of quote depth ends the paragraph just like an explicit closer.
+for _, format in ipairs({ "ansi", "html" }) do
+  for _, width in ipairs({ 8, 17, 80 }) do
+    local opts = { format = format, html_title = "Quotes", html_disable_embedded_font = true,
+                   ansi_mode = "on", osc8 = false, width = width }
+    for from = 1, 4 do
+      for to = 1, 4 do
+        if from ~= to then
+          for _, marker in ipairs({ "*", "**", "_", "__", "***" }) do
+            local first = ("> "):rep(from) .. marker .. "outer"
+            local rest = "\n" .. ("> "):rep(to) .. "inner\n> tail"
+            local expected = mdf.render(first .. marker .. rest, opts)
+            assert_equal(mdf.render(first .. rest, opts), expected, first .. rest)
+            assert_equal(collect_stream(first .. rest, opts, 1), expected, first .. rest)
+          end
+        end
+      end
+    end
+    for _, first in ipairs({ "first", "**first**", "# first" }) do
+      for _, blank in ipairs({ ">", "> ", "> >", "> > " }) do
+        local input = first .. "\n" .. blank .. "\nlast"
+        local expected = mdf.render(first .. "\n\nlast", opts)
+        assert_equal(mdf.render(input, opts), expected, input)
+        assert_equal(collect_stream(input, opts, 1), expected, input)
+      end
+    end
+  end
+end
+
+-- Headings with no ordinary text can finish without ever using their text style.
+for _, prefix in ipairs({ "", "> ", "- Outer\n  ", "> - Outer\n>   ", "> > " }) do
+  for level = 1, 6 do
+    for _, title in ipairs({ "", "plain", "`cmdf`", "`a` `b`", "[cmdf](url)", "<https://a.com>", "*foo*", "**hello**" }) do
+      local input = prefix .. string.rep("#", level) .. " " .. title .. "\n\nNormal body\n"
+      for _, width in ipairs({ 9, 15, 32, 80 }) do
+        for _, osc8 in ipairs({ false, true }) do
+          local opts = { ansi_mode = "on", width = width, osc8 = osc8 }
+          local rendered = mdf.render(input, opts)
+          assert(rendered:match("\nNormal[ \n]"), input .. rendered)
+          assert_equal(collect_stream(input, opts, 1), rendered, input)
+        end
+      end
+    end
+  end
+end
 
 local lua_html = mdf.render("# Lua HTML\n\nbody\n", {
   format = "html",

@@ -10,13 +10,15 @@ case "$scope" in
   complete) manifest="$dist/libmdf-$version-CHECKSUMS";;
 esac
 test -f "$manifest"
+"$root/scripts/require_build_path.sh" --verification-input "$dist" "$(dirname -- "$manifest")"
 work="$root/build/package-verify/$scope"
+"$root/scripts/require_build_path.sh" "$work"
 rm -rf -- "$work"
 mkdir -p "$work"
 printf '%s\n' "$expected" | sort > "$work/expected"
 awk '{print $2}' "$manifest" | sort > "$work/actual"
 cmp "$work/expected" "$work/actual"
-(cd "$dist" && sha256sum -c "$manifest")
+(cd -P "$dist" && sha256sum -c "$manifest")
 abi=$(sed -n 's/^set(LIBMDF_ABI_VERSION \([0-9]*\))$/\1/p' "$root/CMakeLists.txt")
 # Check CLI payloads before compiling SDK consumers. The already validated
 # sorted inventory puts cmdf first, so a missing CLI notice fails immediately.
@@ -84,6 +86,18 @@ for artifact in "${artifacts[@]}"; do
     otool=$("$root/scripts/discover_target_tools.sh" --target "$target" --preset "$target-release" otool)
     "$otool" -hv "$binary" > "$dir/header"
     grep -Eq 'ARM64|arm64' "$dir/header"
+    if [[ -n ${MACOSX_DEPLOYMENT_TARGET:-} ]]; then
+      "$otool" -l "$binary" > "$dir/load-commands"
+      minimum=$(awk '$1 == "minos" {print $2; exit}' "$dir/load-commands")
+      requested=$MACOSX_DEPLOYMENT_TARGET
+      while [[ $minimum == *.0 ]]; do minimum=${minimum%.0}; done
+      while [[ $requested == *.0 ]]; do requested=${requested%.0}; done
+      if [[ $minimum != "$requested" ]]; then
+        printf 'Darwin minimum version %s differs from requested %s in %s\n' \
+          "$minimum" "$MACOSX_DEPLOYMENT_TARGET" "$artifact" >&2
+        exit 1
+      fi
+    fi
     "$otool" -L "$binary" > "$dir/dynamic"
     if [[ $kind == sdk ]]; then
       grep -Fq "@rpath/libmdf.$abi.dylib" "$dir/dynamic"

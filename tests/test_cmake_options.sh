@@ -3,9 +3,10 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 BASE="$ROOT/build/test-cmake-options"
-rm -rf -- "$BASE"
+"$ROOT/scripts/require_build_path.sh" "$BASE"
 
 unset CC CFLAGS CPPFLAGS LDFLAGS
+export LIBMDF_RELEASE_VERSION=0.2.1
 
 expect_rejected() {
   name=$1
@@ -14,7 +15,7 @@ expect_rejected() {
   build="$BASE/$name"
   log="$BASE/$name.log"
 
-  rm -rf "$build"
+  "$ROOT/scripts/require_build_path.sh" "$build" "$log"
   mkdir -p "$(dirname "$log")"
   if cmake -S "$ROOT" -B "$build" -G Ninja -DLIBMDF_BUILD_HOST_TESTS=OFF "$@" >"$log" 2>&1; then
     printf '%s\n' "expected CMake configure to reject $name" >&2
@@ -29,7 +30,7 @@ expect_configured() {
   build="$BASE/$name"
   log="$BASE/$name.log"
 
-  rm -rf "$build"
+  "$ROOT/scripts/require_build_path.sh" "$build" "$log"
   mkdir -p "$(dirname "$log")"
   cmake -S "$ROOT" -B "$build" -G Ninja -DLIBMDF_BUILD_HOST_TESTS=OFF "$@" >"$log" 2>&1
 }
@@ -37,6 +38,7 @@ expect_configured() {
 write_consumer_sources() {
   dir=$1
 
+  "$ROOT/scripts/require_build_path.sh" "$dir/main.c" "$dir/CMakeLists.txt"
   mkdir -p "$dir"
   cat >"$dir/main.c" <<'EOF'
 #include <libmdf.h>
@@ -53,7 +55,7 @@ EOF
   cat >"$dir/CMakeLists.txt" <<'EOF'
 cmake_minimum_required(VERSION 3.24)
 project(libmdf_consumer C)
-find_package(libmdf CONFIG REQUIRED)
+find_package(libmdf ${minimum} CONFIG REQUIRED)
 add_executable(consumer main.c)
 libmdf_configure_development_runtime(consumer)
 if(TARGET libmdf::mdf_static)
@@ -110,7 +112,9 @@ verify_install_tree() {
   pkg="$BASE/$name/pkg"
   log="$BASE/$name.log"
 
-  rm -rf "$BASE/$name"
+  "$ROOT/scripts/require_build_path.sh" "$build" "$install" "$log" \
+    "$consumer/build" "$consumer/host-build" "$consumer/host-build.log" "$pkg/consumer"
+  rm -rf -- "$install"
   mkdir -p "$BASE/$name"
   cmake -S "$ROOT" -B "$build" -G Ninja -DLIBMDF_BUILD_HOST_TESTS=OFF \
     -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/x86_64-linux-gnu.cmake" \
@@ -137,6 +141,13 @@ verify_install_tree() {
   fi
 
   write_consumer_sources "$consumer/src"
+  version=$(sed -n 's/^Version: //p' "$install/$pcdir/libmdf.pc")
+  major=${version%%.*}
+  minor_patch=${version#*.}
+  minor=${minor_patch%%.*}
+  patch=${version##*.}
+  baseline="$major.$minor.0"
+  if [ "$major" -gt 0 ]; then baseline="$major.0.0"; fi
   if cmake -S "$consumer/src" -B "$consumer/host-build" -G Ninja \
     -Dlibmdf_DIR="$install/$cmakedir" >"$consumer/host-build.log" 2>&1; then
     printf '%s\n' 'CMake package consumer unexpectedly accepted a host runtime' >&2
@@ -145,10 +156,16 @@ verify_install_tree() {
   grep -q 'require a Bootlin CMAKE_TOOLCHAIN_FILE' "$consumer/host-build.log"
   cmake -S "$consumer/src" -B "$consumer/build" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/x86_64-linux-gnu.cmake" \
-    -Dlibmdf_DIR="$install/$cmakedir" >>"$log" 2>&1
+    -Dlibmdf_DIR="$install/$cmakedir" "-Dminimum=$baseline" >>"$log" 2>&1
   cmake --build "$consumer/build" >>"$log" 2>&1
   assert_bootlin_runtime "$consumer/build/consumer"
   "$consumer/build/consumer"
+  if [ "$name" = static-only ]; then
+    reject_consumer_version "$consumer" "$install/$cmakedir" "$major.$minor.$((patch + 1))"
+    if [ "$major" -eq 0 ] && [ "$minor" -gt 0 ]; then
+      reject_consumer_version "$consumer" "$install/$cmakedir" "0.$((minor - 1)).0"
+    fi
+  fi
 
   mkdir -p "$pkg"
   build_pkg_config_consumer "$pkg/consumer" \
@@ -157,6 +174,16 @@ verify_install_tree() {
     $(PKG_CONFIG_PATH="$install/$pcdir" pkg-config --libs libmdf) \
     -o "$pkg/consumer" \
     "-Wl,-rpath,$libdir" >>"$log" 2>&1
+}
+
+reject_consumer_version() {
+  "$ROOT/scripts/require_build_path.sh" "$1/build" "$1/version-$3.log"
+  if cmake -S "$1/src" -B "$1/build" -G Ninja "-Dlibmdf_DIR=$2" "-Dminimum=$3" >"$1/version-$3.log" 2>&1; then
+    printf 'CMake accepted incompatible libmdf baseline %s\n' "$3" >&2
+    exit 1
+  fi
+  grep -Fq "with requested version \"$3\"" "$1/version-$3.log"
+  grep -Fq "$2/libmdfConfig.cmake, version:" "$1/version-$3.log"
 }
 
 verify_absolute_pkg_config() {
@@ -171,7 +198,8 @@ verify_absolute_pkg_config() {
   pkg="$BASE/$name/pkg"
   log="$BASE/$name.log"
 
-  rm -rf "$BASE/$name"
+  "$ROOT/scripts/require_build_path.sh" "$build" "$install" "$abs_lib" "$log" "$pkg/consumer"
+  rm -rf -- "$install" "$abs_lib"
   mkdir -p "$BASE/$name"
   cmake -S "$ROOT" -B "$build" -G Ninja -DLIBMDF_BUILD_HOST_TESTS=OFF \
     -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/x86_64-linux-gnu.cmake" \

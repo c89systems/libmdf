@@ -4,9 +4,12 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 version=$("$root/scripts/version.sh")
 name="libmdf-$version"
 dist=${LIBMDF_DIST_DIR:-$root/dist}
+dist=${dist%/}
 build="$root/build/package-source"
 stage="$build/$name"
-[[ ! -L $root/build && ! -L $dist ]] || { printf 'Source staging must use owned directories\n' >&2; exit 1; }
+"$root/scripts/require_build_path.sh" "$build"
+"$root/scripts/require_build_path.sh" --artifact-directory "$dist"
+"$root/scripts/require_build_path.sh" --artifact "$dist/$name.tar.gz"
 owner=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)
 if [[ -n $owner && $(cd "$owner" && pwd -P) == "$root" ]]; then
   git -C "$root" diff --quiet HEAD -- || { printf 'Source packaging requires committed tracked inputs\n' >&2; exit 1; }

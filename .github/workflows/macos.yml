@@ -1,0 +1,82 @@
+name: macOS arm64 diagnostics
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native build and tests
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      MACOS_ARCH: arm64
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare native tools
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+        run: |
+          test "$(uname -m)" = "$MACOS_ARCH"
+          xcodebuild -version
+          command -v cmake ninja pkg-config
+          brew install bash coreutils grep
+          printf '%s\n' "$(brew --prefix bash)/bin" \
+            "$(brew --prefix coreutils)/libexec/gnubin" \
+            "$(brew --prefix grep)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Build, test and verify SDK consumers
+        shell: bash
+        run: |
+          scripts/require-host-bash.sh
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+          cc=$(xcrun --sdk macosx --find clang)
+          export SDKROOT
+          native=(-G Ninja "-DCMAKE_OSX_ARCHITECTURES=$MACOS_ARCH" "-DCMAKE_C_COMPILER=$cc"
+                  "-DCMAKE_OSX_SYSROOT=$SDKROOT"
+                  "-DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET")
+          build="$PWD/build/macos-debug"
+          cmake -S . -B "$build" "${native[@]}" -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_INSTALL_LIBDIR=lib -DLIBMDF_BUILD_HOST_TESTS=OFF
+          cmake --build "$build"
+          ctest --test-dir "$build" --output-on-failure \
+            --no-tests=error -j1 -LE 'memory|hardening'
+
+          sdk="$build/install"
+          cmake --install "$build" --prefix "$sdk"
+          version=$(scripts/version.sh)
+          abi=$(sed -n 's/^set(LIBMDF_ABI_VERSION \([0-9]*\))$/\1/p' CMakeLists.txt)
+          nm=$(xcrun --sdk macosx --find nm)
+          for layout in install 'relocated install'; do
+            prefix="$build/$layout"
+            if [[ "$prefix" != "$sdk" ]]; then mv "$sdk" "$prefix"; fi
+            dylib="$prefix/lib/libmdf.$abi.dylib"
+            for binary in "$prefix/bin/cmdf" "$prefix/lib/libmdf.a" "$dylib"; do
+              test "$(xcrun lipo -archs "$binary")" = "$MACOS_ARCH"
+            done
+            xcrun otool -D "$dylib" | grep -Fx "@rpath/libmdf.$abi.dylib"
+            tests/test_shared_exports.sh "$nm" "$dylib" darwin
+            test "$("$prefix/bin/cmdf" --version)" = "$version"
+
+            consumer="$build/consumer-$layout"
+            PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" PKG_CONFIG_SYSROOT_DIR= \
+              cmake -S tests/package-consumer -B "$consumer" "${native[@]}" \
+                "-Dlibmdf_DIR=$prefix/lib/cmake/libmdf" "-DLIBMDF_MIN_VERSION=$version"
+            cmake --build "$consumer"
+            for kind in static shared pkgconfig; do
+              test "$("$consumer/consumer_$kind")" = "$version"
+            done
+          done

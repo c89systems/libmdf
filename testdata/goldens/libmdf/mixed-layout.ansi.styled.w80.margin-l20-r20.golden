@@ -51,8 +51,8 @@
 
                     [32mstatic int boundary(const char *s)[0m
                     [32m{[0m
-                    [32m    return s != NUL…0] == '-' && s[1][0m
-                    [32m == '-' && s[2] == …';[0m
+                    [32m    return s != NULL && s[0] == '-[0m
+                    [32m' && s[1] == '-' && s[2] == '-';[0m
                     [32m}[0m
 
                     The literal thematic break marker in the

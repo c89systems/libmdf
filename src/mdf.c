@@ -71,12 +71,9 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     mdf_impl_reset_emit_buffer(impl);
     MDF_ZERO_IMPL_SPAN(impl, in_paragraph, html_footer_needs_newline);
     MDF_ZERO_IMPL_SPAN(impl, quote_open, heading_style_pending_prefix);
-    MDF_ZERO_IMPL_SPAN(impl, pending_breaks, ansi_prev_char);
+    MDF_ZERO_IMPL_SPAN(impl, pending_breaks, ansi_literal_marker_run);
     mdf_word_clear(&impl->word);
-    impl->ansi_word_cols = 0;
     impl->ansi_flushing_word = 0;
-    impl->ansi_escape_pending = 0;
-    impl->ansi_literal_underscore_run = 0;
     impl->pre_code_len = 0;
     MDF_ZERO_IMPL_SPAN(impl, pre_code_prefix_state, pre_code_wrap_indent);
     MDF_ZERO_IMPL_SPAN(impl, table_cell_mode, inline_mode);
@@ -86,7 +83,7 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     impl->inline_url_paren_depth = 0;
     impl->inline_url_escaped = 0;
     impl->pending_fallback_url_len = 0;
-    MDF_ZERO_IMPL_SPAN(impl, pending_fallback_exact, pending_wrapped_link_punct);
+    MDF_ZERO_IMPL_SPAN(impl, pending_fallback_exact, inline_code_recovering);
     impl->inline_code_len = 0;
     impl->inline_code_delim_len = 0;
     impl->inline_code_pending_ticks = 0;
@@ -94,13 +91,9 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     impl->ansi_pending_emit_offsets_len = 0;
     impl->ansi_pending_emit_start_col = 0;
     impl->ansi_pending_emit_valid = 0;
-    impl->ansi_pending_autolink_emit_valid = 0;
-    impl->ansi_pending_fallback_emit_valid = 0;
-    impl->ansi_pending_link_len = 0;
-    impl->ansi_pending_link_kind = 0;
-    impl->ansi_pending_link_close_len = 0;
-    impl->ansi_pending_code_len = 0;
-    impl->ansi_pending_code_valid = 0;
+    impl->ansi_pending_emit_leading_space = 0;
+    impl->placement.len = 0;
+    impl->placement.kind = ANSI_PLACEMENT_NONE;
     impl->ansi_owned_inline_style[0] = '\0';
     impl->ansi_link_tail_cols = 0;
     impl->ansi_link_tail_literal_prefix_len = 0;
@@ -108,14 +101,7 @@ static void mdf_impl_reset_render_state(mdf_impl *impl)
     impl->ansi_link_tail_last_char = '\0';
     impl->ansi_link_tail_pending = 0;
     mdf_word_clear(&impl->emph_word);
-    MDF_ZERO_IMPL_SPAN(impl, inline_emph_count, inline_emph_after_word);
-    impl->inline_emph_parenthesized = 0;
-    impl->inline_emph_streaming = 0;
-    impl->inline_emph_skip_spaces = 0;
-    impl->inline_emph_nested_delim = 0;
-    impl->inline_emph_nested_count = 0;
-    impl->inline_emph_nested_close_count = 0;
-    impl->inline_emph_nested_saw_space = 0;
+    MDF_ZERO_IMPL_SPAN(impl, inline_emph_delim, inline_emph_nested_parens);
     impl->inline_entity_len = 0;
     impl->inline_html_nbsp_pending = 0;
     impl->inline_html_nbsp_prev_digit = 0;
@@ -356,21 +342,10 @@ typedef struct deck_string {
 typedef struct deck_slide {
     char *html;
     size_t html_len;
-    size_t html_cap;
 } deck_slide;
 
-typedef struct deck_slice {
-    const char *src;
-    size_t len;
-} deck_slice;
-
-typedef struct deck_slice_source {
-    const char *src;
-    size_t len;
-    size_t off;
-} deck_slice_source;
-
 typedef struct deck_slide_sink {
+    mdf *renderer;
     deck_string html;
     int oom;
 } deck_slide_sink;
@@ -432,25 +407,6 @@ static void deck_string_dispose(deck_string *s)
     s->buf = NULL;
     s->len = 0;
     s->cap = 0;
-}
-
-static size_t deck_slice_source_read(void *userdata, char *dst, size_t cap, int *err)
-{
-    deck_slice_source *src;
-    size_t n;
-
-    (void)err;
-    src = (deck_slice_source *)userdata;
-    if (src->off >= src->len) {
-        return 0;
-    }
-    n = src->len - src->off;
-    if (n > cap) {
-        n = cap;
-    }
-    memcpy(dst, src->src + src->off, n);
-    src->off += n;
-    return n;
 }
 
 static int deck_slide_sink_write(void *userdata, const char *src, size_t len)
@@ -975,139 +931,6 @@ static size_t deck_line_content_len(const char *line, size_t len)
     return len;
 }
 
-static int deck_line_is_fence_open(const char *line, size_t len, char *marker_out, size_t *marker_len_out)
-{
-    size_t i;
-    size_t count;
-    char marker;
-
-    i = 0;
-    while (i < len && line[i] == ' ' && i < 3) {
-        i++;
-    }
-    if (i >= len || (line[i] != '`' && line[i] != '~')) {
-        return 0;
-    }
-    marker = line[i];
-    count = 0;
-    while (i < len && line[i] == marker) {
-        count++;
-        i++;
-    }
-    if (count < 3) {
-        return 0;
-    }
-    *marker_out = marker;
-    *marker_len_out = count;
-    return 1;
-}
-
-static int deck_line_is_fence_close(const char *line, size_t len, char marker, size_t marker_len)
-{
-    size_t i;
-    size_t count;
-
-    i = 0;
-    while (i < len && line[i] == ' ' && i < 3) {
-        i++;
-    }
-    count = 0;
-    while (i < len && line[i] == marker) {
-        count++;
-        i++;
-    }
-    if (count < marker_len) {
-        return 0;
-    }
-    while (i < len && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) {
-        i++;
-    }
-    return i == len;
-}
-
-static size_t deck_line_leading_spaces(const char *line, size_t len)
-{
-    size_t i;
-
-    i = 0;
-    while (i < len && line[i] == ' ') {
-        i++;
-    }
-    return i;
-}
-
-static int deck_line_opens_list_item(const char *line, size_t len, size_t *continuation_indent)
-{
-    size_t i;
-    size_t digits;
-
-    i = deck_line_leading_spaces(line, len);
-    if (i >= 4 || i >= len) {
-        return 0;
-    }
-    if ((line[i] == '-' || line[i] == '+' || line[i] == '*') &&
-        i + 1 < len &&
-        (line[i + 1] == ' ' || line[i + 1] == '\t')) {
-        *continuation_indent = i + 2;
-        return 1;
-    }
-    digits = 0;
-    while (i + digits < len && line[i + digits] >= '0' && line[i + digits] <= '9') {
-        digits++;
-    }
-    if (digits > 0 &&
-        digits <= 9 &&
-        i + digits + 1 < len &&
-        (line[i + digits] == '.' || line[i + digits] == ')') &&
-        (line[i + digits + 1] == ' ' || line[i + digits + 1] == '\t')) {
-        *continuation_indent = i + digits + 2;
-        return 1;
-    }
-    return 0;
-}
-
-static int deck_line_is_separator(const char *line, size_t len, int in_list_context, size_t list_indent)
-{
-    size_t i;
-    size_t count;
-    char marker;
-
-    if (len > 0 && line[len - 1] == '\r') {
-        len--;
-    }
-    if (len == 0) {
-        return 0;
-    }
-    if (line[0] == '\t' || line[0] == '>') {
-        return 0;
-    }
-    i = deck_line_leading_spaces(line, len);
-    if (i >= 4 || i >= len) {
-        return 0;
-    }
-    if (in_list_context && i >= list_indent) {
-        return 0;
-    }
-    marker = line[i];
-    if (marker != '-' && marker != '*' && marker != '_') {
-        return 0;
-    }
-    count = 0;
-    while (i < len) {
-        if (line[i] == marker) {
-            count++;
-            i++;
-            continue;
-        }
-        if (line[i] == ' ' || line[i] == '\t') {
-            i++;
-            continue;
-        }
-        return 0;
-    }
-    return count >= 3;
-}
-
 static int deck_front_matter_closing_line(const char *line, size_t len)
 {
     while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) {
@@ -1292,55 +1115,6 @@ static int deck_extract_front_matter_options(mdf_allocator *allocator,
     return 0;
 }
 
-static int deck_render_write_slide(mdf_renderer *self,
-                                   mdf **html_io,
-                                   const mdf_options *opts,
-                                   mdf_sink *sink,
-                                   deck_string *markdown,
-                                   int *shell_open,
-                                   size_t *slide_index);
-
-static int deck_replay_pending_front_matter(mdf_renderer *self,
-                                            deck_string *pending,
-                                            deck_string *markdown)
-{
-    if (pending->len > 0 &&
-        deck_string_append(markdown, pending->buf, pending->len) != 0) {
-        mdf_set_error(self, "out of memory");
-        return -1;
-    }
-    pending->len = 0;
-    if (pending->buf != NULL) {
-        pending->buf[0] = '\0';
-    }
-    return 0;
-}
-
-static int deck_replay_pending_front_matter_body(mdf_renderer *self,
-                                                 deck_string *pending,
-                                                 deck_string *markdown)
-{
-    size_t off;
-
-    off = 0;
-    while (off < pending->len && pending->buf[off] != '\n') {
-        off++;
-    }
-    if (off < pending->len) {
-        off++;
-    }
-    if (off < pending->len &&
-        deck_string_append(markdown, pending->buf + off, pending->len - off) != 0) {
-        mdf_set_error(self, "out of memory");
-        return -1;
-    }
-    pending->len = 0;
-    if (pending->buf != NULL) {
-        pending->buf[0] = '\0';
-    }
-    return 0;
-}
-
 static const char *deck_transition_name(mdf_deck_transition transition)
 {
     switch (transition) {
@@ -1360,109 +1134,78 @@ static int deck_write_shell_start(mdf_renderer *self,
                                   mdf_sink *sink);
 static int deck_write_slide(mdf_renderer *self, const mdf_options *opts, mdf_sink *sink, const deck_slide *slide, size_t index);
 
-static int deck_render_slide(mdf_renderer *self,
-                             mdf **html_io,
-                             const mdf_options *opts,
-                             const deck_slice *slice,
-                             deck_slide *slide)
+/* Feed each source line to the same parser that renders the slide.
+ * Only rendered HTML needs random access for header extraction. */
+static mdf_status deck_slide_input(mdf_renderer *self, deck_slide_sink *slide,
+                                    const mdf_options *opts, const char *data, size_t len)
 {
-    mdf *html;
-    mdf_options html_opts;
-    mdf_status st;
-    mdf_allocator *allocator;
-    deck_slice_source src_data;
-    mdf_source src;
-    deck_slide_sink sink_data;
     mdf_sink sink;
+    mdf_status st;
+    const char *err;
 
-    allocator = &((mdf_impl *)self->impl)->allocator;
-    html = *html_io;
-    if (html == NULL) {
+    if (!slide->renderer) {
+        mdf_options html_opts;
+        mdf_impl *impl;
+
         html_opts = *opts;
         html_opts.html_dump_font = 0;
         html_opts.html_dump_font_force = 0;
-        st = mdf_create(MDF_FORMAT_HTML, &html_opts, &html);
+        st = mdf_create(MDF_FORMAT_HTML, &html_opts, &slide->renderer);
         if (st != MDF_OK) {
             mdf_set_error(self, st == MDF_ERROR_NOMEM ? "out of memory" : "deck slide HTML renderer creation failed");
-            return -1;
+            return st;
         }
-        ((mdf_impl *)html->impl)->html_links_blank = 1;
-        ((mdf_impl *)html->impl)->html_fragment = 1;
-        st = mdf_set_html_title(html, "mdf");
+        impl = (mdf_impl *)slide->renderer->impl;
+        impl->html_links_blank = 1;
+        impl->html_fragment = 1;
+        st = mdf_set_html_title(slide->renderer, "mdf");
         if (st != MDF_OK) {
-            html->destroy(html);
-            mdf_set_error(self, st == MDF_ERROR_NOMEM ? "out of memory" : "deck slide HTML title setup failed");
-            return -1;
+            mdf_set_error(self, "deck slide HTML title setup failed");
+            return st;
         }
-        *html_io = html;
     }
-    memset(&src_data, 0, sizeof(src_data));
-    src_data.src = slice->src;
-    src_data.len = slice->len;
-    src.userdata = &src_data;
-    src.read = deck_slice_source_read;
-    memset(&sink_data, 0, sizeof(sink_data));
-    sink_data.html.allocator = allocator;
-    sink.userdata = &sink_data;
+    sink.userdata = slide;
     sink.write = deck_slide_sink_write;
-    st = mdf_render(html, &src, &sink);
-    if (st != MDF_OK) {
-        const char *err;
-
-        err = html->error(html);
-        deck_string_dispose(&sink_data.html);
-        if (sink_data.oom) {
-            mdf_set_error(self, "out of memory");
-            return -1;
-        }
-        mdf_set_error(self, err != NULL && err[0] != '\0' ? err : "deck slide HTML render failed");
-        return -1;
+    st = data ? mdf_feed(slide->renderer, data, len, &sink) : mdf_finish_document(slide->renderer, &sink);
+    if (st == MDF_OK) return st;
+    err = slide->renderer->error(slide->renderer);
+    if (slide->oom || st == MDF_ERROR_NOMEM) {
+        mdf_set_error(self, "out of memory");
+        return MDF_ERROR_NOMEM;
     }
-    slide->html = sink_data.html.buf;
-    slide->html_len = sink_data.html.len;
-    slide->html_cap = sink_data.html.cap;
-    return 0;
+    mdf_set_error(self, err && *err ? err : "deck slide HTML render failed");
+    return st;
 }
 
-static int deck_render_write_slide(mdf_renderer *self,
-                                   mdf **html_io,
-                                   const mdf_options *opts,
-                                   mdf_sink *sink,
-                                   deck_string *markdown,
-                                   int *shell_open,
-                                   size_t *slide_index)
+static mdf_status deck_render_write_slide(mdf_renderer *self, deck_slide_sink *input,
+                                           const mdf_options *opts, mdf_sink *sink, size_t *slide_index)
 {
-    mdf_impl *impl;
     deck_slide slide;
-    deck_slice slice;
+    mdf_status st;
 
-    impl = (mdf_impl *)self->impl;
-    memset(&slide, 0, sizeof(slide));
-    slice.src = markdown->buf != NULL ? markdown->buf : "";
-    slice.len = markdown->len;
-    if (deck_render_slide(self, html_io, opts, &slice, &slide) != 0) {
-        return -1;
-    }
-    if (!*shell_open) {
-        if (deck_write_shell_start(self, *html_io, opts, sink) != 0) {
-            mdf_free_mem(&impl->allocator, slide.html, slide.html_cap);
-            mdf_set_error(self, "sink write failed");
-            return -1;
-        }
-        *shell_open = 1;
-    }
-    if (deck_write_slide(self, opts, sink, &slide, *slide_index) != 0) {
-        mdf_free_mem(&impl->allocator, slide.html, slide.html_cap);
+    st = deck_slide_input(self, input, opts, NULL, 0);
+    if (st != MDF_OK) return st;
+    slide.html = input->html.buf;
+    slide.html_len = input->html.len;
+    if ((!*slide_index && deck_write_shell_start(self, input->renderer, opts, sink) != 0) ||
+        deck_write_slide(self, opts, sink, &slide, *slide_index) != 0) {
         mdf_set_error(self, "sink write failed");
-        return -1;
+        return MDF_ERROR_IO;
     }
-    *slide_index += 1;
-    mdf_free_mem(&impl->allocator, slide.html, slide.html_cap);
-    markdown->len = 0;
-    if (markdown->buf != NULL) {
-        markdown->buf[0] = '\0';
-    }
-    return 0;
+    (*slide_index)++;
+    deck_string_dispose(&input->html);
+    return mdf_begin_document(input->renderer);
+}
+
+static mdf_status deck_front_matter_body(mdf_renderer *self, deck_slide_sink *input,
+                                          const mdf_options *opts, const deck_string *pending)
+{
+    size_t off;
+
+    off = 0;
+    while (off < pending->len && pending->buf[off++] != '\n') {}
+    if (off == pending->len) return MDF_OK;
+    return deck_slide_input(self, input, opts, pending->buf + off, pending->len - off);
 }
 
 static int deck_write_number(mdf_sink *sink, size_t value, size_t width)
@@ -1577,11 +1320,37 @@ static int deck_write_shell_start(mdf_renderer *self,
     return 0;
 }
 
+/* The HTML renderer escapes text and wraps runs within a linked heading
+ * in their own spans. Only the matching outer close ends the heading. */
+static size_t deck_heading_length(const char *html, size_t len)
+{
+    size_t pos;
+    size_t depth;
+
+    /* Both callers already matched the opening heading tag. */
+    pos = 1;
+    depth = 1;
+    while (pos < len) {
+        const char *tag;
+
+        tag = (const char *)memchr(html + pos, '<', len - pos);
+        if (tag == NULL) break;
+        pos = (size_t)(tag - html);
+        if (len - pos >= 6 && memcmp(tag, "<span", 5) == 0 && (tag[5] == ' ' || tag[5] == '>')) {
+            depth++;
+        } else if (len - pos >= 7 && memcmp(tag, "</span>", 7) == 0) {
+            if (--depth == 0) return pos + 7;
+        }
+        pos++;
+    }
+    return 0;
+}
+
 static int deck_find_top_heading_end(const deck_slide *slide, size_t *header_end)
 {
     const char *start;
     const char *gt;
-    const char *close;
+    size_t heading_len;
     const char heading_open[] = "<span class=\"mdf-heading\"";
     size_t open_len;
     size_t off;
@@ -1615,42 +1384,35 @@ static int deck_find_top_heading_end(const deck_slide *slide, size_t *header_end
         gt[1 + marker_len] != ' ') {
         return 0;
     }
-    close = strstr(gt + 1, "</span>");
-    if (close == NULL || close < start || (size_t)(close - slide->html) >= slide->html_len) {
-        return 0;
-    }
-    *header_end = (size_t)(close - slide->html) + strlen("</span>");
+    heading_len = deck_heading_length(start, slide->html_len - off);
+    if (heading_len == 0) return 0;
+    *header_end = off + heading_len;
     return 1;
 }
 
 static int deck_write_body_html(mdf_sink *sink, const char *html, size_t len)
 {
     const char heading_open[] = "<span class=\"mdf-heading\"";
-    const char heading_close[] = "</span>";
     const size_t heading_open_len = sizeof(heading_open) - 1;
-    const size_t heading_close_len = sizeof(heading_close) - 1;
     size_t pos;
 
     pos = 0;
     while (pos < len) {
         if (len - pos >= heading_open_len && memcmp(html + pos, heading_open, heading_open_len) == 0) {
-            const char *close;
-            size_t heading_end;
+            size_t heading_len;
 
-            close = strstr(html + pos, heading_close);
-            if (close != NULL && (size_t)(close - html) < len) {
-                heading_end = (size_t)(close - html) + heading_close_len;
-                if (mdf_write_all(sink, html + pos, heading_end - pos) != 0) return -1;
-                pos = heading_end;
-                while (pos < len &&
-                       (html[pos] == ' ' ||
-                        html[pos] == '\t' ||
-                        html[pos] == '\n' ||
-                        html[pos] == '\r')) {
-                    pos++;
-                }
-                continue;
+            heading_len = deck_heading_length(html + pos, len - pos);
+            if (!heading_len) return mdf_write_all(sink, html + pos, len - pos);
+            if (mdf_write_all(sink, html + pos, heading_len) != 0) return -1;
+            pos += heading_len;
+            while (pos < len &&
+                   (html[pos] == ' ' ||
+                    html[pos] == '\t' ||
+                    html[pos] == '\n' ||
+                    html[pos] == '\r')) {
+                pos++;
             }
+            continue;
         }
         {
             const char *found;
@@ -1830,39 +1592,29 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
 {
     mdf_impl *impl;
     deck_source_reader reader;
-    deck_string slide_markdown;
+    deck_slide_sink input;
     deck_string line;
     deck_string front_matter;
     char *front_theme;
     size_t front_theme_cap;
-    mdf *html_renderer;
     mdf_options html_opts;
     mdf_status status;
     int line_no;
-    int pending_front_matter;
     int in_front_matter;
     int front_matter_has_key;
-    int in_fence;
-    int in_list_context;
-    int blockquote_lazy_active;
-    int shell_open;
-    size_t list_indent;
     size_t slide_index;
-    char fence_marker;
-    size_t fence_len;
 
     impl = (mdf_impl *)self->impl;
     memset(&reader, 0, sizeof(reader));
     reader.source = source;
-    memset(&slide_markdown, 0, sizeof(slide_markdown));
-    slide_markdown.allocator = &impl->allocator;
+    memset(&input, 0, sizeof(input));
+    input.html.allocator = &impl->allocator;
     memset(&line, 0, sizeof(line));
     line.allocator = &impl->allocator;
     memset(&front_matter, 0, sizeof(front_matter));
     front_matter.allocator = &impl->allocator;
     front_theme = NULL;
     front_theme_cap = 0;
-    html_renderer = NULL;
     status = MDF_OK;
     html_opts = impl->opts;
     /* Font URI option strings are caller-owned.  The outer renderer resolved
@@ -1874,20 +1626,13 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
     html_opts.allocator = impl->user_allocator;
     memset(&html_opts.emission_buffer, 0, sizeof(html_opts.emission_buffer));
     line_no = 0;
-    pending_front_matter = 0;
     in_front_matter = 0;
     front_matter_has_key = 0;
-    in_fence = 0;
-    in_list_context = 0;
-    blockquote_lazy_active = 0;
-    shell_open = 0;
-    list_indent = 0;
     slide_index = 0;
-    fence_marker = '\0';
-    fence_len = 0;
     for (;;) {
         int rc;
         size_t content_len;
+        mdf_parser *parser;
 
         rc = deck_reader_line(&reader, &line);
         if (rc < 0) {
@@ -1901,7 +1646,6 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
         line_no++;
         content_len = deck_line_content_len(line.buf, line.len);
         if (line_no == 1 && deck_front_matter_closing_line(line.buf, content_len)) {
-            pending_front_matter = 1;
             in_front_matter = 1;
             front_matter_has_key = 0;
             if (deck_string_append(&front_matter, line.buf, line.len) != 0) {
@@ -1922,12 +1666,9 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
                     goto done;
                 }
                 if (!front_matter_has_key) {
-                    if (deck_replay_pending_front_matter(self, &front_matter, &slide_markdown) != 0) {
-                        status = MDF_ERROR_NOMEM;
-                        goto done;
-                    }
+                    status = deck_slide_input(self, &input, &html_opts, front_matter.buf, front_matter.len);
+                    if (status != MDF_OK) goto done;
                     in_front_matter = 0;
-                    pending_front_matter = 0;
                     front_matter_has_key = 0;
                     continue;
                 }
@@ -1948,7 +1689,6 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
                     html_opts.theme_name = front_theme;
                 }
                 in_front_matter = 0;
-                pending_front_matter = 0;
                 front_matter_has_key = 0;
                 front_matter.len = 0;
                 if (front_matter.buf != NULL) {
@@ -1973,130 +1713,28 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
                     continue;
                 }
             }
-            if (in_front_matter) {
-                if (deck_render_write_slide(self,
-                                            &html_renderer,
-                                            &html_opts,
-                                            sink,
-                                            &slide_markdown,
-                                            &shell_open,
-                                            &slide_index) != 0) {
-                    status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
-                    goto done;
-                }
-                if (deck_replay_pending_front_matter_body(self, &front_matter, &slide_markdown) != 0) {
-                    status = MDF_ERROR_NOMEM;
-                    goto done;
-                }
-                in_front_matter = 0;
-                pending_front_matter = 0;
-                front_matter_has_key = 0;
-            }
+            status = deck_render_write_slide(self, &input, &html_opts, sink, &slide_index);
+            if (status != MDF_OK) goto done;
+            status = deck_front_matter_body(self, &input, &html_opts, &front_matter);
+            if (status != MDF_OK) goto done;
+            in_front_matter = 0;
         }
-        if (in_fence) {
-            if (deck_line_is_fence_close(line.buf, content_len, fence_marker, fence_len)) {
-                in_fence = 0;
-                fence_len = 0;
-            }
-        } else {
-            char marker;
-            size_t marker_len;
-            size_t opened_list_indent;
-            size_t leading_spaces;
-            int line_is_blank;
-            int line_starts_blockquote;
-
-            marker = '\0';
-            marker_len = 0;
-            opened_list_indent = 0;
-            leading_spaces = deck_line_leading_spaces(line.buf, content_len);
-            line_is_blank = leading_spaces >= content_len;
-            line_starts_blockquote = leading_spaces < content_len && line.buf[leading_spaces] == '>';
-            if (line_is_blank) {
-                blockquote_lazy_active = 0;
-            }
-            if (content_len > 0 &&
-                in_list_context &&
-                leading_spaces < list_indent &&
-                !deck_line_opens_list_item(line.buf, content_len, &opened_list_indent)) {
-                in_list_context = 0;
-                list_indent = 0;
-            }
-            if (deck_line_is_fence_open(line.buf, content_len, &marker, &marker_len)) {
-                in_fence = 1;
-                fence_marker = marker;
-                fence_len = marker_len;
-            } else if (!blockquote_lazy_active &&
-                       deck_line_is_separator(line.buf, content_len, in_list_context, list_indent)) {
-                if (deck_render_write_slide(self,
-                                            &html_renderer,
-                                            &html_opts,
-                                            sink,
-                                            &slide_markdown,
-                                            &shell_open,
-                                            &slide_index) != 0) {
-                    status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
-                    goto done;
-                }
-                in_list_context = 0;
-                list_indent = 0;
-                continue;
-            } else if (opened_list_indent > 0 ||
-                       deck_line_opens_list_item(line.buf, content_len, &opened_list_indent)) {
-                in_list_context = 1;
-                list_indent = opened_list_indent;
-            }
-            if (!line_is_blank && (line_starts_blockquote || blockquote_lazy_active)) {
-                blockquote_lazy_active = 1;
-            }
-        }
-        if (deck_string_append(&slide_markdown, line.buf, line.len) != 0) {
-            mdf_set_error(self, "out of memory");
-            status = MDF_ERROR_NOMEM;
-            goto done;
+        status = deck_slide_input(self, &input, &html_opts, line.buf, line.len);
+        if (status != MDF_OK) goto done;
+        parser = ((mdf_impl *)input.renderer->impl)->incremental_parser;
+        if (((mdf_parser_impl *)parser->impl)->deck_slide == MDF_SLIDE_END) {
+            status = deck_render_write_slide(self, &input, &html_opts, sink, &slide_index);
+            if (status != MDF_OK) goto done;
         }
     }
-    if (pending_front_matter && front_matter.len > 0) {
-        if (deck_render_write_slide(self,
-                                    &html_renderer,
-                                    &html_opts,
-                                    sink,
-                                    &slide_markdown,
-                                    &shell_open,
-                                    &slide_index) != 0) {
-            status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
-            goto done;
-        }
-        if (deck_replay_pending_front_matter_body(self, &front_matter, &slide_markdown) != 0) {
-            status = MDF_ERROR_NOMEM;
-            goto done;
-        }
-        pending_front_matter = 0;
-        in_front_matter = 0;
-        front_matter_has_key = 0;
+    if (in_front_matter) {
+        status = deck_render_write_slide(self, &input, &html_opts, sink, &slide_index);
+        if (status != MDF_OK) goto done;
+        status = deck_front_matter_body(self, &input, &html_opts, &front_matter);
+        if (status != MDF_OK) goto done;
     }
-    if (deck_render_write_slide(self,
-                                &html_renderer,
-                                &html_opts,
-                                sink,
-                                &slide_markdown,
-                                &shell_open,
-                                &slide_index) != 0) {
-        status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
-        goto done;
-    }
-    if (slide_index == 0) {
-        if (deck_render_write_slide(self,
-                                    &html_renderer,
-                                    &html_opts,
-                                    sink,
-                                    &slide_markdown,
-                                    &shell_open,
-                                    &slide_index) != 0) {
-            status = strcmp(self->error(self), "out of memory") == 0 ? MDF_ERROR_NOMEM : MDF_ERROR_IO;
-            goto done;
-        }
-    }
+    status = deck_render_write_slide(self, &input, &html_opts, sink, &slide_index);
+    if (status != MDF_OK) goto done;
     if (deck_write_shell_end(sink) != 0) {
         mdf_set_error(self, "sink write failed");
         status = MDF_ERROR_IO;
@@ -2104,13 +1742,11 @@ static mdf_status deck_render(mdf_renderer *self, mdf_source *source, mdf_sink *
     }
 
 done:
-    if (html_renderer != NULL) {
-        html_renderer->destroy(html_renderer);
-    }
+    if (input.renderer) input.renderer->destroy(input.renderer);
     mdf_free_mem(&impl->allocator, front_theme, front_theme_cap);
     deck_string_dispose(&front_matter);
     deck_string_dispose(&line);
-    deck_string_dispose(&slide_markdown);
+    deck_string_dispose(&input.html);
     return status;
 }
 
@@ -2535,8 +2171,7 @@ static void mdf_impl_release_heap_state(mdf_impl *impl)
     mdf_free_mem(allocator,
                  impl->ansi_pending_emit_offsets,
                  impl->ansi_pending_emit_offsets_cap * sizeof(impl->ansi_pending_emit_offsets[0]));
-    mdf_free_mem(allocator, impl->ansi_pending_code, impl->ansi_pending_code_cap);
-    mdf_free_mem(allocator, impl->ansi_pending_link, impl->ansi_pending_link_cap);
+    mdf_free_mem(allocator, impl->placement.text, impl->placement.cap);
     mdf_word_destroy(impl, &impl->emph_word);
     mdf_free_mem(allocator, impl->inline_entity, impl->inline_entity_cap);
     mdf_word_destroy(impl, &impl->word);
@@ -2671,7 +2306,6 @@ mdf_status mdf_parser_create(const mdf_options *opts, mdf_parser **out)
     }
     impl->opts = defaults;
     impl->allocator = defaults.allocator;
-    impl->at_line_start = 1;
     mdf_parser_bind_methods(p);
     p->impl = impl;
     *out = p;
@@ -2804,6 +2438,7 @@ mdf_status mdf_create(mdf_format format, const mdf_options *opts, mdf **out)
     impl->format = format;
     impl->word_memory_limit = MDF_WORD_MEMORY_DEFAULT;
     impl->theme_name_explicit = theme_name_explicit;
+    impl->width_explicit = opts != NULL && opts->width > 0;
     impl->user_allocator = defaults.allocator;
     mdf_memory_init(&impl->memory, &impl->user_allocator, &defaults.memory);
     impl->allocator = mdf_memory_allocator(&impl->memory);
@@ -2890,7 +2525,10 @@ static mdf_status mdf_incremental_start(mdf *renderer, mdf_sink *sink)
         impl->incremental_state = MDF_INCREMENTAL_FAILED;
         return st;
     }
-    mdf_parser_enable_incremental_limits(impl->incremental_parser);
+    /* Deck slides use the synchronous source contract, even though
+     * the private HTML receiver consumes one source line at a time. */
+    if (impl->html_fragment) ((mdf_parser_impl *)impl->incremental_parser->impl)->deck_slide = MDF_SLIDE_BODY;
+    else mdf_parser_enable_incremental_limits(impl->incremental_parser);
     impl->incremental_state = MDF_INCREMENTAL_ACTIVE;
     return MDF_OK;
 }
@@ -3111,9 +2749,9 @@ mdf_status mdf_set_word_buffer(mdf *renderer, size_t memory_limit, int disable_s
         return MDF_ERROR_INVALID;
     }
     if (impl->format == MDF_FORMAT_HTML_DECK || impl->render_active ||
-        impl->incremental_state == MDF_INCREMENTAL_FAILED || impl->word.len != 0 ||
-        impl->emph_word.len != 0 || impl->inline_mode != 0 || impl->inline_emph_pending ||
-        impl->ansi_escape_pending) {
+        impl->incremental_state == MDF_INCREMENTAL_FAILED ||
+        mdf_word_active(&impl->word) || mdf_word_active(&impl->emph_word) ||
+        impl->inline_mode != ANSI_TEXT || impl->inline_emph_pending || impl->ansi_escape_pending) {
         mdf_set_error(renderer, "word buffer configuration requires an idle inline renderer");
         return MDF_ERROR_INVALID;
     }
@@ -3162,6 +2800,7 @@ mdf_status mdf_set_geometry(mdf *renderer, int width, int margin_left, int margi
     }
     if (impl->opts.width == effective_width && impl->opts.margin_left == margin_left &&
         impl->opts.margin_right == margin_right) {
+        impl->width_explicit = 1;
         return MDF_OK;
     }
     old_width = impl->opts.width;
@@ -3171,12 +2810,9 @@ mdf_status mdf_set_geometry(mdf *renderer, int width, int margin_left, int margi
     quote_visible_indent = old_quote_prefix_indent;
     committed_col = impl->ansi_col;
     committed_margin_pending = impl->ansi_pending_left_margin;
-    if (impl->ansi_pending_emit_valid && impl->ansi_pending_code_valid) {
-        committed_col = impl->ansi_pending_code_col;
-        committed_margin_pending = impl->ansi_pending_code_left_margin;
-    } else if (impl->ansi_pending_emit_valid && impl->ansi_pending_link_kind != 0) {
-        committed_col = impl->ansi_pending_link_state.col;
-        committed_margin_pending = impl->ansi_pending_link_state.left_margin;
+    if (impl->ansi_pending_emit_valid && impl->placement.kind) {
+        committed_col = impl->placement.origin.col;
+        committed_margin_pending = impl->placement.origin.left_margin;
     }
     if (impl->format == MDF_FORMAT_ANSI && quote_visible_indent > 0) {
         if (old_margin_left > 0 && quote_visible_indent >= old_margin_left) {
@@ -3196,11 +2832,8 @@ mdf_status mdf_set_geometry(mdf *renderer, int width, int margin_left, int margi
          * reporting its margin as pending.  Never insert the new margin in
          * that line, including when a retained decision is reflowed. */
         impl->ansi_suppress_left_margin = 1;
-        if (impl->ansi_pending_emit_valid && impl->ansi_pending_code_valid) {
-            impl->ansi_pending_code_suppress_left_margin = 1;
-        } else if (impl->ansi_pending_emit_valid && impl->ansi_pending_link_kind != 0) {
-            impl->ansi_pending_link_state.suppress_left_margin = 1;
-        }
+        if (impl->ansi_pending_emit_valid && impl->placement.kind)
+            impl->placement.origin.suppress_left_margin = 1;
     }
     if (impl->format == MDF_FORMAT_ANSI && old_quote_prefix_indent > 0) {
         /* This cached column includes the margin at quote entry.  Keep its
@@ -3208,7 +2841,7 @@ mdf_status mdf_set_geometry(mdf *renderer, int width, int margin_left, int margi
         impl->quote_prefix_indent = quote_visible_indent + margin_left;
     }
     if (impl->format == MDF_FORMAT_ANSI &&
-        (ansi_reflow_pending_code(impl) != 0 || ansi_reflow_pending_link(impl) != 0)) {
+        ansi_reflow_placement(impl, 0) != 0) {
         /* Reflow may have consumed the old decision buffer before an
          * allocation failure.  Do not allow later calls to continue with
          * silently lost input; reset lets the caller replay its source. */
@@ -3220,6 +2853,7 @@ mdf_status mdf_set_geometry(mdf *renderer, int width, int margin_left, int margi
         impl->incremental_state = MDF_INCREMENTAL_FAILED;
         return MDF_ERROR_NOMEM;
     }
+    impl->width_explicit = 1;
     mdf_parser_set_width(impl->render_parser, effective_width);
     mdf_parser_set_width(impl->incremental_parser, effective_width);
     return MDF_OK;
@@ -3489,6 +3123,9 @@ static mdf_status mdf_method_page(mdf *self, const char *name, mdf_source *sourc
     }
     opts = impl->opts;
     opts.allocator = impl->user_allocator;
+    /* A text pager caps the viewport at an explicit outer width. The
+     * renderer stores the available width after the right margin. */
+    opts.width = impl->width_explicit ? opts.width + opts.margin_right : 0;
     /* Pager renderers own independent storage; never transfer receiver memory. */
     memset(&opts.emission_buffer, 0, sizeof(opts.emission_buffer));
     opts.emission_buffer.max_cap = impl->emit_max_cap;
@@ -3983,82 +3620,6 @@ void mdf_sink_callback_guard_init(mdf_sink_callback_guard *guard,
     wrapped->write = mdf_sink_callback_guard_write;
 }
 
-int mdf_emit_all(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len)
-{
-    char *next;
-    size_t next_cap;
-
-    if (impl == NULL) {
-        return mdf_write_all(sink, src, len);
-    }
-    if (impl->word_error != MDF_OK) return -1;
-    if (src == NULL && len != 0) {
-        return -1;
-    }
-    if (len == 0) {
-        return 0;
-    }
-    mdf_impl_ensure_emit_buffer_initialized(impl);
-    if (impl->emit_max_cap > 0 && len > impl->emit_max_cap) {
-        mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
-        return -1;
-    }
-    if (len > impl->emit_cap) {
-        if (impl->emit_fixed_mode || (impl->emit_buf != impl->emit_fixed && !impl->emit_owns_buf)) {
-            mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
-            return -1;
-        }
-        next_cap = impl->emit_cap == 0 ? sizeof(impl->emit_fixed) : impl->emit_cap;
-        while (next_cap < len) {
-            if (next_cap > ((size_t)-1) / 2) {
-                next_cap = len;
-                break;
-            }
-            next_cap *= 2;
-            if (impl->emit_max_cap > 0 && next_cap > impl->emit_max_cap) {
-                next_cap = impl->emit_max_cap;
-            }
-        }
-        if (next_cap < len) {
-            mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
-            return -1;
-        }
-        if (impl->emit_using_heap && impl->emit_workspace_owned) {
-            next = (char *)mdf_realloc_mem(&impl->allocator, impl->emit_buf, impl->emit_cap, next_cap);
-        } else if (impl->emit_using_heap) {
-            next = (char *)mdf_realloc_mem(&impl->user_allocator, impl->emit_buf, impl->emit_cap, next_cap);
-        } else {
-            next = (char *)mdf_alloc(&impl->allocator, next_cap);
-            impl->emit_workspace_owned = 1;
-        }
-        if (next == NULL) {
-            mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
-            return -1;
-        }
-        impl->emit_buf = next;
-        impl->emit_cap = next_cap;
-        impl->emit_using_heap = 1;
-        impl->emit_owns_buf = 1;
-    }
-    memmove(impl->emit_buf, src, len);
-    impl->emit_len = len;
-    impl->emission_active++;
-    if (mdf_write_all(sink, impl->emit_buf, len) != 0) {
-        impl->emission_active--;
-        impl->emit_len = 0;
-        return -1;
-    }
-    if (impl->opts.write_trace.emit != NULL &&
-        impl->opts.write_trace.emit(impl->opts.write_trace.userdata, impl->format, impl->emit_buf, len) != 0) {
-        impl->emission_active--;
-        impl->emit_len = 0;
-        return -1;
-    }
-    impl->emission_active--;
-    impl->emit_len = 0;
-    return 0;
-}
-
 int mdf_emit_cstr(mdf_impl *impl, mdf_sink *sink, const char *src)
 {
     if (src == NULL) {
@@ -4077,28 +3638,11 @@ int mdf_emit_buffer_reset(mdf_impl *impl)
     return 0;
 }
 
-int mdf_emit_buffer_append(mdf_impl *impl, const char *src, size_t len)
+int mdf_emit_buffer_reserve(mdf_impl *impl, size_t need)
 {
-    size_t need;
     size_t next_cap;
     char *next;
 
-    if (impl == NULL || (src == NULL && len != 0)) {
-        return -1;
-    }
-    if (len == 0) {
-        return 0;
-    }
-    if (impl->emit_buf == NULL) {
-        if (mdf_emit_buffer_reset(impl) != 0) {
-            return -1;
-        }
-    }
-    if (len > ((size_t)-1) - impl->emit_len) {
-        mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
-        return -1;
-    }
-    need = impl->emit_len + len;
     if (impl->emit_max_cap > 0 && need > impl->emit_max_cap) {
         mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
         return -1;
@@ -4143,7 +3687,32 @@ int mdf_emit_buffer_append(mdf_impl *impl, const char *src, size_t len)
         impl->emit_using_heap = 1;
         impl->emit_owns_buf = 1;
     }
-    memcpy(impl->emit_buf + impl->emit_len, src, len);
+    return 0;
+}
+
+int mdf_emit_buffer_append(mdf_impl *impl, const char *src, size_t len)
+{
+    size_t need;
+
+    if (impl == NULL || impl->word_error != MDF_OK || (src == NULL && len != 0)) {
+        return -1;
+    }
+    if (len == 0) {
+        return 0;
+    }
+    if (impl->emit_buf == NULL) {
+        if (mdf_emit_buffer_reset(impl) != 0) {
+            return -1;
+        }
+    }
+    if (len > ((size_t)-1) - impl->emit_len) {
+        mdf_copy_error_message(impl->error, sizeof(impl->error), "out of memory");
+        return -1;
+    }
+    need = impl->emit_len + len;
+    if ((need > impl->emit_cap || need > impl->emit_max_cap) &&
+        mdf_emit_buffer_reserve(impl, need) != 0) return -1;
+    memmove(impl->emit_buf + impl->emit_len, src, len);
     impl->emit_len += len;
     return 0;
 }
@@ -4156,21 +3725,32 @@ int mdf_emit_buffer_append_cstr(mdf_impl *impl, const char *src)
     return mdf_emit_buffer_append(impl, src, strlen(src));
 }
 
+/* Direct and composed groups cross the same irreversible boundary. */
 int mdf_emit_buffer_commit(mdf_impl *impl, mdf_sink *sink)
 {
     size_t len;
     int rc;
 
-    if (impl == NULL || impl->emit_buf == NULL) {
-        return -1;
-    }
+    if (!impl || !impl->emit_buf || impl->word_error != MDF_OK) return -1;
     len = impl->emit_len;
-    if (len == 0) {
-        return 0;
-    }
-    rc = mdf_emit_all(impl, sink, impl->emit_buf, len);
+    if (!len) return 0;
+    impl->emission_active++;
+    rc = mdf_write_all(sink, impl->emit_buf, len);
+    if (!rc && impl->opts.write_trace.emit)
+        rc = impl->opts.write_trace.emit(impl->opts.write_trace.userdata, impl->format, impl->emit_buf, len);
+    impl->emission_active--;
     impl->emit_len = 0;
-    return rc;
+    return rc ? -1 : 0;
+}
+
+int mdf_emit_all(mdf_impl *impl, mdf_sink *sink, const char *src, size_t len)
+{
+    if (!impl) return mdf_write_all(sink, src, len);
+    if (impl->word_error != MDF_OK) return -1;
+    if (!len) return 0;
+    impl->emit_len = 0;
+    if (mdf_emit_buffer_append(impl, src, len) != 0) return -1;
+    return mdf_emit_buffer_commit(impl, sink);
 }
 
 /* Input normalization runs before Markdown parsing. Runs of visible bytes are

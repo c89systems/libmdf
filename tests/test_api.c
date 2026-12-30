@@ -507,7 +507,8 @@ static int run_margin_corpus_cases(void)
     static const char *paths[] = {
         "testdata/mdtest/TEST.md",
         "testdata/OBAF.md",
-        "testdata/agents.md",
+        "testdata/centaur.md",
+        "testdata/inline-boundaries.md",
         "testdata/table-corpus/wrapping.md",
         "testdata/table-corpus/container-contexts.md"
     };
@@ -3031,6 +3032,12 @@ int main(void)
         fails += expect(st == MDF_OK && renderer != NULL, "default renderer restore after chart trace");
     }
     st = renderer->render_cstr(renderer, "* If `.golangci.yml` exists:\n\n```yaml\nversion: \"2\"\nlinters:\n  disable:\n    - errcheck\n```\n", &out);
+    fails += expect(st == MDF_OK && out != NULL && !strcmp(out,
+                    "- If .golangci.yml exists:\n\nversion: \"2\"\nlinters:\n  disable:\n    - errcheck\n"),
+                    "top-level fence after a list keeps only the source indentation");
+    renderer->string_free(renderer, out);
+    out = NULL;
+    st = renderer->render_cstr(renderer, "* If `.golangci.yml` exists:\n\n  ```yaml\n  version: \"2\"\n  linters:\n    disable:\n      - errcheck\n  ```\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "list fenced code render");
     fails += expect(strstr(out, "yamlversion") == NULL && strstr(out, "  version: \"2\"\n  linters:\n    disable:\n      - errcheck") != NULL, "list fenced code strips info and indents");
     renderer->string_free(renderer, out);
@@ -3387,7 +3394,7 @@ int main(void)
     st = renderer->render_cstr(renderer, "### Example: *lockd*\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "html heading emphasis render");
     fails += expect(strstr(out, "<span class=\"mdf-heading\" style=\"color:rgb(205,0,205);font-weight:700;font-size:15pt;font-weight:700;--mdf-heading-indent:4ch;\">### Example: lockd</span>") != NULL,
-                    "html headings flatten inline emphasis styling like parityjudge");
+                    "html headings flatten inline emphasis styling");
     renderer->string_free(renderer, out);
     out = NULL;
     st = renderer->render_cstr(renderer, "<https://example.com>\n", &out);
@@ -3432,13 +3439,13 @@ int main(void)
     out = NULL;
     st = renderer->render_cstr(renderer, "- [ ] task\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "html task list render");
-    fails += expect(strstr(out, "<span class=\"mdf-line\"><span class=\"mdf-prefix\"><span style=\"color:rgb(0,205,205);font-size:12pt;font-weight:700;\">-</span><span style=\"color:rgb(220,220,220);\"> [ ] </span></span><span class=\"mdf-content\"><span style=\"color:rgb(220,220,220);\">task</span>\n</main>") != NULL,
-                    "html task list keeps parityjudge final wrapper state");
+    fails += expect(strstr(out, "<span class=\"mdf-line\"><span class=\"mdf-prefix\"><span style=\"color:rgb(0,205,205);font-size:12pt;font-weight:700;\">-</span><span style=\"color:rgb(220,220,220);\"> [ ] </span></span><span class=\"mdf-content\"><span style=\"color:rgb(220,220,220);\">task</span></span></span>\n</main>") != NULL,
+                    "html task list closes its final wrapper");
     renderer->string_free(renderer, out);
     out = NULL;
     st = renderer->render_cstr(renderer, "- first\n\n  second\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "html indented continuation render");
-    fails += expect(strstr(out, "<span class=\"mdf-line\"><span class=\"mdf-prefix\"><span style=\"color:rgb(220,220,220);\">  </span></span><span class=\"mdf-content\"><span style=\"color:rgb(220,220,220);\">second</span>\n</main>") != NULL,
+    fails += expect(strstr(out, "<span class=\"mdf-line\"><span class=\"mdf-prefix\"><span style=\"color:rgb(220,220,220);\">  </span></span><span class=\"mdf-content\"><span style=\"color:rgb(220,220,220);\">second</span></span></span>\n</main>") != NULL,
                     "html keeps leading-space continuation lines in prefix wrappers");
     renderer->string_free(renderer, out);
     out = NULL;
@@ -3453,7 +3460,7 @@ int main(void)
                     strstr(out, "120&amp;#160;000 should not wrap.") != NULL &&
                     strstr(out, "42&amp;#xA0;000 should not wrap.") != NULL &&
                     strstr(out, "A B and C D and E F") != NULL,
-                    "html prose escapes no-break number entities and decodes inline entities like parityjudge");
+                    "html prose escapes no-break number entities and decodes inline entities");
     renderer->string_free(renderer, out);
     out = NULL;
     st = renderer->render_cstr(renderer, "AT&T and AT&amp;T\n", &out);
@@ -3800,14 +3807,14 @@ int main(void)
     out = NULL;
     st = renderer->render_cstr(renderer, "* github.com/yuin/goldmark +\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "styled narrow plain path render");
-    fails += expect(strstr(out, "\033[36m-\033[0m github.com/yuin/goldmark +") != NULL,
-                    "domain/path links in lists use terminal autowrap");
+    fails += expect(strstr(out, "\033[36m-\033[0m\n  github.com/yuin/go\n  ldmark +") != NULL,
+                    "a dotted path without an address prefix wraps like ordinary list text");
     renderer->string_free(renderer, out);
     out = NULL;
     st = renderer->render_cstr(renderer, "* github.com/yuin/goldmark + extension.GFM (parity reference only; streaming is the long-term path)\n", &out);
     fails += expect(st == MDF_OK && out != NULL, "styled narrow dotted suffix path render");
-    fails += expect(strstr(out, "\033[36m-\033[0m github.com/yuin/goldmark +\n  extension.GFM\n  (parity reference\n  only; streaming is\n  the long-term\n  path)") != NULL,
-                    "dotted words without a slash wrap before the word instead of splitting like a URL path");
+    fails += expect(strstr(out, "\033[36m-\033[0m\n  github.com/yuin/go\n  ldmark +\n  extension.GFM\n  (parity reference\n  only; streaming is\n  the long-term\n  path)") != NULL,
+                    "a following dotted word uses the list continuation indent");
     renderer->string_free(renderer, out);
     out = NULL;
     st = renderer->render_cstr(renderer, "* return a response/result struct as the first value.\n", &out);
@@ -3820,7 +3827,7 @@ int main(void)
     fails += expect(st == MDF_OK && out != NULL, "styled narrow bracketed inline code render");
     fails += expect(strstr(out, "(type(scope):\n summary).") != NULL &&
                     strstr(out, "\033[35mtype(scope):") == NULL,
-                    "overlong bracketed inline code follows Go mixed-word plain wrapping");
+                    "overlong bracketed inline code follows mixed-word plain wrapping");
     renderer->string_free(renderer, out);
     out = NULL;
     st = renderer->render_cstr(renderer, "### Example 2: *lingon* -- speed\n", &out);
@@ -3885,8 +3892,10 @@ int main(void)
         fails += expect(st == MDF_OK && grow.buf != NULL, "unicode chunk regression parse");
         if (grow.buf != NULL) {
             strip_ansi_inplace(grow.buf);
-            fails += expect(strstr(grow.buf, "│ 大   │ 関 の     │") != NULL,
-                            "chunk-3 unicode table matches parityjudge v0.7.0 row loss");
+            fails += expect(strstr(grow.buf, "東京") && strstr(grow.buf, "日本") &&
+                            strstr(grow.buf, "首都") && strstr(grow.buf, "大阪") &&
+                            strstr(grow.buf, "関西") && strstr(grow.buf, "都市"),
+                            "three-byte source reads preserve every wide table cell");
         }
         grow_sink_free(&grow);
     }

@@ -100,8 +100,7 @@ emit_styled_link_label_fixture() {
   input=$2
 
   emit_fixture "$fixture" "$input"
-  # The parity gate also exercises width 100. Keep zero-margin styled and
-  # boring goldens at that width for the deliberate ANSI/trace exceptions.
+  # Pin both zero-margin styles at the intermediate width of 100.
   emit_case "$fixture.ansi.styled.w100.margin-l0-r0" "$input" \
     --ansi -w 100 --margin-left 0 --margin-right 0
   emit_case "$fixture.ansi.boring.w100.margin-l0-r0" "$input" \
@@ -112,6 +111,23 @@ printf '%s\n' '# name input args...'
 emit_fixture comprehensive testdata/deck-corpus/comprehensive.md
 emit_fixture mixed-layout tests/golden-fixtures/mixed-layout.md
 emit_fixture container-charts tests/golden-fixtures/container-charts.md
+# Below, at and above the four-column nested quote prefix, then the
+# standard corpus widths. A positive right margin forces hard wrapping.
+for fixture in wrap-boundaries inline-boundaries quote-blocks quote-emphasis emphasis-closures; do
+  for width in 4 5 6 20 40 80 100 120; do
+    right=0
+    if [ "$width" -lt 20 ]; then right=1; fi
+    emit_case "$fixture.ansi.styled.w$width.margin-l0-r$right" "testdata/$fixture.md" \
+      --ansi -w "$width" --margin-left 0 --margin-right "$right"
+    emit_case "$fixture.ansi.boring.w$width.margin-l0-r$right" "testdata/$fixture.md" \
+      --ansi --boring -w "$width" --margin-left 0 --margin-right "$right"
+  done
+done
+# External fonts keep the exact HTML structure readable in these snapshots.
+for fixture in quote-blocks quote-emphasis emphasis-closures; do
+  emit_case "$fixture.html.styled" "testdata/$fixture.md" --html --external-font
+  emit_case "$fixture.html.boring" "testdata/$fixture.md" --html --external-font --boring
+done
 # Long plain URLs: natural terminal continuation at zero right margin, plus
 # a positive-right-margin control. Every case also checks incremental decisions.
 for width in 30 80; do
@@ -148,10 +164,17 @@ emit_url_wrap_fixture url-wrap-frontmatter2 testdata/frontmatter2.md
 emit_url_wrap_fixture url-wrap-linkify testdata/future/linkify.md 40 80 100 120
 emit_url_wrap_fixture url-wrap-reflinks testdata/future/reflinks.md 40 80 100 120
 emit_styled_link_label_fixture styled-link-labels testdata/styled-link-labels.md
+# The opening parenthesis and five-column label fit together at width nine.
+for width in 6 7 8 9 20 40 80 100 120; do
+  emit_case "wrapped-link-labels.ansi.styled.w$width.margin-l2-r1" testdata/wrapped-link-labels.md \
+    --ansi -w "$width" --margin-left 2 --margin-right 1
+  emit_case "wrapped-link-labels.ansi.boring.w$width.margin-l2-r1" testdata/wrapped-link-labels.md \
+    --ansi --boring -w "$width" --margin-left 2 --margin-right 1
+done
 emit_url_wrap_fixture escaped-code-pipes testdata/table-corpus/escaped-code-pipes.md 40 80 100 120
 emit_html_deck escaped-code-pipes testdata/table-corpus/escaped-code-pipes.md
 
-# Preserve literal NBSP bytes independently of Go's final-emission conversion.
+# Preserve literal NBSP bytes through final emission.
 for width in 12 80; do
   emit_case "literal-nbsp.ansi.styled.w$width" testdata/parity-regressions/literal-nbsp.md --ansi -w "$width"
   emit_case "literal-nbsp.ansi.boring.w$width" testdata/parity-regressions/literal-nbsp.md --ansi --boring -w "$width"
@@ -159,7 +182,7 @@ done
 emit_case literal-nbsp.html.default testdata/parity-regressions/literal-nbsp.md --html
 emit_case literal-nbsp.html.boring testdata/parity-regressions/literal-nbsp.md --html --boring
 
-# Literal identifiers and math-like text differ from Go's underscore rewrite.
+# Keep underscores literal in identifiers and math-like text.
 for width in 20 40 80 100 120; do
   emit_case "intraword-underscores.ansi.styled.w$width.margin-l0-r0" testdata/parity-regressions/intraword-underscores.md --ansi -w "$width" --margin-left 0 --margin-right 0
   emit_case "intraword-underscores.ansi.boring.w$width.margin-l0-r0" testdata/parity-regressions/intraword-underscores.md --ansi --boring -w "$width" --margin-left 0 --margin-right 0

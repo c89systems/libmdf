@@ -1921,7 +1921,15 @@ int main(int argc, char **argv)
                            "\n"
                            "### Third-Level Slide Header\n"
                            "\n"
-                           "Third-level body.\n",
+                           "Third-level body.\n\n"
+                           "---\n\n"
+                           "# [Important](https://a) heading\n\n"
+                           "Body.\n\n"
+                           "## [a **bold** z](y) tail\n\n"
+                           "More.\n\n"
+                           "---\n\n"
+                           "### [a **bold** z](y)[two](z) final\n\n"
+                           "Last.\n",
                            &out);
     fails += expect(st == MDF_OK && out != NULL, "html deck lower heading render succeeds");
     fails += expect(out != NULL &&
@@ -1929,6 +1937,11 @@ int main(int argc, char **argv)
                     strstr(out, ">## Second-Level Slide Header</span></div><div class=\"mdf-slide-body\"") != NULL &&
                     strstr(out, ">### Third-Level Slide Header</span></div><div class=\"mdf-slide-body\"") != NULL,
                     "html deck promotes lower-level first headings to slide headers");
+    fails += expect(out != NULL &&
+                    strstr(out, ">Important</span></a> heading</span></div><div class=\"mdf-slide-body\"") != NULL &&
+                    strstr(out, ">z</span></a> tail</span><span style=") != NULL &&
+                    strstr(out, ">two</span></a> final</span></div><div class=\"mdf-slide-body\"") != NULL,
+                    "deck header and body boundaries follow the outer heading span across styled links");
     inst->string_free(inst, out);
     out = NULL;
     inst->destroy(inst);
@@ -2419,6 +2432,206 @@ int main(int argc, char **argv)
                     strstr(out, "<div class=\"mdf-chart-block\"") != NULL,
                     "html deck splits thematic separators including indentation but not fenced quoted list indented-code or chart-fence content");
     inst->string_free(inst, out);
+    {
+        static const struct {
+            const char *item;
+            int indent;
+        } items[] = {{"- parent", 4}, {"1. parent", 5}, {"- [x] task", 8}, {"- parent\n  - child", 6}};
+        static const char *const text[] = {"lazy", " lazy", "#tag", "**bold**", "lazy\nmore"};
+        size_t i;
+        size_t j;
+        int blank;
+
+        for (i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+            for (j = 0; j < sizeof(text) / sizeof(text[0]); j++) {
+                for (blank = 0; blank <= 1; blank++) {
+                    char source[160];
+
+                    sprintf(source, "%s\n%s%s\n%*s```text\n---\n%*s```\n---\n# Next\n",
+                            items[i].item, blank ? "\n" : "", text[j], items[i].indent, "", items[i].indent, "");
+                    out = NULL;
+                    st = inst->render_cstr(inst, source, &out);
+                    fails += expect(st == MDF_OK && out &&
+                                    count_substrings(out, "<section class=\"mdf-slide") == (blank ? 3u : 2u) &&
+                                    (blank || !strstr(out, "```")),
+                                    "only paragraph continuations preserve the list owning a deck fence");
+                    inst->string_free(inst, out);
+                }
+            }
+        }
+    }
+    {
+        static const struct {
+            const char *text;
+            int keeps_child;
+        } cases[] = {
+            {"lazy", 1}, {"#tag", 1}, {"# Heading", 0}, {"  lazy", 0}, {"  # Heading", 0},
+            {"> quote", 0}, {"  > quote", 0}, {"    > quote", 1}
+        };
+        size_t i;
+
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            char source[128];
+
+            sprintf(source, "- one\n  - two\n    > - child\n%s\n      ```text\n\n---\n# Next\n", cases[i].text);
+            out = NULL;
+            st = inst->render_cstr(inst, source, &out);
+            fails += expect(st == MDF_OK && out &&
+                            count_substrings(out, "<section class=\"mdf-slide") == (cases[i].keeps_child ? 1u : 2u),
+                            "deck fences distinguish lazy text from a return to the outer list");
+            inst->string_free(inst, out);
+        }
+    }
+    {
+        static const struct {
+            const char *line;
+            int indent;
+        } boundaries[] = {
+            {"", 4}, {"   ", 4}, {"\t", 4}, {">", 0}, {"> ", 0}, {"> >", 0}, {" >\t", 0},
+            {"  >", 2}, {"  > ", 2}, {"  > >", 2}, {"    >", 4}, {"\t> ", 4}
+        };
+        size_t i;
+        int pad;
+        int blank;
+
+        /* The blank line keeps both items. Each explicit quote belongs
+         * to the deepest item reached by its source indentation. */
+        for (i = 0; i < sizeof(boundaries) / sizeof(boundaries[0]); i++) {
+            for (blank = 0; blank <= 1; blank++) {
+                for (pad = 0; pad <= 4; pad++) {
+                    char source[128];
+                    int splits;
+
+                    /* Only a child can own a fence at column six. A
+                     * separator at two or three belongs to either item. */
+                    if (pad == 4) {
+                        splits = boundaries[i].indent != 4;
+                        sprintf(source, "- outer\n  - child\n%s\n%s      ```\n\n---\n# Next\n",
+                                boundaries[i].line, blank ? "\n" : "");
+                    } else {
+                        splits = !boundaries[i].indent || pad < 2;
+                        sprintf(source, "- outer\n  - child\n%s\n%s%*s---\n# Next\n",
+                                boundaries[i].line, blank ? "\n" : "", pad, "");
+                    }
+                    out = NULL;
+                    st = inst->render_cstr(inst, source, &out);
+                    fails += expect(st == MDF_OK && out &&
+                                    count_substrings(out, "<section class=\"mdf-slide") == (splits ? 2u : 1u),
+                                    "an empty quote selects its list owner before a slide separator");
+                    inst->string_free(inst, out);
+                }
+            }
+        }
+    }
+    {
+        static const char *const quotes[] = {
+            "> ", "> > ", "- parent\n\n  > ", "- parent\n\n  > > ", "> - parent\n>\n>   "
+        };
+        static const char *const prefixes[] = {"> ", "> > ", "  > ", "  > > ", ">   "};
+        size_t i;
+        int pad;
+
+        for (i = 0; i < sizeof(quotes) / sizeof(quotes[0]); i++) {
+            for (pad = 0; pad <= 4; pad++) {
+                char source[192];
+
+                /* Neither unquoted ticks nor a separator can end a
+                 * quoted fence, even at a valid list indentation. */
+                sprintf(source, "%s```text\n%*s```\n---\n%s```\n---\n# Next\n",
+                        quotes[i], pad, "", prefixes[i]);
+                out = NULL;
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out &&
+                                count_substrings(out, "<section class=\"mdf-slide") == 2 &&
+                                strstr(out, "# Next") && strstr(out, "---</span>"),
+                                "quoted fence releases only the separator after its own closer");
+                inst->string_free(inst, out);
+            }
+        }
+    }
+    {
+        static const struct {
+            const char *text;
+            int indent;
+            int parent;
+        } items[] = {
+            {"- item", 2, 0}, {"1. item", 3, 0}, {"100. item", 5, 0},
+            {"- [x] task", 6, 0}, {"* [ ] todo", 6, 0}, {"+ [X] done", 6, 0},
+            {"1.   first", 5, 0}, {"10)  second", 5, 0}, {"1.\tthird", 3, 0},
+            {"-     padded", 6, 0}, {"- [x]literal", 2, 0}, {"1. [x] text", 3, 0},
+            {"- parent\n  - [x] child", 8, 2}, {"- parent\n\t- child", 6, 2},
+            {"- parent\n    - child", 6, 2}, {"- parent\n \t1. child", 7, 2},
+            {"- parent\n\t- [ ] child", 10, 2}
+        };
+        size_t item;
+        int pad;
+
+        static const char *const markers[] = {"- ", "+   ", "1. ", "10. ", "1)   ", "100. "};
+        static const char *const fences[] = {"```", "~~~~"};
+        size_t f;
+
+        for (item = 0; item < sizeof(markers) / sizeof(markers[0]); item++) {
+            char inline_source[512];
+
+            sprintf(inline_source, "%s```%0300d``` text\n\n---\n# Next\n", markers[item], 1);
+            out = NULL;
+            st = inst->render_cstr(inst, inline_source, &out);
+            fails += expect(st == MDF_OK && out && count_substrings(out, "<section class=\"mdf-slide") == 2 &&
+                            strstr(out, "00001") && strstr(out, " text") && !strstr(out, "```"),
+                            "a backtick in a long info string selects inline code on the same slide");
+            inst->string_free(inst, out);
+            for (f = 0; f < sizeof(fences) / sizeof(fences[0]); f++) {
+                char source[192];
+                int width;
+
+                width = (int)strlen(markers[item]);
+                sprintf(source, "%s%ssh\n%*secho **hi**\n---\n%*s%s\n\n---\n# Next\n",
+                        markers[item], fences[f], width, "", width, "", fences[f]);
+                out = NULL;
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out &&
+                                count_substrings(out, "<section class=\"mdf-slide") == 2 &&
+                                strstr(out, "echo **hi**") && strstr(out, "Next"),
+                                "a fence on the marker line protects only the separator inside it");
+                inst->string_free(inst, out);
+            }
+        }
+        for (item = 0; item < sizeof(items) / sizeof(items[0]); item++) {
+            /* An unclosed fence owns the separator. An indented code
+             * line that only looks like a fence ends before it. */
+            for (pad = 4; pad <= 14; pad++) {
+                char source[192];
+                int opens;
+
+                opens = pad >= items[item].indent && pad < items[item].indent + 4;
+                if (pad < items[item].indent) opens = pad < items[item].parent + 4;
+                sprintf(source, "%s\n\n%*s```\n\n---\n\n# Next\n", items[item].text, pad, "");
+                out = NULL;
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out &&
+                                count_substrings(out, "<section class=\"mdf-slide") == (opens ? 1u : 2u),
+                                "the list content indent distinguishes deck fences from indented code");
+                inst->string_free(inst, out);
+            }
+            for (pad = 0; pad <= 5; pad++) {
+                char source[192];
+
+                if (pad == 5 && items[item].indent > 5) continue;
+                if (pad == 5) {
+                    sprintf(source, "%s\n%*s~~~text\n---\n\t ~~~\n---\n# Next\n", items[item].text, items[item].indent, "");
+                } else {
+                    sprintf(source, "%s\n%*s```text\n---\n%*s```\n---\n# Next\n",
+                            items[item].text, items[item].indent, "", items[item].indent + pad, "");
+                }
+                out = NULL;
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out &&
+                                count_substrings(out, "<section class=\"mdf-slide") == (pad == 4 ? 1u : 2u),
+                                "only a list-relative closing fence releases the next slide");
+                inst->string_free(inst, out);
+            }
+        }
+    }
     out = NULL;
     inst->destroy(inst);
     inst = NULL;
@@ -2439,12 +2652,159 @@ int main(int argc, char **argv)
     fails += expect(st == MDF_OK && out != NULL, "html deck lazy blockquote separator render succeeds");
     fails += expect(out != NULL &&
                     count_substrings(out, "<section class=\"mdf-slide") == 2 &&
-                    strstr(out, "Quote") != NULL &&
-                    strstr(out, "After") != NULL &&
+                    strstr(out, "Quote --- After") != NULL &&
                     strstr(out, "Next") != NULL,
                     "html deck keeps lazy blockquote thematic-looking line on current slide");
     inst->string_free(inst, out);
     out = NULL;
+    {
+        static const char *const probes[] = {"", "+++\na: 1\n", ";;;\na: 1\n", "+++\na: 1\n+++\n"};
+        static const char *const breaks[] = {"---", "***", "___"};
+        size_t i;
+        size_t j;
+
+        for (i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
+            for (j = 0; j < sizeof(breaks) / sizeof(breaks[0]); j++) {
+                char source[128];
+                char quoted[64];
+
+                sprintf(source, "%s> |value| = 3\n%s\nAfter\n\n---\n# Next\n", probes[i], breaks[j]);
+                sprintf(quoted, "|value| = 3 %s After", breaks[j]);
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out && strstr(out, quoted) &&
+                                count_substrings(out, "<section class=\"mdf-slide") == 2,
+                                "a rejected table header establishes the quote before a deck break");
+                inst->string_free(inst, out);
+                out = NULL;
+                sprintf(source, "%s```\n%s\n```\n---\n# Next\n", probes[i], breaks[j]);
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out && !strstr(out, "```") &&
+                                count_substrings(out, "<section class=\"mdf-slide") == 2 &&
+                                strstr(out, "class=\"mdf-slide-header\"") &&
+                                (strstr(out, "a: 1") != NULL) == (i == 1 || i == 2),
+                                "only closed metadata is consumed before a fenced slide separator");
+                inst->string_free(inst, out);
+                out = NULL;
+            }
+        }
+    }
+    {
+        static const char *const markers[] = {"-", "+", "*", "1.", "2)"};
+        size_t i;
+        int pad;
+
+        for (i = 0; i < sizeof(markers) / sizeof(markers[0]); i++) {
+            for (pad = 0; pad <= 3; pad++) {
+                char source[80];
+                int child;
+
+                child = (size_t)pad > strlen(markers[i]);
+                sprintf(source, "%s\titem\n%*s---\n%*snext\n", markers[i], pad, "", pad, "");
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out &&
+                                count_substrings(out, "<section class=\"mdf-slide") == (child ? 1u : 2u) &&
+                                (!child || strstr(out, "item --- next")),
+                                "a tab separates a list marker from the item without widening its indent");
+                inst->string_free(inst, out);
+                out = NULL;
+            }
+        }
+    }
+    {
+        static const struct {
+            const char *body;
+            int splits;
+        } cases[] = {
+            {"|a|\n|---|\n|b|", 1}, {"|a|\n|b|", 1}, {"|a|b|\n---|---\nc|d", 1},
+            {"  |a|\n  |---|\n  |b|", 0}, {"|a|\nplain", 0}, {"|a|b|\n|c|", 0}
+        };
+        size_t i;
+        int pad;
+
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            for (pad = 0; pad <= 3; pad++) {
+                char source[128];
+
+                sprintf(source, "- item\n%s\n%*s---\n# Next\n", cases[i].body, pad, "");
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out &&
+                                count_substrings(out, "<section class=\"mdf-slide") ==
+                                (pad < 2 || cases[i].splits ? 2u : 1u),
+                                "the confirmed table owner determines slide separator indentation");
+                inst->string_free(inst, out);
+                out = NULL;
+            }
+        }
+    }
+    {
+        static const char *const fences[] = {"```", "~~~"};
+        size_t i;
+        int level;
+
+        for (i = 0; i < sizeof(fences) / sizeof(fences[0]); i++) {
+            for (level = 1; level <= 6; level++) {
+                char source[128];
+
+                sprintf(source, "# Cover\n\n---\n%ssh\n%.*s comment\necho hi\n%s\n",
+                        fences[i], level, "######", fences[i]);
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out && strstr(out, "# comment") && strstr(out, "echo hi") &&
+                                count_substrings(out, "<span class=\"mdf-heading\"") == 1 &&
+                                !strstr(out, "class=\"mdf-slide-header\""),
+                                "fenced hash comments stay in the slide body at every heading level");
+                inst->string_free(inst, out);
+                out = NULL;
+            }
+        }
+    }
+    {
+        static const char *const markers[] = {"```", "~~~~"};
+        static const char *const owners[] = {"", "> ", "> > ", "- item\n\n  > "};
+        size_t i;
+        size_t j;
+
+        for (i = 0; i < sizeof(markers) / sizeof(markers[0]); i++) {
+            char after_table[112];
+
+            sprintf(after_table, "| left | right |\n| --- | --- |\n%sfoo | bar\n**literal**\n---\n%s\n---\n# Next\n",
+                    markers[i], markers[i]);
+            st = inst->render_cstr(inst, after_table, &out);
+            fails += expect(st == MDF_OK && out && strstr(out, "<table") && strstr(out, "**literal**") &&
+                            count_substrings(out, "<section class=\"mdf-slide") == 2 &&
+                            strstr(out, "class=\"mdf-slide-header\"") != NULL,
+                            "a fence with a pipe in its info string ends a table and protects slide separators");
+            inst->string_free(inst, out);
+            out = NULL;
+            sprintf(after_table, "| left | right |\n| --- | --- |\n- [x]     %sfoo | bar\nc | d\n\n---\n# Next\n",
+                    markers[i]);
+            st = inst->render_cstr(inst, after_table, &out);
+            fails += expect(st == MDF_OK && out && strstr(out, ">c</td>") && strstr(out, ">d</td>") &&
+                            count_substrings(out, "<section class=\"mdf-slide") == 2,
+                            "excess task padding rejects the fence and preserves the following table row");
+            inst->string_free(inst, out);
+            out = NULL;
+            for (j = 0; j < sizeof(owners) / sizeof(owners[0]); j++) {
+                char source[128];
+                const char *close;
+
+                close = strrchr(owners[j], '\n');
+                sprintf(source, "%s%stext\n**literal**\n---\n%s%s\n---\n# Next\n",
+                        owners[j], markers[i], close ? close + 1 : owners[j], markers[i]);
+                st = inst->render_cstr(inst, source, &out);
+                fails += expect(st == MDF_OK && out && strstr(out, "**literal**") &&
+                                count_substrings(out, "<section class=\"mdf-slide") == 2,
+                                "deck fences preserve code until the matching closer releases the next slide");
+                inst->string_free(inst, out);
+                out = NULL;
+            }
+        }
+        st = inst->render_cstr(inst, "| left | right |\n| --- | --- |\n```inline``` | cell\n---\n# Next\n", &out);
+        fails += expect(st == MDF_OK && out && strstr(out, ">inline</span>") && strstr(out, ">cell</") &&
+                        count_substrings(out, "<section class=\"mdf-slide") == 2,
+                        "a closing run keeps inline code in an unbordered table row");
+        inst->string_free(inst, out);
+        out = NULL;
+    }
     inst->destroy(inst);
     inst = NULL;
 
@@ -6712,7 +7072,7 @@ int main(int argc, char **argv)
             size_t frontmatter_table_len;
 
             frontmatter_table_len = strlen(frontmatter_table_prefix) + 35000 + strlen(frontmatter_table_suffix);
-            frontmatter_table = (char *)malloc(frontmatter_table_len);
+            frontmatter_table = (char *)malloc(65537);
             fails += expect(frontmatter_table != NULL, "incremental EOF frontmatter table test allocates");
             if (frontmatter_table != NULL) {
                 memcpy(frontmatter_table, frontmatter_table_prefix, strlen(frontmatter_table_prefix));
@@ -6722,22 +7082,41 @@ int main(int argc, char **argv)
                 mdf_options_init(&opts);
                 opts.ansi_mode = MDF_ANSI_ON;
                 opts.boring = 1;
+                memset(&incremental_sink, 0, sizeof(incremental_sink));
+                incremental_output.userdata = &incremental_sink;
+                incremental_output.write = grow_write;
                 st = mdf_create(MDF_FORMAT_ANSI, &opts, &inst);
                 fails += expect(st == MDF_OK && inst != NULL,
                                 "incremental EOF frontmatter table renderer creates");
                 if (inst != NULL) {
-                    st = mdf_feed(inst, frontmatter_table, frontmatter_table_len, &sink);
+                    size_t i;
+                    size_t kept;
+
+                    st = mdf_feed(inst, frontmatter_table, frontmatter_table_len, &incremental_output);
                     fails += expect(st == MDF_OK,
                                     "incremental EOF frontmatter table is accepted before replay");
-                    if (st == MDF_OK) {
-                        st = mdf_finish_document(inst, &sink);
+                    fails += expect(incremental_sink.writes == 0, "unfinished frontmatter is undecided");
+                    if (st == MDF_OK) st = mdf_finish_document(inst, &incremental_output);
+                    kept = 0;
+                    for (i = 0; i < incremental_sink.len; i++) {
+                        if (incremental_sink.buf[i] == 'x') kept++;
                     }
+                    fails += expect(st == MDF_OK && kept == 35000,
+                                    "EOF preserves the full pipe line after rejecting frontmatter");
+
+                    memset(frontmatter_table, 'x', 65537);
+                    frontmatter_table[0] = '|';
+                    st = mdf_reset(inst);
+                    if (st == MDF_OK) st = mdf_feed(inst, frontmatter_table, 65536, &incremental_output);
+                    fails += expect(st == MDF_OK, "the first row can use the full retention budget");
+                    if (st == MDF_OK) st = mdf_feed(inst, frontmatter_table + 65536, 1, &incremental_output);
                     fails += expect(st == MDF_ERROR_PARSE &&
                                     strstr(inst->error(inst), "retention limit") != NULL,
-                                    "incremental EOF frontmatter table reports retention as a parse error");
+                                    "first row over the retention limit reports a parse error");
                     inst->destroy(inst);
                     inst = NULL;
                 }
+                grow_free(&incremental_sink);
                 free(frontmatter_table);
             }
         }
