@@ -5395,10 +5395,7 @@ int main(int argc, char **argv)
     if (argc == 3) { rc = 0; goto done; }
     stage = "text startup";
     pid = start_pager(argv[1], text_path, 1, 0, 0, &master);
-    if (pid < 0 || wait_for_marker(master, &out, "# raw heading") != 0 ||
-        wait_for_marker(master, &out, "\033[7m\033[1;32m") != 0 ||
-        require_contains(&out, "# raw heading") != 0 ||
-        require_contains(&out, "\033[7m\033[1;32m ") != 0 ||
+    if (pid < 0 || wait_for_redraw(master, &out, "# raw heading") != 0 ||
         require_full_status_bar(&out, text_path) != 0 ||
         strstr(out.data, "\033[1;32m# raw heading") != NULL) goto done;
     clear_capture(&out);
